@@ -103,6 +103,10 @@ impl Orbit {
     }
 }
 
+/// The camera that sees the scene. The editor adds others over it.
+#[derive(Component)]
+pub struct Eye;
+
 pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
@@ -122,7 +126,7 @@ impl Plugin for CameraPlugin {
 
 fn spawn(mut commands: Commands) {
     let mut camera = commands.spawn((
-        Camera3d::default(),
+        (Eye, Camera3d::default()),
         Hdr,
         ShadowLodOrigin,
         Msaa::Off,
@@ -174,7 +178,7 @@ fn in_water(tint: Vec3, clear: f32) -> DistanceFog {
 
 /// Fills the view with water when the camera is in it.
 fn dive(
-    camera: Single<(&Transform, &mut DistanceFog), With<Camera3d>>,
+    camera: Single<(&Transform, &mut DistanceFog), With<Eye>>,
     pool: Res<Pool>,
     drawn: Res<Drawn>,
     waters: Res<Assets<WaterMaterial>>,
@@ -231,7 +235,7 @@ struct Now {
 fn glide(
     mut orbit: ResMut<Orbit>,
     mut pace: ResMut<Pace>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Camera3d>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Eye>>,
     time: Res<Time>,
     mut now: Local<Now>,
 ) {

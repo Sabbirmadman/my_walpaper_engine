@@ -156,7 +156,7 @@ fn tell(
     soil: Option<Res<Soil>>,
     air: Option<ResMut<Air>>,
     time: Res<Time>,
-    camera: Option<Single<&Transform, With<Camera3d>>>,
+    camera: Option<Single<&Transform, With<crate::camera::Eye>>>,
     mut said: Local<f32>,
 ) {
     let Some(mut tide) = tide else { return };

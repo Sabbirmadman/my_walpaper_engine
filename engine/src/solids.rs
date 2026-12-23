@@ -130,21 +130,6 @@ impl Solids {
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
-
-    /// Which part of some points is inside anything solid.
-    pub fn covers(&self, points: &[Vec3]) -> f32 {
-        let inside = |at: &&Vec3| {
-            self.0.iter().any(|body| {
-                body.bounds.contains_local_point(**at) && body.shape.contains_point(&body.pose, **at)
-            })
-        };
-        points.iter().filter(inside).count() as f32 / points.len().max(1) as f32
-    }
-}
-
-/// A few of many points, spread evenly through the list.
-pub fn some_of(points: &[Vec3], count: usize) -> impl Iterator<Item = Vec3> + '_ {
-    points.iter().step_by((points.len() / count).max(1)).copied()
 }
 
 #[cfg(test)]
@@ -167,7 +152,6 @@ mod tests {
         assert!((deep - 0.2).abs() < 0.01 && way.x > 0.99 && name == "cube", "{deep} {way}");
         other.shift(way * deep * 1.01);
         assert!(solids.overlap(&other).is_none());
-        assert_eq!(solids.covers(&[Vec3::ZERO, Vec3::splat(2.0)]), 0.5);
     }
 
     #[test]

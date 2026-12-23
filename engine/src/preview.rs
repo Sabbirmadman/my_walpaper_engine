@@ -2,9 +2,18 @@
 //!
 //! Each frame goes to standard output as a length (4 bytes, little endian) and
 //! a JPEG. Input comes back on standard input, one command per line:
-//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. Notes about the scene file
-//! go to standard error as `@scene NAME` or `@problem WHAT`, and what the app
-//! uses as `@usage {...}`.
+//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`.
+//!
+//! For making scenes: `check` looks for things that clip or float and says so in
+//! lines that start with `@check` (as one line of JSON with `check json`).
+//! `grid on` and `grid off` show the floor grid and what is wrong. `pick X Y`
+//! chooses what is at that spot of the picture (from 0 to 1), `outline all` and
+//! `outline off` draw a line around everything. With `build on` whatever is new
+//! in a scene file is shown while it gets its place, with a line `@build {...}`
+//! for each object, and `build again` shows the whole scene that way.
+//!
+//! Notes about the scene file go to standard error as `@scene NAME` or
+//! `@problem WHAT`, and what the app uses as `@usage {...}`.
 //!
 //! With `--measure 2560x1440` it draws as fast as it can and sends nothing, so
 //! that only the drawing counts. See tools/speed.mjs.
@@ -40,7 +49,14 @@ use bevy::{
 use jpeg_encoder::{ColorType, Encoder};
 use wgpu::SubmissionIndex;
 
-use crate::{camera::Orbit, pace::Pace, times, usage, world::SceneFile};
+use crate::{
+    camera::{Eye, Orbit},
+    check::{Checks, Say},
+    edit::{Around, Editor},
+    pace::Pace,
+    times, usage,
+    world::SceneFile,
+};
 
 const SIZE: UVec2 = UVec2::new(1920, 1080);
 
@@ -62,6 +78,7 @@ struct Output {
     coming: VecDeque<Coming>,
     /// Frames drawn before the first complete one.
     waited: Option<u32>,
+    opened: Opened,
     /// Nobody gets them while it is measured.
     frames: Option<mpsc::SyncSender<Vec<u8>>>,
 }
@@ -71,6 +88,11 @@ struct Coming {
     order: SubmissionIndex,
     here: Arc<AtomicBool>,
 }
+
+/// Says that another scene was opened. Its first few pictures would lack the
+/// ground, so the last one of the old scene stays until all of it is there.
+#[derive(Resource, Clone, Default)]
+pub struct Opened(pub Arc<AtomicBool>);
 
 /// So many pictures can be on their way while the next one is drawn, which
 /// saves waiting for each.
@@ -95,12 +117,15 @@ impl Plugin for PreviewPlugin {
         if self.measure.is_none() {
             app.add_systems(First, rest.before(obey));
         }
+        let opened = Opened::default();
+        app.insert_resource(opened.clone());
         app.sub_app_mut(RenderApp)
             .insert_resource(picture)
             .insert_resource(Output {
                 free: Vec::new(),
                 coming: VecDeque::new(),
                 waited: Some(0),
+                opened,
                 frames: self.measure.is_none().then(|| write_output(size)),
             })
             .add_systems(RenderGraph, copy.after(RenderGraphSystems::Submit))
@@ -168,7 +193,7 @@ fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
     sender
 }
 
-fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, With<Camera3d>>) {
+fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, With<Eye>>) {
     commands.entity(*camera).insert(RenderTarget::Image(picture.0.clone().into()));
 }
 
@@ -204,6 +229,8 @@ fn obey(
     mut pace: ResMut<Pace>,
     mut orbit: ResMut<Orbit>,
     mut file: ResMut<SceneFile>,
+    mut checks: ResMut<Checks>,
+    mut editor: ResMut<Editor>,
 ) {
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
@@ -229,6 +256,19 @@ fn obey(
             "zoom" => orbit.zoom(numbers.next().unwrap_or(0.0)),
             "reset" => orbit.reset(),
             "open" => file.open(PathBuf::from(rest)),
+            "check" => {
+                checks.say = Some(if rest == "json" { Say::Json } else { Say::Text });
+                checks.again = true;
+            }
+            "grid" => checks.grid = rest != "off",
+            "outline" => editor.around = if rest == "all" { Around::All } else { Around::Needed },
+            "pick" => {
+                if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
+                    editor.pick = Some(Vec2::new(x, y));
+                }
+            }
+            "build" if rest == "again" => editor.again(),
+            "build" => editor.building = rest != "off",
             _ => {}
         }
     }
@@ -242,6 +282,9 @@ fn copy(
     queue: Res<RenderQueue>,
     shaders: Res<PipelineCache>,
 ) {
+    if output.opened.0.swap(false, Ordering::Relaxed) {
+        output.waited = Some(0);
+    }
     // The first few frames lack whatever is still being prepared.
     if let Some(waited) = output.waited {
         let ready = waited > 10 && shaders.waiting_pipelines().next().is_none();

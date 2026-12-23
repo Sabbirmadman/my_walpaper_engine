@@ -1,11 +1,13 @@
 //! Models from files: single pieces of a file for scattering, and the size of
 //! each piece, which is needed before the file has finished loading.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 use bevy::{
+    asset::RenderAssetUsages,
     camera::{primitives::MeshAabb, visibility::VisibilityRange},
     gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode},
+    image::ImageType,
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
@@ -14,6 +16,7 @@ use serde_json::Value;
 use crate::{
     camera::Orbit,
     materials::{SceneLook, SurfaceMaterial},
+    shell::{Mask, Sheet},
 };
 
 /// How much of a piece is in the way of other things.
@@ -145,6 +148,137 @@ pub fn corners(file: &str) -> BTreeMap<String, Vec<Vec3>> {
         }
     }
     found
+}
+
+/// The cut-out parts of each part of each mesh in a GLB file, where it has any.
+pub fn masks(file: &str) -> Vec<Vec<Option<Arc<Mask>>>> {
+    let Some((about, data)) = read_whole(file) else { return Vec::new() };
+    let get = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+    let mut made: BTreeMap<usize, Option<Arc<Mask>>> = BTreeMap::new();
+    let mut of = |part: &Value| {
+        let i = part["material"].as_u64()? as usize;
+        made.entry(i)
+            .or_insert_with(|| {
+                let material = &about["materials"][i];
+                if material["alphaMode"].as_str() != Some("MASK") {
+                    return None;
+                }
+                let texture = &material["pbrMetallicRoughness"]["baseColorTexture"]["index"];
+                let image = &about["images"][get(&about["textures"][texture.as_u64()? as usize]["source"])];
+                let view = &about["bufferViews"][image["bufferView"].as_u64()? as usize];
+                let start = get(&view["byteOffset"]);
+                let picture = Image::from_buffer(
+                    data.get(start..start + get(&view["byteLength"]))?,
+                    ImageType::MimeType(image["mimeType"].as_str()?),
+                    default(),
+                    false,
+                    default(),
+                    RenderAssetUsages::MAIN_WORLD,
+                )
+                .ok()?;
+                let (wide, high) = (picture.width() as usize, picture.height() as usize);
+                let data = picture.data.filter(|data| data.len() == wide * high * 4)?;
+                // Half as fine is fine enough.
+                let step = if wide.min(high) > 512 { 2 } else { 1 };
+                let rows = (0..high / step).map(|y| y * step * wide);
+                let alpha = rows
+                    .flat_map(|row| (0..wide / step).map(move |x| (row + x * step) * 4 + 3))
+                    .map(|i| data[i])
+                    .collect();
+                let least = (material["alphaCutoff"].as_f64().unwrap_or(0.5) * 255.0) as u8;
+                Some(Arc::new(Mask { wide: wide / step, high: high / step, alpha, least }))
+            })
+            .clone()
+    };
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    list(&about["meshes"])
+        .iter()
+        .map(|mesh| list(&mesh["primitives"]).iter().map(&mut of).collect())
+        .collect()
+}
+
+/// The triangles of each piece in a GLB file, by name, as they are drawn. Empty
+/// for an animated model.
+pub fn sheets(file: &str) -> BTreeMap<String, Vec<Sheet>> {
+    let mut found: BTreeMap<String, Vec<Sheet>> = BTreeMap::new();
+    let Some((about, data)) = read_whole(file) else { return found };
+    let has = |name: &str| about[name].as_array().is_some_and(|list| !list.is_empty());
+    if has("animations") || has("skins") {
+        return found;
+    }
+    let masks = masks(file);
+    let get = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+    // The bytes of one value after the other, and what kind of number they are.
+    let values = |index: &Value, wide: usize| -> Option<(Vec<&[u8]>, usize)> {
+        let accessor = &about["accessors"][index.as_u64()? as usize];
+        let kind = get(&accessor["componentType"]);
+        let size = wide
+            * match kind {
+                5121 => 1,
+                5123 => 2,
+                _ => 4,
+            };
+        let view = &about["bufferViews"][accessor["bufferView"].as_u64()? as usize];
+        let first = get(&view["byteOffset"]) + get(&accessor["byteOffset"]);
+        let step = get(&view["byteStride"]).max(size);
+        let all = (0..get(&accessor["count"])).map(|i| data.get(first + i * step..first + i * step + size));
+        Some((all.collect::<Option<Vec<_>>>()?, kind))
+    };
+    let number = |bytes: &[u8], kind: usize| match (kind, bytes) {
+        (5126, &[a, b, c, d]) => f32::from_le_bytes([a, b, c, d]),
+        (5123, &[a, b]) => f32::from(u16::from_le_bytes([a, b])) / 65535.0,
+        (5121, &[a]) => f32::from(a) / 255.0,
+        _ => 0.0,
+    };
+    for node in about["nodes"].as_array().into_iter().flatten() {
+        let (Some(name), Some(mesh)) = (node["name"].as_str(), node["mesh"].as_u64()) else { continue };
+        if is_simpler(name) {
+            continue;
+        }
+        let vector = |value: &Value, or: f32| {
+            Vec3::from_array(std::array::from_fn(|i| value[i].as_f64().map_or(or, |n| n as f32)))
+        };
+        let (scale, at) = (vector(&node["scale"], 1.0), vector(&node["translation"], 0.0));
+        let parts = about["meshes"][mesh as usize]["primitives"].as_array();
+        for (i, part) in parts.into_iter().flatten().enumerate() {
+            let Some((points, 5126)) = values(&part["attributes"]["POSITION"], 3) else { continue };
+            let points: Vec<_> = points
+                .iter()
+                .map(|at| Vec3::from_array(std::array::from_fn(|i| number(&at[i * 4..i * 4 + 4], 5126))))
+                .map(|point| point * scale + at)
+                .collect();
+            let list: Vec<u32> = match values(&part["indices"], 1) {
+                Some((list, _)) => list
+                    .iter()
+                    .map(|bytes| bytes.iter().rev().fold(0, |all, &byte| (all << 8) | u32::from(byte)))
+                    .collect(),
+                None => (0..points.len() as u32).collect(),
+            };
+            let uvs = values(&part["attributes"]["TEXCOORD_0"], 2).map_or(Vec::new(), |(all, kind)| {
+                all.iter()
+                    .map(|at| {
+                        let (u, v) = at.split_at(at.len() / 2);
+                        Vec2::new(number(u, kind), number(v, kind))
+                    })
+                    .collect()
+            });
+            let most = points.len() as u32;
+            let triangles = list.as_chunks::<3>().0.iter().filter(|all| all.iter().all(|&i| i < most));
+            let triangles = triangles.copied().collect();
+            let mask = masks.get(mesh as usize).and_then(|parts| parts.get(i)?.clone());
+            found.entry(name.into()).or_default().push(Sheet { points, triangles, uvs, mask });
+        }
+    }
+    found
+}
+
+/// The description and the data of a GLB file.
+fn read_whole(file: &str) -> Option<(Value, Vec<u8>)> {
+    let mut bytes = std::fs::read(Path::new("assets").join(file)).ok()?;
+    let size = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+    let about = serde_json::from_slice(bytes.get(20..20 + size)?).ok()?;
+    let data = bytes.split_off((28 + size).min(bytes.len()));
+    Some((about, data))
 }
 
 /// Becomes the named piece of a file once that has loaded.

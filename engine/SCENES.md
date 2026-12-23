@@ -75,6 +75,14 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
   inside the container. `"lie": true` lays each copy along the ground instead of upright. Soft things such as moss then
   also move in from the edge of a ledge, and get smaller where there is no room, so that nothing hangs over it. Scatter grass, pebbles, ferns and litter: natural scenes have hundreds of small things.
 
+The engine makes things sit right by itself. Stones and logs are lowered until they rest on something and are tipped a
+little if one side is in the air. Plants are turned, leaned with the slope and, if they have a place of their own, moved
+by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
+
+- What reaches over water or between two banks needs something under **both** ends: put a stone with `on` there first.
+- A log or rock that still hangs after a turn of 14 degrees stays as it was written, and is reported.
+- Without a tank, for example in a jar, stones and logs with a place of their own stay where you put them sideways.
+
 ### Shapes
 
 | Type | Fields | Position is |
@@ -126,3 +134,21 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
 - Varied, muted colours from one family, and one small accent.
 - Every natural material has `detail`. Nothing natural is perfectly straight, even or evenly spaced.
 - Things sit in the ground, not on it, and nothing pokes through the glass.
+
+## Looking at it like an editor
+
+`terrarium-engine --inspect scenes/NAME.json` lists everything that clips, floats, hangs over, is buried or sticks out of
+the glass, worst first, as text and then as one line of JSON, and ends. Lengths are in mm (one unit is 100 mm).
+
+The running preview takes these lines on its input:
+
+| Line | What it does |
+|---|---|
+| `check`, `check json` | the same list from the picture as it is now, in lines that start with `@check` |
+| `grid on`, `grid off` | floor grid, axes, list of problems, and a red outline around everything that is wrong |
+| `outline all`, `outline off` | a line around everything: blue stone and wood, green plants, yellow animals |
+| `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows |
+| `build on`, `build off` | whether what is new in a scene file is shown one thing after the other |
+| `build again` | shows once more how the whole scene is put together |
+
+While things get their place there is a line `@build {"step", "of", "name", "copies"}` for each, and `@build {"done":true}`.
