@@ -249,7 +249,13 @@ struct Due {
 }
 
 fn fetch(mut due: ResMut<Due>, tide: Extract<Option<Res<Tide>>>) {
-    let Some(tide) = &*tide else { return };
+    let Some(tide) = &*tide else {
+        // The last scene's water makes room.
+        if due.buffers.is_some() {
+            *due = Due::default();
+        }
+        return;
+    };
     if due.buffers.as_ref() != Some(&tide.buffers) {
         *due = Due { buffers: Some(tide.buffers.clone()), ..default() };
     }

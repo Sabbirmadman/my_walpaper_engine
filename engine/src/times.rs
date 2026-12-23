@@ -9,7 +9,7 @@ use std::{
 
 use bevy::{
     camera::visibility::VisibilityRange,
-    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    diagnostic::{Diagnostic, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
     render::{Render, RenderApp, RenderSystems, diagnostic::RenderDiagnosticsPlugin},
 };
@@ -18,6 +18,12 @@ use bevy::{
 pub fn wanted() -> bool {
     static WANTED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TERRARIUM_TIMES").is_some());
     *WANTED
+}
+
+/// Whether this effect should be left out, to see what it costs. Those are named
+/// in `TERRARIUM_WITHOUT`, with commas between them.
+pub fn without(effect: &str) -> bool {
+    std::env::var("TERRARIUM_WITHOUT").is_ok_and(|names| names.split(',').any(|name| name == effect))
 }
 
 /// Milliseconds that parts of the app's own work have taken.
@@ -52,7 +58,7 @@ impl Plugin for TimesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((RenderDiagnosticsPlugin, FrameTimeDiagnosticsPlugin::default()))
             .insert_resource(Started(Instant::now()))
-            .add_systems(First, start)
+            .add_systems(PreUpdate, start)
             .add_systems(Last, (stop, tell, count).chain());
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         // Where the processor's time for drawing goes, stage by stage.
@@ -114,6 +120,23 @@ fn tell(store: Res<DiagnosticsStore>, time: Res<Time<Real>>, mut last: Local<Dur
         .filter(|(value, path)| *value > 0.2 && (path.contains("elapsed") || path.contains("frame_time")))
         .collect();
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The same for tools/speed.mjs, only from the last pictures: averages still
+    // know how it was before.
+    let lately = |one: &Diagnostic| {
+        let recent = one.measurements().filter(|taken| taken.time.elapsed() < Duration::from_secs(3));
+        let (sum, count) = recent.fold((0.0, 0), |(sum, count), taken| (sum + taken.value, count + 1));
+        (count > 0).then(|| sum / f64::from(count))
+    };
+    let card: Vec<_> = store
+        .iter()
+        .filter_map(|one| {
+            let name = one.path().as_str().strip_prefix("render/")?.strip_suffix("/elapsed_gpu")?;
+            Some(format!("{name:?}:{:.3}", lately(one)?))
+        })
+        .collect();
+    let rate =
+        store.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME).and_then(lately).map_or(0.0, |ms| 1000.0 / ms);
+    eprintln!("@measured {{\"rate\":{rate:.1},\"card\":{{{}}}}}", card.join(","));
     for (value, path) in found.iter().take(28) {
         eprintln!("@time {value:6.2} ms {path}");
     }

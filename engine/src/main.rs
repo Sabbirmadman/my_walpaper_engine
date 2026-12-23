@@ -4,9 +4,11 @@
 //!     terrarium-engine scenes/forest-pool.json
 //!
 //! With `--check` it only says whether the file is right. Set `TERRARIUM_TIMES`
-//! to see how long each part of drawing takes.
+//! to see how long each part of drawing takes. `--measure 2560x1440` draws as
+//! fast as it can, for tools/speed.mjs.
 
 mod air;
+mod ambient;
 mod camera;
 mod fall;
 mod hunt;
@@ -16,12 +18,14 @@ mod lie;
 mod materials;
 mod mips;
 mod nature;
+mod pace;
 mod pack;
 mod physics;
 mod preview;
 mod relief;
 mod roam;
 mod scene;
+mod shade;
 mod shapes;
 mod soil;
 mod solids;
@@ -51,11 +55,21 @@ fn main() -> AppExit {
     let mut path = PathBuf::from("scenes/forest-pool.json");
     let mut preview = false;
     let mut check = false;
-    for argument in std::env::args().skip(1) {
+    let mut measure = None;
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
         if argument == "--preview" {
             preview = true;
         } else if argument == "--check" {
             check = true;
+        } else if argument == "--measure" {
+            let size = arguments.next().unwrap_or_default();
+            let mut sides = size.split('x').filter_map(|side| side.parse().ok());
+            let (Some(wide @ 64..=8192), Some(high @ 64..=8192)) = (sides.next(), sides.next()) else {
+                eprintln!("--measure needs the size of the picture, such as 2560x1440");
+                return AppExit::error();
+            };
+            measure = Some(UVec2::new(wide, high));
         } else {
             path = argument.into();
         }
@@ -96,6 +110,7 @@ fn main() -> AppExit {
         });
     let mut app = App::new();
     sources::register(&mut app, &assets);
+    let preview = preview || measure.is_some();
     if preview {
         let no_window =
             WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() };
@@ -106,6 +121,7 @@ fn main() -> AppExit {
     }
     app.add_plugins((
         air::AirPlugin,
+        ambient::AmbientPlugin,
         camera::CameraPlugin,
         fall::FallPlugin,
         hunt::HuntPlugin,
@@ -114,12 +130,14 @@ fn main() -> AppExit {
         materials::MaterialsPlugin,
         mips::MipsPlugin,
         nature::NaturePlugin,
+        pace::PacePlugin,
         roam::RoamPlugin,
+        shade::ShadePlugin,
         tide::TidePlugin,
         world::WorldPlugin(path),
     ));
     if preview {
-        app.add_plugins(preview::PreviewPlugin);
+        app.add_plugins(preview::PreviewPlugin { measure });
     }
     if times::wanted() {
         app.add_plugins(times::TimesPlugin);

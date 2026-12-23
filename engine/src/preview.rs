@@ -5,6 +5,9 @@
 //! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. Notes about the scene file
 //! go to standard error as `@scene NAME` or `@problem WHAT`, and what the app
 //! uses as `@usage {...}`.
+//!
+//! With `--measure 2560x1440` it draws as fast as it can and sends nothing, so
+//! that only the drawing counts. See tools/speed.mjs.
 
 use std::{
     collections::VecDeque,
@@ -15,7 +18,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -32,24 +35,25 @@ use bevy::{
         renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue},
         texture::GpuImage,
     },
+    time::TimeSystems,
 };
 use jpeg_encoder::{ColorType, Encoder};
 use wgpu::SubmissionIndex;
 
-use crate::{camera::Orbit, times, usage, world::SceneFile};
+use crate::{camera::Orbit, pace::Pace, times, usage, world::SceneFile};
 
-// A row of this width needs no padding when it is copied from the graphics card.
-const WIDTH: u32 = 1920;
-const HEIGHT: u32 = 1080;
-const FRAMES_PER_SECOND: f64 = 60.0;
+const SIZE: UVec2 = UVec2::new(1920, 1080);
 
-pub struct PreviewPlugin;
+pub struct PreviewPlugin {
+    /// How large the pictures are if it is only here to be measured.
+    pub measure: Option<UVec2>,
+}
 
 #[derive(Resource)]
-struct Input(Mutex<mpsc::Receiver<String>>);
+struct Input(Mutex<mpsc::Receiver<String>>, VecDeque<String>);
 
 #[derive(Resource, Clone)]
-struct Picture(Handle<Image>);
+struct Picture(Handle<Image>, UVec2);
 
 #[derive(Resource)]
 struct Output {
@@ -58,7 +62,8 @@ struct Output {
     coming: VecDeque<Coming>,
     /// Frames drawn before the first complete one.
     waited: Option<u32>,
-    frames: mpsc::SyncSender<Vec<u8>>,
+    /// Nobody gets them while it is measured.
+    frames: Option<mpsc::SyncSender<Vec<u8>>>,
 }
 
 struct Coming {
@@ -75,23 +80,28 @@ const PACKERS: usize = 3;
 
 impl Plugin for PreviewPlugin {
     fn build(&self, app: &mut App) {
-        let mut image = Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None);
+        let mut size = self.measure.unwrap_or(SIZE);
+        // Then its rows need no padding when they are copied from the card.
+        size.x = size.x.next_multiple_of(64);
+        let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         usage::report();
-        let picture = Picture(app.world_mut().resource_mut::<Assets<Image>>().add(image));
-
-        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / FRAMES_PER_SECOND)))
-            .insert_resource(Input(Mutex::new(read_input())))
+        let picture = Picture(app.world_mut().resource_mut::<Assets<Image>>().add(image), size);
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+            .insert_resource(Input(Mutex::new(read_input()), VecDeque::new()))
             .insert_resource(picture.clone())
             .add_systems(PostStartup, aim)
-            .add_systems(First, obey);
+            .add_systems(First, obey.before(TimeSystems));
+        if self.measure.is_none() {
+            app.add_systems(First, rest.before(obey));
+        }
         app.sub_app_mut(RenderApp)
             .insert_resource(picture)
             .insert_resource(Output {
                 free: Vec::new(),
                 coming: VecDeque::new(),
                 waited: Some(0),
-                frames: write_output(),
+                frames: self.measure.is_none().then(|| write_output(size)),
             })
             .add_systems(RenderGraph, copy.after(RenderGraphSystems::Submit))
             .add_systems(Render, send.after(RenderSystems::Render));
@@ -114,7 +124,7 @@ fn read_input() -> mpsc::Receiver<String> {
 
 /// Packs and writes frames beside the drawing. While nobody reads them the
 /// queues stay full, which pauses the drawing too.
-fn write_output() -> mpsc::SyncSender<Vec<u8>> {
+fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
     let (sender, frames) = mpsc::sync_channel::<Vec<u8>>(1);
     let mut packers = Vec::new();
     let mut packed = Vec::new();
@@ -127,7 +137,7 @@ fn write_output() -> mpsc::SyncSender<Vec<u8>> {
             for frame in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
                 let result =
-                    Encoder::new(&mut jpeg, 94).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
+                    Encoder::new(&mut jpeg, 94).encode(&frame, size.x as u16, size.y as u16, ColorType::Rgba);
                 if result.is_err() || done.send(jpeg).is_err() {
                     std::process::exit(0);
                 }
@@ -162,9 +172,46 @@ fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, Wit
     commands.entity(*camera).insert(RenderTarget::Image(picture.0.clone().into()));
 }
 
-fn obey(input: Res<Input>, mut orbit: ResMut<Orbit>, mut file: ResMut<SceneFile>) {
-    let Ok(input) = input.0.lock() else { return };
-    for line in input.try_iter() {
+/// Waits until it is time for the next picture, or somebody does something.
+fn rest(mut input: ResMut<Input>, pace: Res<Pace>, mut last: Local<Option<Instant>>) {
+    let now = Instant::now();
+    let before = last.unwrap_or(now);
+    let due = before + pace.wait();
+    // Someone who turns the view sends more than there are pictures.
+    let soon = before + pace.wait().min(Pace::least());
+    let Input(commands, waiting) = &mut *input;
+    let Ok(commands) = commands.get_mut() else { return };
+    loop {
+        let left = due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        // Computers wake up late, and the later the longer they were to sleep.
+        std::thread::sleep(left.min(Duration::from_millis(if left.as_millis() > 100 { 20 } else { 4 })));
+        waiting.extend(commands.try_iter());
+        if !waiting.is_empty() && Instant::now() >= soon {
+            break;
+        }
+    }
+    // Counted from when it was due, so that being late once does not add up.
+    let now = Instant::now();
+    *last =
+        Some(if now.saturating_duration_since(due) < Duration::from_millis(20) { due.min(now) } else { now });
+}
+
+fn obey(
+    mut input: ResMut<Input>,
+    mut pace: ResMut<Pace>,
+    mut orbit: ResMut<Orbit>,
+    mut file: ResMut<SceneFile>,
+) {
+    let Input(commands, waiting) = &mut *input;
+    let Ok(commands) = commands.get_mut() else { return };
+    waiting.extend(commands.try_iter());
+    if !waiting.is_empty() {
+        pace.touch();
+    }
+    for line in waiting.drain(..) {
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let mut numbers =
             rest.split(' ').filter_map(|word| word.parse::<f32>().ok()).filter(|n| n.is_finite());
@@ -205,7 +252,7 @@ fn copy(
     let buffer = output.free.pop().unwrap_or_else(|| {
         device.create_buffer(&BufferDescriptor {
             label: Some("preview"),
-            size: (WIDTH * HEIGHT * 4).into(),
+            size: (picture.1.element_product() * 4).into(),
             usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -215,7 +262,11 @@ fn copy(
         image.texture.as_image_copy(),
         TexelCopyBufferInfo {
             buffer: &buffer,
-            layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WIDTH * 4), rows_per_image: None },
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(picture.1.x * 4),
+                rows_per_image: None,
+            },
         },
         image.texture_descriptor.size,
     );
@@ -239,11 +290,14 @@ fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
             }
         }
         let Some(Coming { buffer, .. }) = output.coming.pop_front() else { return };
-        let frame = buffer.slice(..).get_mapped_range().map(|pixels| pixels.to_vec());
+        let frame = output
+            .frames
+            .is_some()
+            .then(|| buffer.slice(..).get_mapped_range().map(|pixels| pixels.to_vec()));
         buffer.unmap();
         output.free.push(buffer);
-        if let Ok(frame) = frame {
-            let _ = times::part("waiting for the packers", || output.frames.send(frame));
+        if let (Some(Ok(frame)), Some(frames)) = (frame, &output.frames) {
+            let _ = times::part("waiting for the packers", || frames.send(frame));
         }
     }
 }

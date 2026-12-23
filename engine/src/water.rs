@@ -279,6 +279,11 @@ impl Pool {
         self.settle(seconds);
     }
 
+    /// Whether there is a place for water at all.
+    pub fn is_there(&self) -> bool {
+        !self.depth.is_empty()
+    }
+
     /// Gives the graphics card the work of moving the water from now on. Says
     /// how deep it stands.
     pub fn hand_over(&mut self) -> Vec<f32> {

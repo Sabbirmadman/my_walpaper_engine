@@ -174,7 +174,7 @@ impl Plugin for LibraryPlugin {
 }
 
 /// How far a simpler version may be off, in points of the picture.
-const UNSEEN: f32 = 0.7;
+const UNSEEN: f32 = 1.0;
 
 /// Points of the picture for something one unit large, one unit away.
 fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
