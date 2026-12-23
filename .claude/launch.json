@@ -6,6 +6,12 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["tools/live.mjs"],
       "port": 4173
+    },
+    {
+      "name": "sandbox",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["engine/target/agents/feet/work/tools/show.mjs"],
+      "port": 4174
     }
   ]
 }

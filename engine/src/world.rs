@@ -1,8 +1,9 @@
 //! Builds the 3D world from a scene file, and again whenever the file changes.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -12,8 +13,11 @@ use bevy::{
     image::ImageLoaderSettings,
     light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
     prelude::*,
-    render::render_resource::{
-        Extent3d, Face, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    render::{
+        render_resource::{
+            Extent3d, Face, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+        },
+        storage::ShaderBuffer,
     },
 };
 use half::f16;
@@ -22,16 +26,19 @@ use crate::{
     air::Air,
     camera::Orbit,
     library::{self, Body, Part, Piece},
+    lie,
     materials::{
         self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
     },
-    nature::Drawn,
+    nature::{Afloat, Drawn},
     physics::{FIXED, Loose, Physics},
+    relief::Relief,
     roam::{self, Around, Clips, Roamer},
     scene::{self, Light, Object, Scene, Shape, Sky, Terrain, Texture},
     shapes::{self, Random},
     soil::Soil,
     solids::{self, Inside, Solids, some_of},
+    tide::{Buffers, Tide},
     water::{Basin, Pool},
 };
 
@@ -57,7 +64,7 @@ impl SceneFile {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub struct PartOfScene;
 
 impl Plugin for WorldPlugin {
@@ -76,6 +83,7 @@ struct Store<'w> {
     waters: ResMut<'w, Assets<WaterMaterial>>,
     clears: ResMut<'w, Assets<GlassMaterial>>,
     server: Res<'w, AssetServer>,
+    buffers: Buffers<'w>,
 }
 
 #[expect(clippy::too_many_arguments, reason = "each is something Bevy hands in")]
@@ -129,8 +137,8 @@ struct Builder<'a> {
     look: SceneLook,
     /// The pieces in each model file.
     pieces: BTreeMap<&'a str, BTreeMap<String, Piece>>,
-    /// The corners of each piece, in files that something solid or alive uses.
-    corners: BTreeMap<&'a str, BTreeMap<String, Vec<Vec3>>>,
+    /// The shape of each piece in each model file.
+    forms: BTreeMap<&'a str, BTreeMap<String, Arc<Form>>>,
     /// The room between the panes, if there is a tank.
     inside: Option<Inside>,
     physics: Physics,
@@ -173,7 +181,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
         grounds: HashMap::new(),
         look: SceneLook::default(),
         pieces: BTreeMap::new(),
-        corners: BTreeMap::new(),
+        forms: BTreeMap::new(),
         inside: Inside::of(scene),
         physics: Physics::new(scene.gravity.max(0.1)),
         soil: None,
@@ -195,14 +203,12 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
             Shape::Water(water) if water_at.is_none() => {
                 water_at = Some((object.position + Vec3::Y * water.size.y, water.size / 2.0));
             }
-            Shape::Model { file, .. } => {
-                builder.pieces.insert(file, library::pieces(file).unwrap_or_default());
-                builder.corners.entry(file).or_insert_with(|| library::corners(file));
-            }
             _ => {}
         }
     }
-    lap("ground and model files");
+    lap("ground");
+    builder.read_models();
+    lap("model files");
     air.add_misters(scene, |object| {
         object.position + Vec3::Y * builder.height(object, object.position.x, object.position.z)
     });
@@ -219,16 +225,30 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
     lap("still things");
     // Loose things come to rest before anyone sees them.
     let settling = if builder.physics.world.bodies.is_empty() { 1 } else { 240 };
-    for _ in 0..settling {
+    for step in 0..settling {
         builder.physics.step(1.0 / 60.0);
+        if step > 20 && builder.physics.at_rest() {
+            break;
+        }
     }
     builder.physics.inside = builder.inside;
     lap("settling");
     builder.fill(scene);
     lap("water");
+    let (relief, solids) = Relief::new(&builder.pool, &builder.physics, builder.soil.as_ref());
+    let solids = store.images.add(solids);
+    commands.insert_resource(relief);
+    lap("solid things for the card");
+    let tide =
+        Tide::new(&mut builder.pool, solids, &mut store.buffers, &mut store.meshes, commands, PartOfScene);
     if let Some(surface) = &builder.drawn.surface {
         let _ = store.meshes.insert(surface, builder.pool.mesh());
+        if let Some(mut water) = store.waters.get_mut(&builder.drawn.water) {
+            water.extension.drawn = tide.drawn();
+            water.extension.settings.columns = builder.pool.columns().extend(0.0);
+        }
     }
+    commands.insert_resource(tide);
     // Animals come last, when there is something to stand on or swim in.
     for (object, places) in alive {
         builder.spawn(commands, store, object, places);
@@ -316,12 +336,17 @@ struct Placed {
     carrier: Option<Entity>,
     /// Its body, if it can be pushed.
     loose: Option<Loose>,
+    /// How far it reaches, if it lies on the water.
+    afloat: Option<f32>,
 }
 
 impl Placed {
     fn place<'a, 'b>(&self, part: &'a mut EntityCommands<'b>) -> &'a mut EntityCommands<'b> {
         if let Some(Loose { body, volume }) = self.loose {
             part.insert(Loose { body, volume });
+        }
+        if let Some(reach) = self.afloat {
+            part.insert(Afloat::new(self.place, reach));
         }
         match self.carrier {
             Some(carrier) => part.insert((self.place, ChildOf(carrier))),
@@ -335,16 +360,52 @@ fn turned(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
+    /// Reads every model file that the scene uses, all at the same time.
+    fn read_models(&mut self) {
+        let files: BTreeSet<&'a str> = self
+            .scene
+            .objects
+            .iter()
+            .filter_map(
+                |object| if let Shape::Model { file, .. } = &object.shape { Some(&**file) } else { None },
+            )
+            .collect();
+        std::thread::scope(|scope| {
+            let read = |file: &'a str| {
+                let forms = library::corners(file)
+                    .into_iter()
+                    .map(|(name, points)| (name, Arc::new(Form::new(points))))
+                    .collect();
+                (file, library::pieces(file).unwrap_or_default(), forms)
+            };
+            let reading: Vec<_> = files.into_iter().map(|file| scope.spawn(move || read(file))).collect();
+            for (file, pieces, forms) in reading.into_iter().filter_map(|one| one.join().ok()) {
+                self.pieces.insert(file, pieces);
+                self.forms.insert(file, forms);
+            }
+        });
+    }
+
+    fn form(&self, file: &str, part: Option<&str>) -> Option<&Arc<Form>> {
+        self.forms.get(file)?.get(part.unwrap_or_default())
+    }
+
     fn spawn(&mut self, commands: &mut Commands, store: &mut Store, object: &Object, places: Vec<Place>) {
         let mut copies = self.copies(commands, object, places);
         self.add_model_bodies(object, &mut copies);
         if let Shape::Model { file, animation, .. } = &object.shape {
             let material = object.material.as_ref().map(|name| self.solid(store, name, false));
             let scene = store.server.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
-            let [moving, resting, swimming] = match &object.roam {
-                Some(roam) => [&roam.moving, &roam.resting, &roam.swimming].map(Clone::clone),
-                None => [animation.clone(), None, None],
+            let names = match &object.roam {
+                Some(roam) => {
+                    let hunt = roam.hunt.as_ref();
+                    let [creep, strike] = [hunt.map(|hunt| &hunt.creep), hunt.map(|hunt| &hunt.animation)];
+                    let moves = [roam.moving.as_ref(), roam.resting.as_ref(), roam.swimming.as_ref()];
+                    let [moving, resting, swimming] = moves;
+                    [moving, resting, swimming, creep, strike].map(Option::<&String>::cloned)
+                }
+                None => [animation.clone(), None, None, None, None],
             };
             for copy in &copies {
                 if let Some(name) = &copy.part {
@@ -355,18 +416,15 @@ impl Builder<'_> {
                         name: name.clone(),
                         material: material.clone(),
                         size: size * copy.place.scale.max_element(),
+                        scale: copy.place.scale.max_element(),
                     };
                     copy.place(&mut commands.spawn((part, Visibility::default())));
                     continue;
                 }
-                let clips = Clips::new(
-                    store.server.load(file.clone()),
-                    moving.clone(),
-                    resting.clone(),
-                    swimming.clone(),
-                );
+                let clips = Clips::new(store.server.load(file.clone()), names.clone());
                 copy.place(&mut commands.spawn((WorldAssetRoot(scene.clone()), clips)))
                     .observe(roam::connect)
+                    .observe(library::layer)
                     .observe(materials::dress);
             }
             return;
@@ -411,8 +469,9 @@ impl Builder<'_> {
                 let copies = copies.iter().skip(version).step_by(versions);
                 match look {
                     Look::Water(water) => {
+                        let still = store.buffers.none();
                         let material =
-                            MeshMaterial3d(store.waters.add(water_material(&water, object.position)));
+                            MeshMaterial3d(store.waters.add(water_material(&water, object.position, still)));
                         if self.drawn.surface.is_none() && object.scatter.is_none() {
                             // This one runs. It gets its shape when it is filled.
                             self.drawn.surface = Some(mesh.0.clone());
@@ -455,7 +514,13 @@ impl Builder<'_> {
         let places = places.into_iter();
         let Some(roam) = &object.roam else {
             return places
-                .map(|Place { at, part }| Placed { place: at, part, carrier: None, loose: None })
+                .map(|Place { at, part }| Placed {
+                    place: at,
+                    part,
+                    carrier: None,
+                    loose: None,
+                    afloat: None,
+                })
                 .collect();
         };
         let seed = object.scatter.as_ref().map_or(0, |scatter| scatter.seed);
@@ -465,20 +530,20 @@ impl Builder<'_> {
         for (i, Place { at, part }) in places.enumerate() {
             let size = match &object.shape {
                 Shape::Model { file, .. } => self
-                    .corners
+                    .forms
                     .get(file.as_str())
                     .and_then(|pieces| pieces.get(part.as_deref().unwrap_or_default()))
-                    .map_or(Vec3::splat(0.2), |points| span(points)),
+                    .map_or(Vec3::splat(0.2), |form| form.size),
                 _ => Vec3::splat(0.2),
             };
             let seed = seed.wrapping_add(i as u32 * 977);
-            let roamer = Roamer::new(roam, size * at.scale, &mut around, seed);
+            let roamer = Roamer::new(roam, size * at.scale, &mut around, seed).named(&object.name);
             around.physics.step(1.0 / 60.0);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
             let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
             // It turns to face its way, so only the object's own rotation stays.
             let place = Transform { translation: Vec3::ZERO, rotation: turned(object.rotation), ..at };
-            copies.push(Placed { place, part, carrier: Some(carrier), loose: None });
+            copies.push(Placed { place, part, carrier: Some(carrier), loose: None, afloat: None });
         }
         copies
     }
@@ -489,22 +554,23 @@ impl Builder<'_> {
         for copy in copies.iter_mut().filter(|copy| copy.carrier.is_none()) {
             let name = copy.part.as_deref().unwrap_or_default();
             let piece = self.pieces.get(file.as_str()).and_then(|pieces| pieces.get(name));
-            let Some(points) = self.corners.get(file.as_str()).and_then(|pieces| pieces.get(name)) else {
+            let Some(form) = self.form(file, Some(name)).cloned() else { continue };
+            if object.floats {
+                copy.afloat = Some(form.size.xz().max_element() * copy.place.scale.x / 2.0);
                 continue;
-            };
+            }
             match piece.map(|piece| piece.body) {
                 Some(Body::Soft) => {}
                 Some(Body::Trunk) => {
-                    let half = Vec3::new(0.03, 0.4, 0.03) * span(points).y;
+                    let half = Vec3::new(0.03, 0.4, 0.03) * form.size.y;
                     self.physics.add_box(copy.place * Transform::from_xyz(0.0, half.y, 0.0), half);
                 }
                 _ => {
-                    let points = outline(points);
                     if object.loose {
-                        copy.loose = loose(&mut self.physics, &points, copy.place);
+                        copy.loose = loose(&mut self.physics, &form.outline, copy.place);
                     } else {
                         let points: Vec<_> =
-                            points.iter().map(|&at| copy.place.transform_point(at)).collect();
+                            form.outline.iter().map(|&at| copy.place.transform_point(at)).collect();
                         self.physics.add_lump(&points);
                     }
                 }
@@ -519,9 +585,12 @@ impl Builder<'_> {
             return;
         };
         let points: Vec<_> = points.iter().copied().map(Vec3::from).collect();
+        let is_lump =
+            matches!(object.shape, Shape::Sphere { .. } | Shape::Cylinder { .. } | Shape::Rock { .. });
+        let outline = if object.loose || is_lump { outline(&points) } else { Vec::new() };
         for copy in copies.filter(|copy| copy.carrier.is_none()) {
             if object.loose {
-                copy.loose = loose(&mut self.physics, &outline(&points), copy.place);
+                copy.loose = loose(&mut self.physics, &outline, copy.place);
                 continue;
             }
             match &object.shape {
@@ -544,8 +613,7 @@ impl Builder<'_> {
                     }
                 }
                 Shape::Sphere { .. } | Shape::Cylinder { .. } | Shape::Rock { .. } => {
-                    let points: Vec<_> =
-                        outline(&points).iter().map(|&at| copy.place.transform_point(at)).collect();
+                    let points: Vec<_> = outline.iter().map(|&at| copy.place.transform_point(at)).collect();
                     self.physics.add_lump(&points);
                 }
                 _ => {
@@ -566,13 +634,27 @@ impl Builder<'_> {
             Shape::Water(water) if object.scatter.is_none() => Some((object, water)),
             _ => None,
         });
-        let Some((object, water)) = found else { return };
-        let basin = Basin {
-            middle: object.position,
-            size: water.size,
-            round: water.round,
-            springs: &water.springs,
-            gravity: scene.gravity.max(0.1),
+        let gravity = scene.gravity.max(0.1);
+        let basin = match found {
+            Some((object, water)) => Basin {
+                middle: object.position,
+                size: water.size,
+                round: water.round,
+                springs: &water.springs,
+                gravity,
+            },
+            // Without any water there is still a place for fog, and for rain.
+            None => {
+                let (middle, size, round) = match (&self.soil, &self.inside) {
+                    (Some(soil), _) => soil.room(),
+                    (None, Some(inside)) => {
+                        ((inside.low + inside.high) / 2.0, inside.high - inside.low, false)
+                    }
+                    (None, None) => (Vec3::ZERO, Vec3::splat(12.0), false),
+                };
+                let middle = middle.with_y(self.inside.map_or(0.0, |inside| inside.low.y));
+                Basin { middle, size: size.with_y(0.0), round, springs: &[], gravity }
+            }
         };
         let physics = &self.physics;
         self.pool = Pool::new(&basin, self.soil.as_ref(), |ground| {
@@ -630,36 +712,28 @@ impl Builder<'_> {
         }
     }
 
-    /// The points of its real shape, before it is moved to its place.
-    fn outline_of(&self, object: &Object, part: Option<&str>) -> Vec<Vec3> {
+    /// Its real shape, before it is moved to its place.
+    fn form_of(&self, object: &Object, part: Option<&str>) -> Arc<Form> {
         if let Shape::Model { file, .. } = &object.shape {
-            let pieces = self.corners.get(file.as_str());
-            return pieces
-                .and_then(|pieces| pieces.get(part.unwrap_or_default()))
-                .cloned()
-                .unwrap_or_default();
+            return self.form(file, part).cloned().unwrap_or_default();
         }
         if matches!(object.shape, Shape::Tank { .. } | Shape::Terrain(_) | Shape::Water(_) | Shape::Mister(_))
         {
-            return Vec::new();
+            return Arc::default();
         }
         let ground = None::<fn(Vec3) -> Vec3>;
         let made = meshes(object, 0, 1, 1.0, ground);
-        made.iter()
+        let points = made
+            .iter()
             .filter_map(|(mesh, _)| mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3())
             .flat_map(|points| points.iter().copied().map(Vec3::from))
-            .collect()
+            .collect();
+        Arc::new(Form::new(points))
     }
 
     /// The solid bodies of something. A bent branch is several, and of a tree
     /// it is the foot.
-    fn bodies(
-        &self,
-        object: &Object,
-        points: &[Vec3],
-        part: Option<&str>,
-        at: Transform,
-    ) -> Vec<solids::Body> {
+    fn bodies(&self, object: &Object, form: &Form, part: Option<&str>, at: Transform) -> Vec<solids::Body> {
         let is_tree = match &object.shape {
             Shape::Tree(_) => true,
             Shape::Model { file, .. } => self
@@ -669,11 +743,9 @@ impl Builder<'_> {
                 .is_some_and(|piece| piece.body == Body::Trunk),
             _ => false,
         };
-        let around = |points: &[Vec3]| solids::Body::around(&object.name, &outline(points), at);
+        let around = |outline: &[Vec3]| solids::Body::around(&object.name, outline, at);
         if is_tree {
-            let height = points.iter().map(|at| at.y).fold(0.0, f32::max);
-            let foot: Vec<_> = points.iter().copied().filter(|at| at.y < height * 0.22).collect();
-            return around(&foot).into_iter().collect();
+            return around(&form.foot).into_iter().collect();
         }
         if let Shape::Tube { path, .. } = &object.shape {
             let near = |at: Vec3, end: Vec3| at.distance_squared(end);
@@ -681,16 +753,17 @@ impl Builder<'_> {
                 .windows(2)
                 .filter_map(|ends| {
                     let long = ends[0].distance_squared(ends[1]) * 1.1;
-                    let part: Vec<_> = points
+                    let part: Vec<_> = form
+                        .points
                         .iter()
                         .copied()
                         .filter(|&at| near(at, ends[0]) < long && near(at, ends[1]) < long)
                         .collect();
-                    around(&part)
+                    around(&outline(&part))
                 })
                 .collect();
         }
-        around(points).into_iter().collect()
+        around(&form.outline).into_iter().collect()
     }
 
     /// Moves something out of the glass and out of what is solid. Says whether
@@ -698,20 +771,19 @@ impl Builder<'_> {
     fn settle(
         &self,
         object: &Object,
-        points: &[Vec3],
+        form: &Form,
         part: Option<&str>,
         at: &mut Transform,
         solids: &mut Solids,
         solid: bool,
     ) -> bool {
         let Some(inside) = self.inside.filter(|inside| inside.holds(at.translation)) else { return true };
-        if points.is_empty() || object.roam.is_some() {
+        if form.points.is_empty() || object.roam.is_some() {
             return true;
         }
-        let few: Vec<_> = if points.len() > 400 { outline(points) } else { points.to_vec() };
         let clear_of_glass = |at: &mut Transform| {
             let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-            for &point in &few {
+            for &point in &form.outline {
                 let point = at.transform_point(point);
                 (low, high) = (low.min(point), high.max(point));
             }
@@ -728,10 +800,10 @@ impl Builder<'_> {
         let exact = object.scatter.is_none();
         if !solid {
             // Leaves may touch stone, not pass through it.
-            let points: Vec<_> = some_of(points, 220).map(|point| at.transform_point(point)).collect();
+            let points: Vec<_> = some_of(&form.points, 220).map(|point| at.transform_point(point)).collect();
             return exact || solids.covers(&points) < 0.05;
         }
-        let mut bodies = self.bodies(object, points, part, *at);
+        let mut bodies = self.bodies(object, form, part, *at);
         let narrow = bodies.iter().map(solids::Body::narrow).fold(f32::MAX, f32::min);
         // Stones lean on each other, so a little is fine.
         let enough = (narrow * 0.07).min(0.05);
@@ -772,8 +844,19 @@ impl Builder<'_> {
         ground.map_or(0.0, |(terrain, at)| at.y + shapes::ground_height(terrain, x - at.x, z - at.z))
     }
 
+    /// The height of the ground as it is drawn, where edges are rounder, or
+    /// nothing where a stream runs.
+    fn seen_height(&self, object: &Object, x: f32, z: f32) -> Option<f32> {
+        if let Some(soil) = self.soil.as_ref().filter(|soil| object.on.as_ref() == Some(&soil.name)) {
+            return (!soil.is_bed(x, z)).then(|| soil.height(x, z));
+        }
+        let ground = object.on.as_deref().and_then(|name| self.grounds.get(name));
+        let wet = ground.is_some_and(|(land, at)| shapes::in_stream(land, x - at.x, z - at.z));
+        (!wet).then(|| self.height(object, x, z))
+    }
+
     /// Where the ground is around something, seen from that thing itself.
-    fn ground_beside<'a>(&'a self, object: &'a Object, place: Transform) -> impl Fn(Vec3) -> Vec3 + 'a {
+    fn ground_beside<'b>(&'b self, object: &'b Object, place: Transform) -> impl Fn(Vec3) -> Vec3 + 'b {
         move |at| {
             if object.on.is_none() {
                 return at.with_y(0.0);
@@ -801,18 +884,19 @@ impl Builder<'_> {
             let at = object.position + Vec3::Y * self.height(object, object.position.x, object.position.z);
             let part = names.first().cloned();
             let mut at = Transform { translation: at, rotation, scale };
-            let points = self.outline_of(object, part.as_deref());
-            self.settle(object, &points, part.as_deref(), &mut at, solids, self.is_solid(object));
+            let form = self.form_of(object, part.as_deref());
+            self.settle(object, &form, part.as_deref(), &mut at, solids, self.is_solid(object));
             return vec![Place { at, part }];
         };
         let solid = self.is_solid(object);
         let shapes: Vec<_> = if names.is_empty() {
-            vec![self.outline_of(object, None)]
+            vec![self.form_of(object, None)]
         } else {
-            names.iter().map(|name| self.outline_of(object, Some(name))).collect()
+            names.iter().map(|name| self.form_of(object, Some(name))).collect()
         };
         let mut random = Random::new(scatter.seed);
         let mut places = Vec::with_capacity(scatter.count);
+        let mut over = Vec::new();
         for _ in 0..scatter.count * 20 {
             if places.len() == scatter.count {
                 break;
@@ -854,10 +938,38 @@ impl Builder<'_> {
                 turned = Quat::from_rotation_arc(Vec3::Y, up.normalize()) * turned;
             }
             let mut at = Transform { translation, rotation: turned * rotation, scale };
-            let points = shapes.get(which).or(shapes.first()).map_or(&[][..], |points| points);
-            if self.settle(object, points, part.as_deref(), &mut at, solids, solid) {
-                places.push(Place { at, part });
+            let Some(form) = shapes.get(which).or(shapes.first()) else { continue };
+            // Leaves can bend over an edge, but not a whole cushion of moss.
+            let fits = scatter.lie && !solid && ground.is_some();
+            let seen = |x: f32, z: f32| self.seen_height(object, x, z);
+            let hung = if fits { lie::gap(&form.points, at, seen) } else { 0.0 };
+            if fits {
+                let Some(laid) = lie::lie(&form.points, at, object.position.y, seen) else { continue };
+                at = laid;
             }
+            if !self.settle(object, form, part.as_deref(), &mut at, solids, solid) {
+                continue;
+            }
+            if fits {
+                // The glass may have pushed it to where the ground is different.
+                let now = lie::gap(&form.points, at, seen);
+                if now > 0.06 {
+                    continue;
+                }
+                over.push((hung, now));
+            }
+            places.push(Place { at, part });
+        }
+        if crate::times::wanted() && !over.is_empty() {
+            let worst = |over: &mut dyn Iterator<Item = f32>| over.fold(0.0, f32::max) * 100.0;
+            eprintln!(
+                "@time {} of \"{}\" lie on the ground: {} stuck out more than 1 cm, at most {:.0} mm, and now at most {:.1} mm",
+                over.len(),
+                object.name,
+                over.iter().filter(|over| over.0 > 0.1).count(),
+                worst(&mut over.iter().map(|over| over.0)),
+                worst(&mut over.iter().map(|over| over.1)),
+            );
         }
         places
     }
@@ -947,7 +1059,7 @@ impl Builder<'_> {
     }
 }
 
-fn water_material(water: &scene::Water, at: Vec3) -> WaterMaterial {
+fn water_material(water: &scene::Water, at: Vec3, drawn: Handle<ShaderBuffer>) -> WaterMaterial {
     let (middle, half) = (at.xz(), water.size.xz() / 2.0);
     let (low, high) = (middle - half, middle + half);
     WaterMaterial {
@@ -957,6 +1069,8 @@ fn water_material(water: &scene::Water, at: Vec3) -> WaterMaterial {
             specular_transmission: 1.0,
             ior: 1.33,
             reflectance: 0.35,
+            // For an eye inside the water.
+            cull_mode: None,
             ..default()
         },
         extension: Water {
@@ -964,7 +1078,9 @@ fn water_material(water: &scene::Water, at: Vec3) -> WaterMaterial {
                 settings: Vec4::new(water.waves, water.size.length(), at.y + water.size.y, at.y),
                 tint: water.color.0.to_vec4().truncate().extend(water.clear.max(0.01)),
                 bounds: Vec4::new(low.x, low.y, high.x, high.y),
+                columns: Vec4::ZERO,
             },
+            drawn,
         },
     }
 }
@@ -974,6 +1090,25 @@ fn span(points: &[Vec3]) -> Vec3 {
     let low = points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
     let high = points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
     (high - low).max(Vec3::splat(0.001))
+}
+
+/// The shape of something, with what is asked of it again and again.
+#[derive(Default)]
+struct Form {
+    points: Vec<Vec3>,
+    /// The points furthest out.
+    outline: Vec<Vec3>,
+    /// The same of its lowest part, where a tree stands.
+    foot: Vec<Vec3>,
+    size: Vec3,
+}
+
+impl Form {
+    fn new(points: Vec<Vec3>) -> Self {
+        let height = points.iter().map(|at| at.y).fold(0.0, f32::max);
+        let foot: Vec<_> = points.iter().copied().filter(|at| at.y < height * 0.22).collect();
+        Self { outline: outline(&points), foot: outline(&foot), size: span(&points), points }
+    }
 }
 
 /// The points furthest out on every side, which are enough for a body.

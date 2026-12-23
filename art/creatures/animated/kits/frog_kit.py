@@ -1,7 +1,7 @@
 """A frog skeleton with its movements, which fits any frog. See FROGS.md.
 
 Give it the measurements of a frog (see frog_body.TREE_FROG) and it places the bones, works out how the skin follows
-them and makes the clips idle, walk, hop and swim. Nothing is stored as angles: the feet are put where a frog of that
+them and makes the clips idle, walk, hop, swim and hunt. Nothing is stored as angles: the feet are put where a frog of that
 size puts them and the legs are solved from the body to the foot. So the same movements suit long or short legs, and a
 foot on the ground cannot slide.
 
@@ -27,6 +27,7 @@ from mathutils import Matrix, Quaternion
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frog_body
+import frog_mouth
 import frog_skin
 from frog_body import TREE_FROG, Shape, norm, smooth, vec
 
@@ -198,6 +199,13 @@ class Frog:
         self.bone('chest', 'body', self.sacrum, self.neck)
         self.bone('head', 'chest', self.neck, self.neck + vec(0, -.24, 0))
         self.bone('throat', 'head', self.jaw, self.jaw + vec(0, -.08, 0))
+        self.mouth = m.get('mouth', True)       # whether it can open
+        self.corner = frog_mouth.CORNER + lift
+        self.bone('Jaw', 'head', self.corner, vec(0, -.49, -.03) + lift)
+        self.bone('chin', 'Jaw', self.jaw, self.jaw + vec(0, -.08, 0))
+        self.tongue = frog_mouth.tongue_at(np.linspace(0, 1, 6)) + lift
+        for i in range(5):
+            self.bone(f'Tongue{i + 1}', f'Tongue{i}' if i else 'Jaw', self.tongue[i], self.tongue[i + 1])
         self.limbs = {(kind, s): Limb(self, kind, s) for kind in ('leg', 'arm') for s in SIDES}
         for s in SIDES:
             self.bone(f'flank{s}', 'chest', mirror(vec(.13, .04, self.bind), s), mirror(vec(.20, .04, self.bind), s))
@@ -241,6 +249,7 @@ class Pose:
                   'head': chest @ place(turn(Z, head[1]) @ turn((0, 1, 0), head[2]) @ turn((1, 0, 0), -head[0]), frog.neck)}
         self.stretched = {}
         self.d['throat'] = self.d['head']
+        self.jaws(0)
         for s in SIDES:
             self.d[f'flank{s}'] = chest
         self.eyes(0)
@@ -252,9 +261,9 @@ class Pose:
         for s in SIDES:
             gaze, centre = mirror(frog.gaze, s), mirror(frog.eye, s)
             hinge = norm(np.cross(Z, gaze))
-            down = big * (-.17 * gaze - vec(0, 0, .15))
+            down = big * (-.32 * gaze - vec(0, 0, .15))
             self.d[f'eye{s}'] = head @ place(np.eye(3), centre, down * sink)
-            self.d[f'brow{s}'] = head @ place(np.eye(3), centre, (down * 1.05 - vec(0, 0, .05 * big)) * sink)
+            self.d[f'brow{s}'] = head @ place(np.eye(3), centre, down * .60 * sink)      # the eye goes deeper than its rim
             size = np.eye(3) * (.92 + .08 * float(smooth(0, .10, shut)))        # an open lid waits inside the eye
             self.d[f'lid_up{s}'] = head @ place(turn(hinge, -14 + 94 * shut) @ size, centre, down * sink)
             self.d[f'lid_low{s}'] = head @ place(turn(hinge, 14 - 114 * shut) @ size, centre, down * sink)
@@ -264,9 +273,24 @@ class Pose:
         m = np.eye(4)
         m[:3, :3] = np.diag([1 + .07 * throat, 1 + .04 * throat, 1 + .06 * throat])
         m[:3, 3] = frog.jaw - m[:3, :3] @ frog.jaw + vec(0, -.006, -.024) * throat
-        self.d['throat'] = self.d['head'] @ m
+        self.d['throat'], self.d['chin'] = self.d['head'] @ m, self.d['Jaw'] @ m
         for s in SIDES:
             self.d[f'flank{s}'] = self.d['chest'] @ place(np.eye(3), frog.middle, vec(s * .015, 0, .002) * flanks)
+
+    def jaws(self, gape, out=0.0):
+        """Opens the mouth by `gape` degrees; `out` 0-1 flips the tongue over the lower lip. Give this before `breathe`."""
+        frog = self.frog
+        if not frog.mouth:
+            gape = out = 0
+        jaw = self.d['Jaw'] = self.d['chin'] = self.d['head'] @ place(turn((1, 0, 0), gape), frog.corner)
+        joint = frog.tongue[0] + vec(0, -.006, .016) * out
+        for i in range(5):
+            # The front part turns first and the tip follows like a whip.
+            r = turn((1, 0, 0), (168 + 8 * i - .80 * gape) * float(smooth(.08 * i, .08 * i + .66, out)))
+            way = frog.tongue[i + 1] - frog.tongue[i]
+            self.d[f'Tongue{i + 1}'] = jaw @ place(r, frog.tongue[i], joint - frog.tongue[i])
+            joint = joint + r @ way * (1 + (frog.m.get('tongue', 1.15) - 1) * out)
+        self.tip = at(jaw, joint)
 
     def limb(self, kind, s, joint, foot, shank=None, pole=None, curl=0.0, spread=1.0, twist=.5, ground=0.0, pins=None, floor=True):
         """joint: where the palm begins. foot: rotation of the palm. shank: way of the leg's third bone. curl: bend of the
@@ -736,14 +760,107 @@ def swim(frog, u):
     return pose
 
 
-CLIPS = {'idle': (IDLE_SECONDS, idle), 'hop': (HOP_SECONDS, hop), 'swim': (SWIM_SECONDS, swim), 'walk': (WALK_SECONDS, walk)}
+# ---------------------------------------------------------------- hunting
+
+HUNT_SECONDS = 3.4
+CATCH = 1.125                   # the tongue is on the prey
+# After high-speed pictures of a green tree frog (Hyla cinerea; K. Nishikawa 1999, Phil. Trans. R. Soc. B 354, figures 2-4).
+# Its tongue is short, so it throws its whole body forward, by half a body length in 0.1 s, while the hind feet stay where
+# they are. The mouth opens at the last moment, within 0.01 s, and the tongue is out 0.02 s later. The hands come down in
+# front, the back arches, the head bends down and the hands push the prey in. Here the strike itself is about half as fast,
+# so that it can be seen.
+hunt_shift = Track([(0, (0, 0, 0)), (.30, (0, -.006, .006)), (.62, (0, .030, -.006)), (.93, (0, .046, -.011)), (.985, (0, .010, .000)),
+                    (1.05, (0, -.210, .060)), (1.10, (0, -.400, .084)), (1.135, (0, -.465, .078)), (1.20, (0, -.470, .040)),
+                    (1.28, (0, -.440, .026)), (1.42, (0, -.370, .036)), (1.80, (0, -.300, .034)), (2.05, (0, -.170, .022)),
+                    (2.32, (0, -.020, .000)), (2.50, (0, 0, 0)), (HUNT_SECONDS, (0, 0, 0))])
+hunt_pitch = Track([(0, 0), (.30, 1.5), (.93, -3.5), (1.05, -6), (1.12, -10), (1.22, -19), (1.40, -13), (1.80, -11), (2.10, -5), (2.40, .6), (2.60, 0), (HUNT_SECONDS, 0)])
+hunt_head = Track([(0, 0), (.16, 0), (.30, 4), (.62, 2), (.93, 5), (1.04, 6), (1.09, 15), (1.135, 13), (1.20, -4), (1.30, -17), (1.48, -10), (1.60, -15), (1.85, -12),
+                   (2.10, -2), (2.45, 1.5), (2.75, 0), (HUNT_SECONDS, 0)])
+hunt_hips = Track([(0, 0), (.62, 2), (.93, 4), (1.10, -7), (1.25, 5), (1.45, 9), (1.85, 6), (2.35, 0), (HUNT_SECONDS, 0)])
+hunt_gape = Track([(0, 0), (1.035, 0), (1.075, 44), (1.10, 51), (1.14, 50), (1.19, 31), (1.25, 9), (1.30, 5), (1.36, 9), (1.42, 1.5), (1.50, 7), (1.60, 0), (HUNT_SECONDS, 0)])
+hunt_tongue = Track([(0, 0), (1.06, 0), (1.115, 1), (1.135, 1), (1.205, 0), (HUNT_SECONDS, 0)])
+hunt_shut = Track([(0, 0), (1.15, 0), (1.27, .95), (1.44, 1), (1.56, .1), (1.66, .85), (1.80, .9), (1.94, 0), (2.36, 0), (2.46, 1), (2.56, 1), (2.76, 0), (HUNT_SECONDS, 0)])
+hunt_throat = Track([(0, 0), (.10, .7), (.22, 0), (1.45, 0), (1.62, 1.3), (1.78, .1), (2.42, 0), (2.54, 1.5), (2.72, 0), (3.0, .8), (3.2, 0), (HUNT_SECONDS, 0)])
+hunt_heel = Track([(0, 0), (.95, 0), (1.05, 10), (1.13, 34), (1.25, 32), (1.80, 18), (2.20, 0), (HUNT_SECONDS, 0)])
+
+
+def hand_over(pose, s, last, first, yaw, part, rise, peel=50):
+    """A hand that goes from one place on the ground to another."""
+    a, foot_a = pose.planted('arm', last, yaw, peel)
+    b, foot_b = pose.planted('arm', first, yaw)
+    go, swing = float(smooth(0, 1, part)), math.sin(math.pi * part)
+    joint = mix(a, b, go) + Z * rise * swing
+    foot = halfway(foot_a, foot_b, float(smooth(.1, .9, part)))
+    hold = 1 - float(smooth(0, .3, part)) if part < .5 else float(smooth(.8, 1, part))
+    pose.limb('arm', s, joint, foot, None, None, (30 * (1 - part) - 14 * part) * swing, 1 + .15 * swing, ground=hold, pins=(last if part < .5 else first, yaw))
+
+
+def hunt(frog, u):
+    """Played once: it sees the prey, gathers itself, strikes, wipes its mouth, swallows with its eyes and sits as before."""
+    t = u * HUNT_SECONDS
+    k = frog.legs
+    pose = sitting(frog, shift=hunt_shift(t) * vec(k, k, 1), pitch=hunt_pitch(t), hips=(hunt_hips(t), 0), head=(hunt_head(t), 0, 0))
+    closed = hunt_shut(t)
+    pose.eyes(closed, closed)
+    pose.jaws(hunt_gape(t), hunt_tongue(t))
+    pose.breathe(hunt_throat(t), 0)
+    spot, yaw = seat(frog, 'leg')
+    for s in SIDES:
+        joint, foot = pose.planted('leg', spot, yaw, hunt_heel(t))
+        straight = norm(joint - at(pose.d['body'], frog.limbs['leg', 1].nodes[0]))
+        part = float(smooth(6, 40, hunt_heel(t))) * .55
+        pose.limb('leg', s, joint, foot, pose.reachable(1, joint, norm(SHANK * (1 - part) + straight * part)), mix(KNEE, vec(1.0, -.60, .35), part),
+                  ground=1, pins=(spot, yaw))
+        if s == 1 and .42 < t < .96:                # a hind toe twitches while it takes aim
+            limb = frog.limbs['leg', s]
+            name, root, *_ = limb.toes[3]
+            m = pose.d[limb.names[-1]]
+            tap = 16 * max(0, math.sin((t - .42) / .54 * 3 * math.pi)) ** 2
+            for n in (name, name + '_tip'):
+                pose.d[n] = place(turn(norm(m[:3, :3] @ np.cross(limb.floor, limb.e)), -tap), at(m, root)) @ pose.d[n]
+    home, yaw = seat(frog, 'arm')
+    ahead = home + vec(-.02, -.37 * k, 0)
+    for s in SIDES:
+        up, down = (1.00, 1.20) if s == 1 else (1.01, 1.23)
+        back, there = (2.06, 2.30) if s == 1 else (1.86, 2.10)
+        wipe, wiped = (1.34, 1.80) if s == 1 else (9, 9)
+        if t < up:
+            pose.stand('arm', s, home, yaw, 50 * float(smooth(up - .06, up, t)))
+        elif t < down:
+            hand_over(pose, s, home, ahead, yaw, (t - up) / (down - up), .085)
+        elif t < wipe if s == 1 else t < back:
+            peel = wipe if s == 1 else back
+            pose.stand('arm', s, ahead, yaw, 50 * float(smooth(peel - .08, peel, t)))
+        elif s == 1 and t < back + .24:
+            # One hand wipes the prey in from the cheek to the lips, twice, and goes home.
+            head = pose.d['head']
+            face = Track([(1.34, (0, 0, 0)), (1.50, (.176, -.375, -.075)), (1.62, (.138, -.478, -.066)), (1.71, (.174, -.385, -.078)), (1.83, (.138, -.480, -.066)), (1.98, (.190, -.390, -.130))])
+            front = Track([(1.50, 0), (1.62, 1), (1.71, .1), (1.83, 1), (1.98, .2)])(t)       # beside the cheek or before the lips
+            a, foot_a = pose.planted('arm', ahead, yaw, 50)
+            b, foot_b = pose.planted('arm', home, yaw)
+            rub = at(head, face(max(t, 1.50)) + vec(0, 0, frog.bind))
+            hand = head[:3, :3] @ frame(norm(mix(vec(-.40, -.86, .28), vec(-.86, -.36, .30), front)), mix(vec(.86, -.42, .05), vec(.40, -.90, .05), front))
+            on = float(smooth(1.33, 1.53, t)) * (1 - float(smooth(1.88, back + .24, t)))
+            away = t > 1.7
+            joint = mix(b if away else a, rub, on)
+            foot = halfway(foot_b if away else foot_a, hand, on)
+            hold = float(smooth(back + .16, back + .24, t)) if away else 1 - float(smooth(1.34, 1.40, t))
+            pose.limb('arm', s, joint, foot, None, mix(ELBOW, vec(1.0, .35, -.10), on), -3 * on, 1 - .25 * on, ground=hold, pins=(home if away else ahead, yaw))
+        elif t < there:
+            hand_over(pose, s, ahead, home, yaw, (t - back) / (there - back), .060)
+        else:
+            pose.stand('arm', s, home, yaw)
+    return pose
+
+
+CLIPS = {'hunt': (HUNT_SECONDS, hunt), 'idle': (IDLE_SECONDS, idle), 'hop': (HOP_SECONDS, hop), 'swim': (SWIM_SECONDS, swim), 'walk': (WALK_SECONDS, walk)}
 
 
 # ---------------------------------------------------------------- how the skin follows the bones
 
-def weigh(frog, co, normal, edges, distances):
+def weigh(frog, co, normal, edges, distances, jaw=None):
     """Weights for each point: rows of points, columns in the order of frog.bones. `distances` gives how far each point
-    is from the surface of the trunk, the legs and the arms alone."""
+    is from the surface of the trunk, the legs and the arms alone; `jaw`, how much it belongs to the lower jaw."""
     n = len(co)
     co = co + vec(0, 0, frog.bind)
     names = list(frog.bones)
@@ -810,6 +927,8 @@ def weigh(frog, co, normal, edges, distances):
     front = 1 - smooth(.02, .24, y)
     skull = 1 - smooth(-.265, -.130, y)
     gular = (smooth(-.455, -.36, y) * (1 - smooth(-.20, -.10, y)) * (1 - smooth(.055, .14, np.abs(x))) * smooth(.05, .55, -normal[:, 2]))
+    if jaw is not None:
+        gular = gular * (jaw > .02)         # not the palate
     flank = np.exp(-((y - .03) / .09) ** 2) * smooth(.30, .85, np.abs(normal[:, 0])) * np.exp(-((z - frog.bind + .03) / .09) ** 2) * .85
     w[:, col['body']] += trunk * (1 - front)
     middle = trunk * front * (1 - skull)
@@ -824,6 +943,12 @@ def weigh(frog, co, normal, edges, distances):
     brows = w[:, col['brow-1']] + w[:, col['brow1']]
     w[:, col['throat']] += trunk * skull * gular
     w[:, col['head']] += trunk * skull * (1 - gular) - brows
+    if jaw is not None:
+        w[:, col['chin']] = w[:, col['throat']] * jaw
+        w[:, col['throat']] *= 1 - jaw
+        for b in ('head', 'chest', 'brow-1', 'brow1', 'flank-1', 'flank1', 'body'):
+            w[:, col['Jaw']] += w[:, col[b]] * jaw
+            w[:, col[b]] *= 1 - jaw
     return tidy(w)
 
 
@@ -859,7 +984,7 @@ def tidy(w):
 
 # ---------------------------------------------------------------- in Blender
 
-def eyelids(frog, material, uv_at, patch=.010):
+def eyelids(frog, material, uv_at, patch=.022):
     """Half shells that hide inside the eye and turn over it."""
     out = []
     around, rings, size = 32, 9, frog.m['eye_size'] * 1.035
@@ -899,7 +1024,7 @@ def eyelids(frog, material, uv_at, patch=.010):
     return out
 
 
-def give_bones(frog, skin, whole, weights, size, name):
+def give_bones(frog, skin, whole, weights, size, name, tongue={}):
     """Joins skin and the pieces that are carried whole ({object: bone}) and binds them to a new skeleton."""
     names = list(frog.bones)
     groups = [skin.vertex_groups.new(name=n) for n in names]
@@ -909,8 +1034,13 @@ def give_bones(frog, skin, whole, weights, size, name):
             g.add([v], q, 'REPLACE')
     for ob, b in whole.items():
         ob.vertex_groups.new(name=b).add(range(len(ob.data.vertices)), 1.0, 'REPLACE')
+    for ob, share in tongue.items():
+        for i in range(5):
+            g = ob.vertex_groups.new(name=f'Tongue{i + 1}')
+            for v in np.nonzero(share[:, i])[0].tolist():
+                g.add([v], float(share[v, i]), 'REPLACE')
     bpy.ops.object.select_all(action='DESELECT')
-    for ob in (*whole, skin):
+    for ob in (*whole, *tongue, skin):
         ob.select_set(True)
     bpy.context.view_layer.objects.active = skin
     bpy.ops.object.join()
@@ -986,7 +1116,7 @@ def record(rig, frog, size, clips=None):
                 row[f] = *loc, *rot, *scale
         for name, rows in out.items():
             for path, columns in (('location', range(0, 3)), ('rotation_quaternion', range(3, 7)), ('scale', range(7, 10))):
-                if path == 'scale' and name != 'throat' and not name.startswith('lid'):
+                if path == 'scale' and name not in ('throat', 'chin') and not name.startswith('lid'):
                     continue
                 for i, c in enumerate(columns):
                     curve = action.fcurve_ensure_for_datablock(rig, f'pose.bones["{name}"].{path}', index=i, group_name=name)
@@ -1007,7 +1137,10 @@ def grow(name, measurements, look, length=.40, triangles=52000, size=2048, step=
     bpy.ops.wm.read_factory_settings(use_empty=True)
     folder = tempfile.mkdtemp(prefix='frog_')
     clay, shape, parts = frog_body.sculpt(measurements, step)
-    skin = frog_skin.solid(clay, parts['skin'], triangles, shape)
+    skin = frog_skin.solid(clay, parts['open'], triangles, shape)
+    co, jaw = frog_mouth.close_up(clay, parts, frog_skin.points(skin.data))
+    skin.data.vertices.foreach_set('co', co.astype(np.float32).ravel())
+    skin.data.update()
     frog_skin.dress(skin, clay, shape, parts, look, folder, size)
     iris = frog_skin.material('eye', frog_skin.iris(look, folder), .07)
     frog = Frog(measurements)
@@ -1020,13 +1153,14 @@ def grow(name, measurements, look, length=.40, triangles=52000, size=2048, step=
     me.vertices.foreach_get('normal', normal)
     me.edges.foreach_get('vertices', edges)
     far = [frog_skin.sample(clay, parts[k], co) for k in ('body', 'leg', 'arm')]
-    weights = weigh(frog, co, normal.reshape(-1, 3), edges.reshape(-1, 2), far)
+    weights = weigh(frog, co, normal.reshape(-1, 3), edges.reshape(-1, 2), far, jaw)
     clear_the_ground(frog, co, weights)
-    # The eyelids take their colour from the skin above the eye.
-    above = int(np.argmin(np.linalg.norm(co - shape.eye - vec(-.02, 0, .075), axis=1)))
+    # The eyelids take their skin from the top of the head.
+    above = int(np.argmin(np.linalg.norm(co - vec(.035, -.255, .10), axis=1)))
     uv = np.array(me.uv_layers[0].data[next(q.index for q in me.loops if q.vertex_index == above)].uv)
     whole.update({ob: ob.name for ob in eyelids(frog, me.materials[0], uv)})
-    rig = give_bones(frog, skin, whole, weights, length, measurements.get('name', name))
+    tongue, along = frog_mouth.tongue(look, folder)
+    rig = give_bones(frog, skin, whole, weights, length, measurements.get('name', name), {tongue: along})
     skin.name = skin.data.name = name
     return finish(rig, frog, length)
 
@@ -1052,7 +1186,7 @@ def fit(name, source, points, length=.40, spin=0):
     toes, foot, sole_long = digits(legs[-1], p['toes'])
     fingers, hand, palm = digits(arms[-1], p['fingers'])
     size = float(p['eye_size']) / one
-    m = {**TREE_FROG, 'name': name, 'leg_joints': legs, 'arm_joints': arms, 'toe_points': toes, 'finger_points': fingers,
+    m = {**TREE_FROG, 'name': name, 'mouth': False, 'leg_joints': legs, 'arm_joints': arms, 'toe_points': toes, 'finger_points': fingers,
          'foot_way': foot, 'hand_way': hand, 'sole': sole_long, 'palm': palm, 'floor': floor,
          'eye': move(p['eye']), 'eye_size': size, 'gaze': level @ p['gaze'] if 'gaze' in p else TREE_FROG['gaze']}
     if 'neck' in p:
@@ -1134,6 +1268,8 @@ def finish(rig, frog, length):
     scene.frame_set(0)
     far = walk_length(frog) * length
     print(f'one walk cycle: {far:.4f} forward in {WALK_SECONDS} s, so {far / WALK_SECONDS:.4f} a second', flush=True)
+    caught = hunt(frog, CATCH / HUNT_SECONDS).tip * length
+    print(f'hunt: {CATCH} s after the start the tongue reaches {-caught[1]:.3f} ahead of the middle, {caught[2]:.3f} above the ground', flush=True)
     return rig, frog
 
 

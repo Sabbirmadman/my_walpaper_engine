@@ -1,8 +1,16 @@
 //! Smaller copies of every texture, so that surfaces stay calm and smooth in
 //! the distance instead of glittering. Bevy doesn't make them for image files.
 //! They are packed at the same time, which saves most of the graphics memory.
+//! That is slow, so the outcome is kept in the folder `cache` for the next time.
 
-use std::sync::Mutex;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use bevy::{
     asset::AssetEventSystems,
@@ -75,13 +83,14 @@ fn add_mips(
     jobs.sort_by_key(|job| job.data.len());
     let count = jobs.len();
     let (waiting, done) = (Mutex::new(jobs), Mutex::new(Vec::new()));
+    let made = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |all| all.get()).min(count) {
             scope.spawn(|| {
                 loop {
                     let next = waiting.lock().ok().and_then(|mut jobs| jobs.pop());
                     let Some(mut job) = next else { break };
-                    prepare(&mut job);
+                    made.fetch_add(prepare(&mut job).into(), Ordering::Relaxed);
                     if let Ok(mut done) = done.lock() {
                         done.push(job);
                     }
@@ -89,8 +98,12 @@ fn add_mips(
             });
         }
     });
+    let made = made.into_inner();
+    if made > 0 {
+        tidy();
+    }
     if crate::times::wanted() {
-        eprintln!("@time {} ms to pack {count} textures", since.elapsed().as_millis());
+        eprintln!("@time {} ms to pack {count} textures, {made} of them new", since.elapsed().as_millis());
     }
     for job in done.into_inner().unwrap_or_default() {
         let Some(mut image) = images.get_mut(job.id) else { continue };
@@ -112,7 +125,82 @@ fn add_mips(
     }
 }
 
-fn prepare(job: &mut Job) {
+/// Goes up when pictures are made differently, so that old ones are not used.
+const VERSION: u64 = 1;
+/// The folder may grow to so many bytes.
+const MOST: u64 = 2 << 30;
+
+/// Where the outcome for a picture is kept, by what is in it.
+fn kept_at(job: &Job) -> PathBuf {
+    let about = [VERSION, job.width as u64, job.height as u64, job.color.into()];
+    let (pixels, _) = job.data.as_chunks::<8>();
+    let all = about.into_iter().chain(pixels.iter().map(|part| u64::from_le_bytes(*part)));
+    let (mut a, mut b) = (0x9e37_79b9_7f4a_7c15_u64, 0xc2b2_ae3d_27d4_eb4f_u64);
+    for part in all {
+        a = (a ^ part).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+        b = (b.rotate_left(31) ^ part).wrapping_mul(0x9fb2_1c65_1e98_df25);
+    }
+    Path::new("cache").join(format!("{a:016x}{b:016x}.bc7"))
+}
+
+fn count_levels(width: usize, height: usize) -> u32 {
+    width.max(height).ilog2() + 1
+}
+
+/// How many bytes a packed picture with all its smaller copies takes.
+fn packed_size(width: usize, height: usize) -> usize {
+    (0..count_levels(width, height))
+        .map(|level| (width >> level).max(1).div_ceil(4) * (height >> level).max(1).div_ceil(4) * 16)
+        .sum()
+}
+
+/// Throws away the oldest when the folder has grown too large.
+fn tidy() {
+    let Ok(files) = fs::read_dir("cache") else { return };
+    let mut files: Vec<_> = files
+        .flatten()
+        .filter(|file| file.path().extension().is_some_and(|kind| kind == "bc7"))
+        .filter_map(|file| {
+            file.metadata().ok().map(|about| (about.modified().ok(), about.len(), file.path()))
+        })
+        .collect();
+    files.sort();
+    let mut all: u64 = files.iter().map(|file| file.1).sum();
+    for (_, size, path) in files {
+        if all <= MOST {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            all -= size;
+        }
+    }
+}
+
+/// Says whether it was new.
+fn prepare(job: &mut Job) -> bool {
+    if !job.packed {
+        make(job);
+        return false;
+    }
+    let path = kept_at(job);
+    if let Ok(kept) = fs::read(&path)
+        && kept.len() == packed_size(job.width, job.height)
+    {
+        job.data = kept;
+        job.levels = count_levels(job.width, job.height);
+        return false;
+    }
+    make(job);
+    // Written under another name first, so that no half file is ever read.
+    let half = path.with_extension(format!("{}.part", std::process::id()));
+    let _ = fs::create_dir_all("cache");
+    if fs::write(&half, &job.data).and_then(|()| fs::rename(&half, &path)).is_err() {
+        let _ = fs::remove_file(&half);
+    }
+    true
+}
+
+fn make(job: &mut Job) {
     let (data, levels) = with_mips(std::mem::take(&mut job.data), job.width, job.height, job.color);
     job.levels = levels;
     if !job.packed {
@@ -179,6 +267,21 @@ fn with_mips(mut data: Vec<u8>, mut width: usize, mut height: usize, color: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_picture_has_the_size_that_is_expected() {
+        for (width, height) in [(64, 64), (128, 64), (100, 20), (4, 256)] {
+            let data = vec![90; width * height * 4];
+            let mut job =
+                Job { id: AssetId::default(), data, width, height, color: true, levels: 1, packed: true };
+            let before = kept_at(&job);
+            job.data[1] = 91;
+            assert_ne!(kept_at(&job), before);
+            make(&mut job);
+            assert_eq!(job.data.len(), packed_size(width, height), "{width} by {height}");
+            assert_eq!(job.levels, count_levels(width, height));
+        }
+    }
 
     #[test]
     fn copies_shrink_to_one_point_and_keep_their_color() {

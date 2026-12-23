@@ -8,19 +8,24 @@
 
 mod air;
 mod camera;
+mod fall;
+mod hunt;
 mod legs;
 mod library;
+mod lie;
 mod materials;
 mod mips;
 mod nature;
 mod pack;
 mod physics;
 mod preview;
+mod relief;
 mod roam;
 mod scene;
 mod shapes;
 mod soil;
 mod solids;
+mod tide;
 mod times;
 mod usage;
 mod water;
@@ -28,7 +33,16 @@ mod world;
 
 use std::path::PathBuf;
 
-use bevy::{prelude::*, window::ExitCondition, winit::WinitPlugin};
+use bevy::{
+    app::{TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy},
+    prelude::*,
+    render::{
+        RenderPlugin,
+        settings::{InstanceFlags, WgpuSettings},
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
 
 fn main() -> AppExit {
     let mut path = PathBuf::from("scenes/forest-pool.json");
@@ -56,7 +70,27 @@ fn main() -> AppExit {
 
     // Models and textures are found beside the folder it is started from.
     let assets = std::env::current_dir().unwrap_or_default().join("assets");
-    let plugins = DefaultPlugins.set(AssetPlugin { file_path: assets.to_string_lossy().into(), ..default() });
+    // Files are unpacked while there is nothing else to do yet, so all of the
+    // processor may help. Later these threads only sleep.
+    let loading = TaskPoolThreadAssignmentPolicy {
+        min_threads: 2,
+        max_threads: 12,
+        percent: 0.75,
+        on_thread_spawn: None,
+        on_thread_destroy: None,
+    };
+    let compute = TaskPoolThreadAssignmentPolicy { min_threads: 6, percent: 1.0, ..loading.clone() };
+    let pools = TaskPoolOptions { io: loading, compute, ..default() };
+    let plugins = DefaultPlugins
+        .set(AssetPlugin { file_path: assets.to_string_lossy().into(), ..default() })
+        .set(TaskPoolPlugin { task_pool_options: pools })
+        .set(RenderPlugin {
+            // Checking every command to the graphics card takes most of the time
+            // of a picture. `WGPU_VALIDATION=1` and `WGPU_DEBUG=1` bring it back.
+            render_creation: WgpuSettings { instance_flags: InstanceFlags::empty().with_env(), ..default() }
+                .into(),
+            ..default()
+        });
     let mut app = App::new();
     if preview {
         let no_window =
@@ -69,12 +103,15 @@ fn main() -> AppExit {
     app.add_plugins((
         air::AirPlugin,
         camera::CameraPlugin,
+        fall::FallPlugin,
+        hunt::HuntPlugin,
         legs::LegsPlugin,
         library::LibraryPlugin,
         materials::MaterialsPlugin,
         mips::MipsPlugin,
         nature::NaturePlugin,
         roam::RoamPlugin,
+        tide::TidePlugin,
         world::WorldPlugin(path),
     ));
     if preview {

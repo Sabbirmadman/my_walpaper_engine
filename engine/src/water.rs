@@ -4,6 +4,8 @@
 //! every opened cell, which falls, spreads and rises under pressure. The two
 //! flow into each other where a tunnel comes out under water.
 
+use std::{collections::VecDeque, sync::Arc};
+
 use bevy::{
     asset::RenderAssetUsages, mesh::Indices, platform::collections::HashMap, prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -12,6 +14,7 @@ use bevy::{
 use crate::{
     scene::Spring,
     soil::{self, Soil},
+    tide::{HEADER, Orders, SPRINGS, Task},
 };
 
 /// Shallower than this counts as damp ground.
@@ -37,34 +40,39 @@ pub struct Pool {
     /// Speed between this column and the one before it, along x and z.
     across: Vec<f32>,
     along: Vec<f32>,
-    /// Bubbles carried by each column, from 0 to 1.
-    bubbles: Vec<f32>,
-    /// Whether the drawn surface is really there, or only closes the shape.
-    real: Vec<bool>,
-    /// The current without its quick changes, for water that falls.
-    steady: Vec<Vec2>,
-    /// How much a column is an edge that water falls over, from 0 to 1.
-    lips: Vec<f32>,
-    /// Drawn heights, which run on a little under the shore.
-    shown: Vec<f32>,
+    /// What passes across and along in one step, and which part of what wants
+    /// to leave a column can. Only kept so that the room is used again.
+    flows: [Vec<f32>; 3],
     gravity: f32,
     springs: Vec<Spring>,
     volume: f32,
+    /// Water that is falling through the air, which will come back. Only the
+    /// graphics card lets water fall.
+    aloft: f32,
+    /// How many drops, bubbles and puffs of fog there are, and edges they fall
+    /// from. Only the graphics card counts them.
+    pub falling: [u32; 4],
     soil_version: u32,
     pub burrow: Burrow,
+    /// Set when the graphics card moves the water. Then the numbers here are
+    /// what it last said, and what has happened since.
+    card: Option<Card>,
 }
 
-/// A ribbon of water in the air, from the edge it left to where it lands.
-pub struct Strand {
-    /// Places along it, and how many seconds after the edge it gets there.
-    pub path: Vec<(Vec3, f32)>,
-    pub across: Vec3,
-    /// How much there is of it, from 0 to 1.
-    pub amount: f32,
+#[derive(Default)]
+struct Card {
+    orders: Orders,
+    steps: u32,
+    /// How many pictures there have been.
+    number: u32,
+    /// The depth when the last changes were sent.
+    before: Vec<f32>,
+    /// Changes that are not yet in what the card says, by picture.
+    sent: VecDeque<(u32, Vec<(u32, f32)>)>,
+    new_ground: bool,
+    /// So many seconds at most in one picture.
+    longest: f32,
 }
-
-/// Lower drops than this only run down.
-const DROP: f32 = 0.22;
 
 pub struct Basin<'a> {
     pub middle: Vec3,
@@ -101,16 +109,15 @@ impl Pool {
             depth: vec![0.0; columns],
             across: vec![0.0; columns],
             along: vec![0.0; columns],
-            bubbles: vec![0.0; columns],
-            real: vec![true; columns],
-            steady: vec![Vec2::ZERO; columns],
-            lips: vec![0.0; columns],
-            shown: vec![0.0; columns],
+            flows: Default::default(),
             gravity: basin.gravity,
             springs: basin.springs.to_vec(),
             volume: 0.0,
+            aloft: 0.0,
+            falling: [0; 4],
             soil_version: 0,
             burrow: Burrow::default(),
+            card: None,
         };
         for i in 0..columns {
             let at = pool.place(i);
@@ -124,7 +131,6 @@ impl Pool {
             pool.depth[i] = if pool.walled[i] { 0.0 } else { full.max(0.0) };
         }
         pool.volume = pool.depth.iter().sum();
-        pool.show();
         pool
     }
 
@@ -227,13 +233,17 @@ impl Pool {
         self.volume += amount / (self.cell * self.cell);
     }
 
-    fn add(&mut self, x: f32, z: f32, amount: f32) {
-        let radius = self.cell * 2.5;
-        let near: Vec<usize> = (-3..=3)
+    /// The columns that something poured in here spreads over.
+    fn near(&self, x: f32, z: f32) -> Vec<usize> {
+        (-3..=3)
             .flat_map(|dz| (-3..=3).map(move |dx| Vec2::new(dx as f32, dz as f32)))
-            .filter(|step| step.length() * self.cell <= radius)
+            .filter(|step| step.length() <= 2.5)
             .filter_map(|step| self.column(x + step.x * self.cell, z + step.y * self.cell))
-            .collect();
+            .collect()
+    }
+
+    fn add(&mut self, x: f32, z: f32, amount: f32) {
+        let near = self.near(x, z);
         for &i in &near {
             self.depth[i] += amount / (self.cell * self.cell) / near.len() as f32;
         }
@@ -248,6 +258,11 @@ impl Pool {
         {
             self.follow(soil);
         }
+        if let Some(mut card) = self.card.take() {
+            self.step_beside_the_card(seconds, &mut card);
+            self.card = Some(card);
+            return;
+        }
         let deepest = self.depth.iter().copied().fold(0.05, f32::max);
         // A wave may not pass a whole column in one step, or they pile up into
         // spikes. When pictures come slowly, the water runs slower instead.
@@ -260,147 +275,173 @@ impl Pool {
             self.push(part);
             self.run(part);
         }
+        self.run_burrow(seconds);
+        self.settle(seconds);
+    }
+
+    /// Gives the graphics card the work of moving the water from now on. Says
+    /// how deep it stands.
+    pub fn hand_over(&mut self) -> Vec<f32> {
+        self.card = Some(Card { before: self.depth.clone(), new_ground: true, longest: 0.1, ..default() });
+        self.depth.clone()
+    }
+
+    /// What is left to do here when the card moves the water: the tunnels, and
+    /// saying how it should go on.
+    fn step_beside_the_card(&mut self, seconds: f32, card: &mut Card) {
+        let deepest = self.depth.iter().copied().fold(0.05, f32::max);
+        let fine = self.cell / ((self.gravity * deepest).sqrt() * 1.7);
+        let seconds = seconds.min(fine * 16.0);
+        card.longest = (fine * 16.0).min(0.1);
+        let steps = ((seconds / fine).ceil().max(1.0) as u32).next_multiple_of(2);
+        let step = seconds / steps as f32;
+        let mut orders =
+            Orders { wide: self.wide, cell: self.cell, gravity: self.gravity, step, seconds, ..default() };
+        let stored: f32 = self.depth.iter().map(|&depth| (depth - 0.08).max(0.0)).sum();
+        for spring in self.springs.iter().take(SPRINGS) {
+            let taken = (spring.flow * step / (self.cell * self.cell)).min(stored * 0.2);
+            let near = self.near(spring.at[0], spring.at[1]).len();
+            if taken <= 0.0 || near == 0 {
+                continue;
+            }
+            let at = ((Vec2::from(spring.at) - self.low) / self.cell).round();
+            orders.spring[orders.springs as usize] = at.extend(taken / near as f32).extend(0.0);
+            orders.springs += 1;
+            orders.pumped += taken / stored;
+        }
+        orders.missing = self.missing(seconds);
+        (card.orders, card.steps) = (orders, steps);
+        self.run_burrow(seconds);
+    }
+
+    fn run_burrow(&mut self, seconds: f32) {
         let mut burrow = std::mem::take(&mut self.burrow);
         for _ in 0..3 {
             burrow.run(self);
         }
         burrow.press(self, seconds);
         self.burrow = burrow;
-        self.settle(seconds);
-        self.mix_air(seconds);
-        self.find_lips(seconds);
-        self.show();
     }
 
-    /// How steeply the surface leads from this column down to the next, for
-    /// water that runs that way.
-    fn fall(&self, i: usize) -> f32 {
-        let speed = self.speed(i);
-        if self.depth[i] < FILM || speed.length_squared() < 0.01 {
-            return 0.0;
-        }
-        let wide = self.wide.x as usize;
-        let (x, z) = (i % wide, i / wide);
-        if x == 0 || z == 0 || x + 1 == wide || z + 1 == self.wide.y as usize {
-            return 0.0;
-        }
-        let level = |i: usize| self.floor[i] + self.depth[i];
-        let slope = Vec2::new(level(i - 1) - level(i + 1), level(i - wide) - level(i + wide));
-        slope.dot(speed.normalize_or_zero()) / (2.0 * self.cell)
-    }
-
-    /// Water that tumbles down takes air along. The bubbles drift with it, and
-    /// rise and burst.
-    fn mix_air(&mut self, seconds: f32) {
-        let wide = self.wide.x as usize;
-        let old = std::mem::take(&mut self.bubbles);
-        let last = |i: usize, size: usize| i % size == 0 || i % size == size - 1;
-        self.bubbles = (0..old.len())
-            .map(|i| {
-                if self.depth[i] < FILM || last(i, wide) || i < wide || i + wide >= old.len() {
-                    return 0.0;
-                }
-                let back = self.speed(i) * seconds / self.cell;
-                let from = Vec2::new((i % wide) as f32, (i / wide) as f32) - back;
-                let from = from.clamp(Vec2::ZERO, (self.wide - 2).as_vec2());
-                let (corner, part) = (from.floor().as_uvec2(), from.fract());
-                let value = |x, z| old[((corner.y + z) * self.wide.x + corner.x + x) as usize];
-                let came =
-                    value(0, 0).lerp(value(1, 0), part.x).lerp(value(0, 1).lerp(value(1, 1), part.x), part.y);
-                let around = (old[i - 1] + old[i + 1] + old[i - wide] + old[i + wide]) / 4.0;
-                let kept = came.lerp(around, (seconds * 4.0).min(0.5)) * (-1.1 * seconds).exp();
-                let churned = ((self.fall(i) - 0.5) * 6.0).clamp(0.0, 12.0) * self.depth[i].min(0.05) / 0.05;
-                (kept + churned * seconds).min(1.0)
-            })
-            .collect();
-    }
-
-    /// Places where water drops steeply: where, how it moves there, and how
-    /// much of it falls each second.
-    pub fn falls(&self) -> Vec<(Vec3, Vec2, f32)> {
-        (0..self.depth.len())
-            .filter(|&i| self.fall(i) > 1.3)
-            .map(|i| {
-                let (at, speed) = (self.place(i), self.speed(i));
-                let height = self.floor[i] + self.depth[i];
-                (Vec3::new(at.x, height, at.y), speed, speed.length() * self.depth[i] * self.cell)
-            })
-            .collect()
-    }
-
-    /// Finds the edges that water leaves into the air.
-    fn find_lips(&mut self, seconds: f32) {
-        let part = 1.0 - (-3.0 * seconds).exp();
-        for i in 0..self.depth.len() {
-            let speed = if self.depth[i] > FILM { self.speed(i) } else { Vec2::ZERO };
-            self.steady[i] = self.steady[i].lerp(speed, part);
-            let way = self.steady[i].normalize_or_zero();
-            let mut lip = 0.0;
-            if self.depth[i] > FILM && self.steady[i].length_squared() > 0.004 && !self.walled[i] {
-                let (at, here) = (self.place(i), self.floor[i] + self.depth[i]);
-                let level = |cells: f32| {
-                    let at = at + way * cells * self.cell;
-                    self.top(at.x, at.y).unwrap_or(here)
-                };
-                let steep = 0.7 * self.cell;
-                if here - level(1.0) > steep && level(-1.0) - here < steep && here - level(7.0) > DROP {
-                    lip = 1.0;
-                }
-            }
-            self.lips[i] += (lip - self.lips[i]) * part;
-        }
-    }
-
-    /// The water that is falling through the air now.
-    pub fn strands(&self) -> Vec<Strand> {
-        const STEP: f32 = 0.022;
-        let mut strands = Vec::new();
-        for i in (0..self.lips.len()).filter(|&i| self.lips[i] > 0.04) {
-            let way = self.steady[i].normalize_or_zero();
-            let from = self.place(i);
-            // Some of it always leaves faster than the rest.
-            let odd = ((i as f32 * 12.9898).sin() * 43_758.547).rem_euclid(1.0);
-            let speed = self.steady[i].length().clamp(0.65, 2.2) * (0.85 + 0.4 * odd);
-            let start = self.floor[i] + self.depth[i];
-            let mut path = Vec::new();
-            for step in 0..40 {
-                let time = step as f32 * STEP;
-                let at = from + way * speed * time;
-                let Some(under) = self.column(at.x, at.y) else { break };
-                let top = self.floor[under] + self.depth[under];
-                let free = start - self.gravity * time * time / 2.0;
-                let next = at + way * self.cell;
-                let ends = self.top(next.x, next.y).is_none_or(|next| top - next < 0.7 * self.cell);
-                if free < top && ends && start - top > DROP * 0.6 {
-                    path.push((Vec3::new(at.x, top - 0.02, at.y), time));
-                    break;
-                }
-                path.push((Vec3::new(at.x, free.max(self.floor[under] + 0.025), at.y), time));
-            }
-            if path.len() > 2 {
-                let amount = self.lips[i] * (self.depth[i] / 0.02).min(1.0);
-                strands.push(Strand { path, across: Vec3::new(-way.y, 0.0, way.x), amount });
+    /// Everything that happened to the water since the last time, for the card.
+    pub fn task(&mut self) -> Option<Task> {
+        let card = self.card.as_mut()?;
+        card.number += 1;
+        let number = card.number;
+        card.orders.number = number;
+        let mut change = vec![0.0; self.depth.len()];
+        let mut sent = Vec::new();
+        for (i, (now, before)) in self.depth.iter().zip(&card.before).enumerate() {
+            if now != before {
+                change[i] = now - before;
+                sent.push((i as u32, now - before));
             }
         }
-        strands
+        card.before.clone_from(&self.depth);
+        card.sent.push_back((number, sent));
+        let ground = std::mem::take(&mut card.new_ground).then(|| {
+            let walled = self.walled.iter().map(|&walled| if walled { 1.0 } else { 0.0 });
+            Arc::new(
+                self.floor
+                    .iter()
+                    .copied()
+                    .zip(walled)
+                    .map(|(floor, walled)| Vec2::new(floor, walled))
+                    .collect(),
+            )
+        });
+        let task = Task {
+            orders: card.orders.clone(),
+            steps: card.steps,
+            change: Arc::new(change),
+            ground,
+            ..default()
+        };
+        // Until the next step the water stands still.
+        card.steps = 0;
+        (card.orders.missing, card.orders.pumped, card.orders.springs) = (0.0, 0.0, 0);
+        Some(task)
     }
 
-    /// Something fell in here and took some air along.
-    pub fn stir(&mut self, x: f32, z: f32, amount: f32) {
-        if let Some(i) = self.column(x, z) {
-            self.bubbles[i] = (self.bubbles[i] + amount).min(1.0);
+    /// The card says how the water stood a few pictures ago. What was sent
+    /// after that is still on its way, so it is added here.
+    pub fn hear(&mut self, told: &[u8]) {
+        let Some(card) = &mut self.card else { return };
+        let number =
+            |at: usize| told.get(at * 4..at * 4 + 4).map(|n| f32::from_le_bytes([n[0], n[1], n[2], n[3]]));
+        let size = (HEADER + self.depth.len() * 3) * 4;
+        let Some(until) = number(0).filter(|_| told.len() == size) else { return };
+        // Nothing has been moved yet.
+        if until < 1.0 {
+            return;
         }
+        card.sent.retain(|(number, _)| *number > until as u32);
+        self.aloft = number(1).unwrap_or(0.0);
+        self.falling = std::array::from_fn(|n| number(2 + n).unwrap_or(0.0) as u32);
+        for (i, column) in told[HEADER * 4..].as_chunks::<12>().0.iter().enumerate() {
+            let [depth, across, along] =
+                std::array::from_fn(|n| f32::from_le_bytes(std::array::from_fn(|byte| column[n * 4 + byte])));
+            (self.depth[i], self.across[i], self.along[i]) = (depth, across, along);
+        }
+        for (_, sent) in &card.sent {
+            for &(i, change) in sent {
+                self.depth[i as usize] = (self.depth[i as usize] + change).max(0.0);
+            }
+        }
+        card.before.clone_from(&self.depth);
     }
 
-    /// Height of whatever is on top here: water, stone or soil.
-    pub fn top(&self, x: f32, z: f32) -> Option<f32> {
-        self.column(x, z).map(|i| self.floor[i] + self.depth[i])
+    /// All the water there is, wherever it is, in columns' depths.
+    #[cfg(test)]
+    pub fn total(&self) -> f32 {
+        self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft
     }
 
-    /// Where the walls stand: lowest x and z, then highest.
-    pub fn walls(&self) -> Option<Vec4> {
-        let (low, high) = (self.middle - self.half, self.middle + self.half);
-        (!self.depth.is_empty()).then(|| Vec4::new(low.x, low.y, high.x, high.y))
+    /// Ground or stone under the water here.
+    pub fn floor_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.column(x, z).map(|i| self.floor[i])
+    }
+
+    /// Where the walls stand: their middle, half of the width, and whether they
+    /// are round.
+    pub fn walls(&self) -> (Vec2, Vec2, bool) {
+        (self.middle, self.half, self.round)
+    }
+
+    /// The water runs for no longer than this in one picture.
+    pub fn longest(&self) -> f32 {
+        self.card.as_ref().map_or(0.1, |card| card.longest)
+    }
+
+    pub fn cell(&self) -> f32 {
+        self.cell
+    }
+
+    /// Water in the tank that it always comes back to, in columns' depths.
+    pub fn total_volume(&self) -> f32 {
+        self.volume
+    }
+
+    /// How much more or less water there is than there should be, of one.
+    pub fn drift(&self) -> f32 {
+        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft;
+        now / self.volume.max(1e-6) - 1.0
+    }
+
+    /// The lowest and the highest place of the ground.
+    pub fn reach(&self) -> (Vec3, Vec3) {
+        let far = (self.wide - 1).as_vec2() * self.cell;
+        let lowest = self.floor.iter().copied().fold(f32::MAX, f32::min) - 2.0 * self.cell;
+        let highest = self.floor.iter().copied().fold(f32::MIN, f32::max);
+        (
+            Vec3::new(self.low.x, lowest, self.low.y),
+            Vec3::new(self.low.x + far.x, highest, self.low.y + far.y),
+        )
+    }
+
+    /// Columns along x and z, and the middle of the first one.
+    pub fn grid(&self) -> (UVec2, Vec2) {
+        (self.wide, self.low)
     }
 
     /// Ground that rose lifts its water, and where it sank the water falls.
@@ -416,11 +457,15 @@ impl Pool {
             }
         }
         self.burrow.follow(soil);
+        if let Some(card) = &mut self.card {
+            card.new_ground = true;
+        }
     }
 
     /// Pumps water round from where it is deep to where it comes out.
     fn spring(&mut self, seconds: f32) {
-        for spring in self.springs.clone() {
+        for i in 0..self.springs.len() {
+            let spring = self.springs[i].clone();
             let wanted = spring.flow * seconds / (self.cell * self.cell);
             let deep = |depth: f32| (depth - 0.08).max(0.0);
             let stored: f32 = self.depth.iter().map(|&depth| deep(depth)).sum();
@@ -441,25 +486,24 @@ impl Pool {
         let limit = self.cell / seconds * 0.45;
         let pull = self.gravity * seconds / self.cell;
         let slow = (-0.12 * seconds).exp();
+        let count = self.depth.len();
         for (speeds, before) in [(&mut self.across, 1), (&mut self.along, wide)] {
-            for i in before..self.depth.len() {
-                let last = i - before;
-                let (here, there) = (self.depth[i], self.depth[last]);
-                if self.walled[i] || self.walled[last] || (here <= 0.0 && there <= 0.0) {
-                    speeds[i] = 0.0;
-                    continue;
-                }
-                let (floor, floor_last) = (self.floor[i], self.floor[last]);
+            // Columns and the ones before them, side by side, so that the
+            // processor can work on several at once.
+            let here = self.depth[before..].iter().zip(&self.floor[before..]).zip(&self.walled[before..]);
+            let there = self.depth[..count - before].iter().zip(&self.floor).zip(&self.walled);
+            for ((speed, ((&here, &floor), &wall)), ((&there, &floor_last), &wall_last)) in
+                speeds[before..].iter_mut().zip(here).zip(there)
+            {
                 let (level, level_last) = (floor + here, floor_last + there);
+                let closed = wall | wall_last | ((here <= 0.0) & (there <= 0.0));
                 // Dry ground that stands higher is a shore.
-                if (here < FILM && floor > level_last) || (there < FILM && floor_last > level) {
-                    speeds[i] = 0.0;
-                    continue;
-                }
-                let speed = (speeds[i] + (level_last - level) * pull) * slow;
+                let shore = ((here < FILM) & (floor > level_last)) | ((there < FILM) & (floor_last > level));
+                let faster = (*speed + (level_last - level) * pull) * slow;
                 // Thin water drags along the ground.
-                let drag = 1.0 + seconds * (0.02 * speed.abs() + 0.004) / here.max(there).max(0.004);
-                speeds[i] = (speed / drag).clamp(-limit, limit);
+                let drag = 1.0 + seconds * (0.02 * faster.abs() + 0.004) / here.max(there).max(0.004);
+                let moving = (faster / drag).max(-limit).min(limit);
+                *speed = if closed | shore { 0.0 } else { moving };
             }
         }
     }
@@ -468,114 +512,61 @@ impl Pool {
     fn run(&mut self, seconds: f32) {
         let wide = self.wide.x as usize;
         let part = seconds / self.cell;
-        // How much of each column wants to leave.
-        let mut leaving = vec![0.0_f32; self.depth.len()];
-        let mut flows = [std::mem::take(&mut self.across), std::mem::take(&mut self.along)];
-        let mut carried = [vec![0.0_f32; self.depth.len()], vec![0.0_f32; self.depth.len()]];
-        for ((speeds, carried), before) in flows.iter_mut().zip(&mut carried).zip([1, wide]) {
-            for i in before..self.depth.len() {
-                let speed = speeds[i];
-                if speed == 0.0 {
-                    continue;
-                }
-                let from = if speed > 0.0 { i - before } else { i };
-                let sill = self.floor[i].max(self.floor[i - before]);
-                let depth = (self.floor[from] + self.depth[from] - sill).clamp(0.0, self.depth[from]);
-                carried[i] = speed * depth * part;
-                leaving[from] += carried[i].abs();
+        let count = self.depth.len();
+        let [across, along, share] = &mut self.flows;
+        for flows in [&mut *across, &mut *along, &mut *share] {
+            flows.clear();
+            flows.resize(count, 0.0);
+        }
+        // How much passes between each column and the one before it.
+        for (flows, speeds, before) in [(&mut *across, &self.across, 1), (&mut *along, &self.along, wide)] {
+            let here = self.depth[before..].iter().zip(&self.floor[before..]);
+            let there = self.depth[..count - before].iter().zip(&self.floor);
+            for (((flow, &speed), (&here, &floor)), (&there, &floor_last)) in
+                flows[before..].iter_mut().zip(&speeds[before..]).zip(here).zip(there)
+            {
+                let sill = floor.max(floor_last);
+                let (depth, from) = if speed > 0.0 { (there, floor_last) } else { (here, floor) };
+                *flow = speed * (from + depth - sill).max(0.0).min(depth) * part;
             }
         }
-        for (carried, before) in carried.iter().zip([1, wide]) {
-            for i in before..self.depth.len() {
-                if carried[i] == 0.0 {
-                    continue;
+        // No column can give more than it has. Then all shares are smaller.
+        for i in 0..count {
+            let after = |flows: &[f32], step: usize| flows.get(i + step).map_or(0.0, |flow| flow.max(0.0));
+            let leaving =
+                (-across[i]).max(0.0) + (-along[i]).max(0.0) + after(across, 1) + after(along, wide);
+            let had = self.depth[i].max(0.0);
+            share[i] = if leaving > had { had / leaving } else { 1.0 };
+        }
+        for (flows, before) in [(across, 1), (along, wide)] {
+            for i in before..count {
+                let flow = flows[i];
+                if flow != 0.0 {
+                    let amount = flow * if flow > 0.0 { share[i - before] } else { share[i] };
+                    self.depth[i - before] -= amount;
+                    self.depth[i] += amount;
                 }
-                let (from, to) = if carried[i] > 0.0 { (i - before, i) } else { (i, i - before) };
-                // `leaving` was worked out before anything moved.
-                let had = self.depth[from].max(0.0);
-                let share = if leaving[from] > had { had / leaving[from] } else { 1.0 };
-                let amount = carried[i].abs() * share.min(1.0);
-                let amount = amount.min(self.depth[from].max(0.0));
-                self.depth[from] -= amount;
-                self.depth[to] += amount;
             }
         }
-        let [across, along] = flows;
-        self.across = across;
-        self.along = along;
+        // What rounding leaves below nothing.
+        for depth in &mut self.depth {
+            *depth = depth.max(0.0);
+        }
     }
 
     /// Puts back what has soaked away or dried up.
     fn settle(&mut self, seconds: f32) {
-        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held();
-        let wet: Vec<usize> = (0..self.depth.len()).filter(|&i| self.depth[i] > 0.05).collect();
-        if wet.is_empty() {
-            return;
-        }
-        let missing = (self.volume - now) * (seconds * 0.5).min(1.0) / wet.len() as f32;
-        for i in wet {
-            self.depth[i] += missing.clamp(-0.01, 0.01);
+        let missing = self.missing(seconds);
+        for depth in self.depth.iter_mut().filter(|depth| **depth > 0.05) {
+            *depth += missing;
         }
     }
 
-    fn show(&mut self) {
-        let wide = self.wide.x as i32;
-        for i in 0..self.depth.len() {
-            self.shown[i] = if self.depth[i] > FILM && !self.walled[i] {
-                self.floor[i] + self.depth[i]
-            } else {
-                f32::NAN
-            };
-        }
-        // Drawn on under the shore, so that it ends where the two really meet.
-        let mut run_on = Vec::new();
-        for i in 0..self.depth.len() {
-            self.real[i] = true;
-            let (x, z) = (i as i32 % wide, i as i32 / wide);
-            if !self.shown[i].is_nan() {
-                // On a steep face there is only what falls past it.
-                if x > 0 && z > 0 && x + 1 < wide && z + 1 < self.wide.y as i32 {
-                    let level = |i: usize| self.floor[i] + self.depth[i];
-                    let wide = wide as usize;
-                    let slope = Vec2::new(level(i + 1) - level(i - 1), level(i + wide) - level(i - wide));
-                    self.real[i] = slope.length() < 2.6 * self.cell;
-                }
-                continue;
-            }
-            let (mut sum, mut count) = (0.0, 0.0);
-            let (mut low, mut high) = (f32::MAX, f32::MIN);
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let (x, z) = (x + dx, z + dz);
-                    if x < 0 || z < 0 || x >= wide || z >= self.wide.y as i32 {
-                        continue;
-                    }
-                    let level = self.shown[(z * wide + x) as usize];
-                    if !level.is_nan() {
-                        sum += level;
-                        (low, high) = (low.min(level), high.max(level));
-                        count += 1.0;
-                    }
-                }
-            }
-            let height = if count == 0.0 {
-                self.floor[i] - 4.0 * self.cell
-            } else if self.walled[i] {
-                sum / count
-            } else {
-                (sum / count).min(self.floor[i] - FILM)
-            };
-            // Beyond an edge there is no shore to run on under.
-            // Nor between a pool and what stands above it.
-            let edge = count == 0.0
-                || high - low > 2.6 * self.cell
-                || !self.walled[i] && self.floor[i] < sum / count - 2.0 * self.cell;
-            run_on.push((i, height));
-            self.real[i] = !edge;
-        }
-        for (i, height) in run_on {
-            self.shown[i] = height;
-        }
+    /// What every column with some depth should get back now.
+    fn missing(&self, seconds: f32) -> f32 {
+        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft;
+        let wet = self.depth.iter().filter(|depth| **depth > 0.05).count();
+        ((self.volume - now) * (seconds * 0.5).min(1.0) / wet.max(1) as f32).clamp(-0.01, 0.01)
     }
 
     /// A place inside the tank, pushed back in if it is over the edge.
@@ -587,13 +578,6 @@ impl Pool {
         } else {
             self.middle + from.clamp(-self.half, self.half)
         }
-    }
-
-    fn drawn(&self, at: Vec2) -> f32 {
-        let at = ((at - self.low) / self.cell).clamp(Vec2::ZERO, (self.wide - 2).as_vec2() + 0.999);
-        let (corner, part) = (at.floor().as_uvec2(), at.fract());
-        let value = |x, z| self.shown[((corner.y + z) * self.wide.x + corner.x + x) as usize];
-        value(0, 0).lerp(value(1, 0), part.x).lerp(value(0, 1).lerp(value(1, 1), part.x), part.y)
     }
 
     /// Points along the edge of the tank, once around.
@@ -617,8 +601,9 @@ impl Pool {
         rim
     }
 
-    /// The surface and the sides that show through the glass. Every version has
-    /// the same points in the same order.
+    /// The surface and the sides that show through the glass. The shader puts
+    /// each point at its height: UV_0 is the column it belongs to, and UV_1 says
+    /// whether it is on the surface (0), or at the foot (1) or head (2) of a side.
     pub fn mesh(&self) -> Mesh {
         let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         let mut triangles = Vec::new();
@@ -640,52 +625,36 @@ impl Pool {
             }
         }
         mesh.insert_indices(Indices::U32(triangles));
-        self.draw(&mut mesh);
-        mesh
-    }
-
-    pub fn draw(&self, mesh: &mut Mesh) {
-        let wide = self.wide.x as usize;
-        let count = self.shown.len();
+        let count = self.depth.len();
         let mut points = Vec::with_capacity(count + 1200);
-        let mut normals = Vec::with_capacity(count + 1200);
-        // The way it runs, for ripples and foam.
-        let mut flows = Vec::with_capacity(count + 1200);
-        let mut bubbles = Vec::with_capacity(count + 1200);
+        let mut normals = vec![Vec3::Y; count];
+        let mut columns = Vec::with_capacity(count + 1200);
+        let mut kinds = vec![Vec2::ZERO; count];
         for i in 0..count {
             let at = self.inside(self.place(i));
-            points.push(Vec3::new(at.x, self.shown[i], at.y));
-            let (x, z) = (i % wide, i / wide);
-            let slope = |low: usize, high: usize, wet: bool| {
-                if wet { (self.shown[low] - self.shown[high]) / (2.0 * self.cell) } else { 0.0 }
-            };
-            let wet = |i: usize| self.depth[i] > FILM;
-            let mut normal = Vec3::Y;
-            if x > 0 && z > 0 && x + 1 < wide && i + wide < count {
-                normal.x = slope(i - 1, i + 1, wet(i - 1) && wet(i + 1));
-                normal.z = slope(i - wide, i + wide, wet(i - wide) && wet(i + wide));
-            }
-            normals.push(normal.normalize());
-            flows.push(self.speed(i));
-            bubbles.push(Vec2::new(self.bubbles[i], if self.real[i] { 1.0 } else { 0.0 }));
+            points.push(Vec3::new(at.x, 0.0, at.y));
+            columns.push(UVec2::new(i as u32 % wide, i as u32 / wide).as_vec2());
         }
         for (at, face) in self.rim() {
             // Just inside, where the drawn heights are the water's own.
             let near = at - face * self.cell * 1.1;
-            let level = self.drawn(near);
-            let floor = self.column(near.x, near.y).map_or(level, |i| self.floor[i]);
-            let floor = (floor - self.cell).min(level);
-            for y in [floor, level.max(floor)] {
-                points.push(Vec3::new(at.x, y, at.y));
+            for kind in [1.0, 2.0] {
+                points.push(Vec3::new(at.x, 0.0, at.y));
                 normals.push(Vec3::new(face.x, 0.0, face.y));
-                flows.push(Vec2::ZERO);
-                bubbles.push(Vec2::Y);
+                columns.push((near - self.low) / self.cell);
+                kinds.push(Vec2::new(kind, 0.0));
             }
         }
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, points);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, flows);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, bubbles);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, columns);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, kinds);
+        mesh
+    }
+
+    /// Columns along x and z, and how wide one is.
+    pub fn columns(&self) -> Vec3 {
+        self.wide.as_vec2().extend(self.cell)
     }
 }
 
@@ -996,7 +965,7 @@ mod tests {
     }
 
     fn total(pool: &Pool) -> f32 {
-        pool.depth.iter().sum::<f32>() + pool.burrow.held()
+        pool.total()
     }
 
     #[test]
@@ -1069,6 +1038,21 @@ mod tests {
         assert!((total(&pool) - before).abs() < before * 0.02);
         assert!(pool.level(-1.2, 0.0).is_some(), "it is dry at the spring");
         assert!(pool.level(1.5, 0.5).is_some(), "the pool has run empty");
+    }
+
+    /// `cargo test how_long -- --ignored --nocapture`
+    #[test]
+    #[ignore = "only measures"]
+    fn how_long_a_step_takes() {
+        let soil = ground(vec![Hill { at: [-1.4, 0.0], radius: 1.6, height: 0.7 }]);
+        let mut pool = pool(&soil, 0.75, &[Spring { at: [-1.2, 0.0], flow: 0.05 }]);
+        let mut best = f32::MAX;
+        for _ in 0..400 {
+            let since = std::time::Instant::now();
+            pool.step(1.0 / 60.0, Some(&soil));
+            best = best.min(since.elapsed().as_secs_f32() * 1000.0);
+        }
+        println!("{} columns, {best:.2} ms at best", pool.depth.len());
     }
 
     #[test]

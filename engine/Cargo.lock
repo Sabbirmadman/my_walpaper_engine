@@ -4677,6 +4677,7 @@ name = "terrarium-engine"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bytemuck",
  "half",
  "jpeg-encoder",
  "rapier3d",

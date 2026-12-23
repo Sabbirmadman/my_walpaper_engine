@@ -1,6 +1,9 @@
 # Build output
 /target/
 
+# Textures in the form that graphics cards read, made again when missing
+/engine/cache/
+
 # Leftovers of tools
 *.log
 __pycache__/

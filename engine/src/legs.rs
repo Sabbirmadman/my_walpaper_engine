@@ -67,7 +67,7 @@ impl Legs {
 }
 
 /// Where a joint is, from its own place and everything it hangs on.
-fn whole(
+pub fn whole(
     joint: Entity,
     owner: Entity,
     parents: &Query<&ChildOf>,
@@ -82,7 +82,7 @@ fn whole(
     Some(place)
 }
 
-fn stand(
+pub fn stand(
     mut animals: Query<(Entity, &Roamer, &mut Legs)>,
     parents: Query<&ChildOf>,
     mut places: Query<&mut Transform>,

@@ -239,6 +239,10 @@ pub struct Object {
     /// Not fixed in place: it falls, rolls and can be pushed.
     #[serde(default)]
     pub loose: bool,
+    /// Lies on the water, rides its waves and tugs at its stem in a current,
+    /// like the leaves of water lilies. Its `position` height doesn't matter.
+    #[serde(default)]
+    pub floats: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -333,6 +337,42 @@ pub struct Roam {
     /// ground, by stones and by others, and wobbles when it lands.
     #[serde(default)]
     pub soft: f32,
+    /// For fliers: now and then they settle on the ground, a stone or a log.
+    #[serde(default)]
+    pub lands: bool,
+    /// Catches other animals that have settled near it.
+    #[serde(default)]
+    pub hunt: Option<Hunt>,
+}
+
+/// How an animal catches others with its tongue. Lengths are in lengths of its
+/// own body, and belong to the model's animation, as do the times.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Hunt {
+    /// Names of the objects it eats.
+    pub prey: Vec<String>,
+    /// Name of the animation, played once from the start.
+    pub animation: String,
+    /// How long that lasts in seconds.
+    pub seconds: f32,
+    /// How far in front of it the tongue lands, and how high above the ground.
+    pub reach: f32,
+    pub height: f32,
+    /// Seconds until the tongue is there, and until the mouth has closed.
+    pub strike: f32,
+    pub swallow: f32,
+    /// The joint at the tip of the tongue.
+    pub tongue: String,
+    /// The animation for creeping up, and how far one round of it goes.
+    pub creep: String,
+    pub stride: f32,
+    /// From how far away it notices prey.
+    #[serde(default = "default_sight")]
+    pub sight: f32,
+    /// Seconds until it is hungry again.
+    #[serde(default = "default_hungry")]
+    pub hungry: f32,
 }
 
 /// One leap. The animation's middle half is the time in the air.
@@ -650,6 +690,12 @@ fn default_turn() -> f32 {
 }
 fn default_clear_ground() -> f32 {
     0.1
+}
+fn default_sight() -> f32 {
+    1.8
+}
+fn default_hungry() -> f32 {
+    25.0
 }
 fn default_cone() -> f32 {
     70.0

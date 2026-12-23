@@ -4,13 +4,18 @@
 import bevy_pbr::{
     prepass::utils::prepass_depth,
     render::{
-        forward_io::{VertexOutput, FragmentOutput},
+        forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+        mesh_functions,
         mesh_view_bindings::{globals, view, view_transmission_sampler, view_transmission_texture},
         pbr_fragment::pbr_input_from_standard_material,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
         view_transformations::{depth_ndc_to_view_z, ndc_to_frag_coord, position_world_to_clip, position_world_to_ndc, position_world_to_view},
     },
 };
+
+// How much comes back from the underside of the surface. Fine ripples and
+// matter in the water take the rest, or it would look like a second tank.
+const SOFT: f32 = 0.5;
 
 struct Water {
     // Wave strength, the longest way through the water, its usual height, and
@@ -20,9 +25,62 @@ struct Water {
     tint: vec4<f32>,
     // The walls around it: lowest x and z, then highest.
     bounds: vec4<f32>,
+    // Columns along x and z and how wide one is, or nothing if it lies still.
+    columns: vec4<f32>,
+}
+
+// Matches `Drawn` in tide.wesl.
+struct Drawn {
+    height: f32,
+    ground: f32,
+    air: f32,
+    real: f32,
+    flow: vec2<f32>,
+    lean: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: Water;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> drawn: array<Drawn>;
+
+@vertex
+fn vertex(packed: Vertex) -> VertexOutput {
+    let in = decompress_vertex(packed, packed.instance_index);
+    var place = in.position;
+    var normal = in.normal;
+    var out: VertexOutput;
+@if(VERTEX_UVS_A)
+    out.uv = in.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = in.uv_b;
+@if(VERTEX_UVS_A && VERTEX_UVS_B) {
+    let wide = u32(water.columns.x);
+    if wide > 0u && in.uv_b.x < 0.5 {
+        let own = drawn[u32(in.uv.y + 0.5) * wide + u32(in.uv.x + 0.5)];
+        place.y = own.height;
+        normal = vec3<f32>(own.lean.x, sqrt(max(1.0 - dot(own.lean, own.lean), 0.0)), own.lean.y);
+        out.uv = own.flow;
+        out.uv_b = vec2<f32>(own.air, own.real);
+    } else if wide > 0u {
+        // The sides reach from the ground up to the surface beside them.
+        let at = clamp(in.uv, vec2<f32>(0.0), water.columns.xy - 1.001);
+        let i = u32(at.y) * wide + u32(at.x);
+        let part = fract(at);
+        let level = mix(mix(drawn[i].height, drawn[i + 1u].height, part.x), mix(drawn[i + wide].height, drawn[i + wide + 1u].height, part.x), part.y);
+        let ground = drawn[u32(at.y + 0.5) * wide + u32(at.x + 0.5)].ground;
+        let foot = min(ground - water.columns.z, level);
+        place.y = select(level, foot, in.uv_b.x < 1.5);
+        out.uv = vec2<f32>(0.0);
+        out.uv_b = vec2<f32>(0.0, 1.0);
+    }
+}
+    let world_from_local = mesh_functions::get_world_from_local(packed.instance_index);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, packed.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(place, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = packed.instance_index;
+    return out;
+}
 
 // Slope of several small waves crossing at different angles.
 fn waves(at: vec2<f32>, time: f32) -> vec2<f32> {
@@ -59,8 +117,13 @@ fn carried_waves(at: vec2<f32>, flow: vec2<f32>, time: f32) -> vec2<f32> {
     return mix(one, two, abs(1.0 - 2.0 * first)) * (1.0 + min(speed, 2.0) * 1.6);
 }
 
+// The same number for the same cell, exactly, from whichever side it is asked.
 fn speck(cell: vec2<f32>) -> f32 {
-    return fract(sin(dot(cell, vec2<f32>(127.1, 311.7))) * 43758.547);
+    let c = bitcast<vec2<u32>>(vec2<i32>(cell));
+    var h = (c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
 // Bubbles where water runs fast.
@@ -138,19 +201,21 @@ fn way_out(start: vec3<f32>, into: vec3<f32>) -> f32 {
 }
 
 // Follows bent light down to what it meets. Returns how far that is, and
-// whether it met anything before leaving the tank.
+// whether the picture shows it: 1 if so, -1 if something hides it.
 fn met(start: vec3<f32>, into: vec3<f32>, longest: f32, surface: f32) -> vec2<f32> {
 @if(DEPTH_PREPASS) {
     var before = 0.0;
-    for (var i = 1; i <= 18; i++) {
-        let part = f32(i) / 18.0;
-        var reach = longest * part * part;
-        let ndc = position_world_to_ndc(start + into * reach);
+    var hidden = false;
+    for (var i = 1; i <= 24; i++) {
+        let part = f32(i) / 24.0;
+        let step = longest * part * part;
+        let ndc = position_world_to_ndc(start + into * step);
         let found = prepass_depth(vec4<f32>(ndc_to_frag_coord(ndc.xy), 0.0, 0.0), 0u);
         // Something in front of the water is not in it.
         if found > ndc.z && found <= surface {
             var near = before;
-            for (var j = 0; j < 6; j++) {
+            var reach = step;
+            for (var j = 0; j < 7; j++) {
                 let middle = (near + reach) / 2.0;
                 let there = position_world_to_ndc(start + into * middle);
                 let depth = prepass_depth(vec4<f32>(ndc_to_frag_coord(there.xy), 0.0, 0.0), 0u);
@@ -160,9 +225,20 @@ fn met(start: vec3<f32>, into: vec3<f32>, longest: f32, surface: f32) -> vec2<f3
                     near = middle;
                 }
             }
-            return vec2<f32>(reach, 1.0);
+            // Passing behind a fish or a leaf is not the same as meeting it.
+            // Taking it for that drew the edge of it over and over.
+            let last = position_world_to_ndc(start + into * reach);
+            let there = prepass_depth(vec4<f32>(ndc_to_frag_coord(last.xy), 0.0, 0.0), 0u);
+            let gap = abs(depth_ndc_to_view_z(there) - depth_ndc_to_view_z(last.z));
+            if gap < 0.02 + reach * 0.02 {
+                return vec2<f32>(reach, 1.0);
+            }
+            hidden = true;
         }
-        before = reach;
+        before = step;
+    }
+    if hidden {
+        return vec2<f32>(longest, -1.0);
     }
 }
     return vec2<f32>(longest, 0.0);
@@ -176,12 +252,23 @@ fn behind_it(place: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
 }
 
-// Threads of falling water: long, and quick.
-fn strands(beside: f32, height: f32, time: f32) -> f32 {
-    let down = height * 0.12 + time * 0.42;
-    let broad = foam_pattern(vec2<f32>(beside * 0.55, down * 0.6));
-    let fine = foam_pattern(vec2<f32>(beside * 2.1 + 9.0, down * 1.5));
-    return broad * 0.6 + fine * 0.5;
+// The water as an eye inside of it sees it. The surface lets out only what
+// meets it steeply, and is a moving mirror for the rest.
+fn from_inside(at: vec3<f32>, sight: vec3<f32>, slope: vec2<f32>, top: bool) -> vec3<f32> {
+    if !top {
+        return behind_it(at);
+    }
+    let face = normalize(vec3<f32>(slope.x, -1.0, slope.y));
+    let out = refract(sight, face, 1.33);
+    let down = reflect(sight, face);
+    let seen = mirrored(at, down, 0.5);
+    let bottom = behind_it(at + down * way_out(at, down));
+    let mirror = mix(bottom * water.tint.rgb, seen.rgb, seen.a) * SOFT;
+    if dot(out, out) < 0.5 {
+        return mirror;
+    }
+    let steep = clamp(dot(out, -face), 0.0, 1.0);
+    return mix(behind_it(at + out * 0.5), mirror, 0.02 + 0.98 * pow(1.0 - steep, 5.0));
 }
 
 @fragment
@@ -192,10 +279,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let top = in.world_normal.y > 0.02;
 @if(VERTEX_UVS_B) {
     // Dry columns only close the shape under the shore.
-    if top && in.uv_b.y < 0.5 {
+    if top && in.uv_b.y < 0.99 {
         discard;
     }
 }
+    if !is_front {
+        let eye = view.world_position;
+        let inside = eye.y < water.settings.z + 0.1 && all(eye.xz > water.bounds.xy) && all(eye.xz < water.bounds.zw);
+        if !inside {
+            discard;
+        }
+        let ripple = waves(in.world_position.xz, globals.time) * water.settings.x * 1.5 - in.world_normal.xz;
+        var out: FragmentOutput;
+        out.color = vec4<f32>(from_inside(in.world_position.xyz, -input.V, ripple, top), 1.0);
+        out.color = main_pass_post_lighting_processing(input, out.color);
+        return out;
+    }
     var slope = vec2<f32>(0.0);
     var flow = vec2<f32>(0.0);
     var leaning = vec2<f32>(0.0);
@@ -210,6 +309,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         input.N = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     }
 
+    var into = -input.V;
     // How far light travels through the water to whatever is behind it.
     var through = water.settings.y;
     var bent = through;
@@ -229,13 +329,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         slope = (slope - leaning) * calm + leaning + vec2<f32>(dpdx(through), dpdy(through)) * climb * 6.0;
         input.N = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     }
-    let into = refract(-input.V, input.N, 1.0 / input.material.ior);
-    let longest = way_out(in.world_position.xyz, into);
-    let ends = met(in.world_position.xyz, into, longest, in.position.z);
-    bent = ends.x;
-    through = ends.x;
+    if top {
+        let bend = refract(-input.V, input.N, 1.0 / input.material.ior);
+        let longest = way_out(in.world_position.xyz, bend);
+        let ends = met(in.world_position.xyz, bend, longest, in.position.z);
+        // What bent light would show is not always in the picture. Then the
+        // straight view is right about everything but its place, where a guess
+        // would smear the edges of what is in front.
+        if ends.y >= 0.0 {
+            into = bend;
+            through = ends.x;
+        }
+    }
+    bent = through;
 }
-    let past = behind_it(in.world_position.xyz + refract(-input.V, input.N, 1.0 / input.material.ior) * bent);
+    // Through the upright glass everything only seems nearer. Light keeps its
+    // straight way there, because half of what bends into view is hidden.
+    let past = behind_it(in.world_position.xyz + into * bent);
     // Tinted here because the engine would measure along the bent way.
     let tint = pow(water.tint.rgb, vec3<f32>(through / water.tint.a));
     input.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -257,10 +367,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let two = foam_pattern(at - flow * fract(first + 0.5) * 1.25 + 3.7);
             let bubbles = mix(one, two, abs(1.0 - 2.0 * first));
             foam = smoothstep(0.78, 0.98, bubbles + air * 0.62) * 0.85;
-            let lean = normalize(abs(in.world_normal.xz) + 0.001);
-            let height = in.world_position.y;
-            let threads = strands(at.x, height, time) * lean.y * lean.y + strands(at.y + 5.0, height, time) * lean.x * lean.x;
-            foam = max(foam * (1.0 - falling), falling * (0.12 + 0.88 * smoothstep(0.4, 0.68, threads)));
+            foam *= 1.0 - falling;
         }
         input.material.base_color = vec4<f32>(vec3<f32>(0.6, 0.66, 0.67) * foam, 1.0);
         input.material.perceptual_roughness = mix(input.material.perceptual_roughness, 0.75, foam);
@@ -271,18 +378,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if !top {
         // Seen from the side, the surface is a mirror from below: light that
         // meets it at a low angle can't get out, and shows the bottom again.
-        let into = refract(-input.V, input.N, 1.0 / input.material.ior);
+        let wet = refract(-input.V, input.N, 1.0 / input.material.ior);
         let up = water.settings.z - in.world_position.y;
         if into.y > 0.005 && up > 0.0 {
             let far = up / into.y;
             if far < max(through, 0.05) {
                 let at = in.world_position.xyz + into * far;
-                let ripple = waves(at.xz, globals.time) * water.settings.x * 0.7;
+                let ripple = waves(at.xz, globals.time) * water.settings.x * 2.0;
                 let face = normalize(vec3<f32>(ripple.x, -1.0, ripple.y));
-                let seen = mirrored(at, reflect(into, face), 0.5);
-                let caught = select(0.02 + 0.98 * pow(1.0 - into.y, 5.0), 1.0, into.y < 0.66);
+                let down = reflect(into, face);
+                let seen = mirrored(at, down, 0.5);
+                // Where the picture doesn't show it, the bottom near there will do.
+                let bottom = behind_it(at + down * way_out(at, down));
+                let caught = select(0.02 + 0.98 * pow(1.0 - wet.y, 5.0), 1.0, wet.y < 0.66);
                 let dim = pow(water.tint.rgb, vec3<f32>(far / water.tint.a));
-                mirror = vec4<f32>(mix(water.tint.rgb * 0.06, seen.rgb, seen.a) * dim, 1.0);
+                mirror = vec4<f32>(mix(bottom * water.tint.rgb, seen.rgb, seen.a) * SOFT * dim, 1.0);
                 glance = caught;
             }
         }

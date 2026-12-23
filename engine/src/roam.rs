@@ -8,9 +8,10 @@ use bevy::{gltf::Gltf, prelude::*, world_serialization::WorldInstanceReady};
 use rapier3d::prelude::RigidBodyHandle;
 
 use crate::{
+    hunt::{Hunting, Tongue},
     legs::Legs,
     physics::{ANIMAL, Build, FIXED, LOOSE, Physics},
-    scene::{Hop, Roam},
+    scene::{Hop, Hunt, Roam},
     shapes::Random,
     soil::Soil,
     water::Pool,
@@ -42,6 +43,29 @@ pub struct Roamer {
     in_water: bool,
     /// Seconds since it was last on top of something.
     aloft: f32,
+    /// The object it is a copy of.
+    pub name: String,
+    pub hunting: Hunting,
+    pub prey: Option<Prey>,
+    /// Seconds until it is hungry.
+    hungry: f32,
+    /// For fliers: on its way to settle somewhere, or sitting there.
+    landing: bool,
+    landed: bool,
+    /// A sudden start, and the seconds left of it.
+    dash: Option<(Vec3, f32)>,
+    /// Stuck to a tongue.
+    held: bool,
+    /// Seconds until another one like it comes along.
+    away: f32,
+}
+
+/// What a hunter creeps up to: the way there along the ground, and how much
+/// farther it still has to go before its tongue would reach.
+#[derive(Clone, Copy, Debug)]
+pub struct Prey {
+    pub to: Vec3,
+    pub off: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -62,6 +86,9 @@ enum Doing {
     /// Seconds in the air, and how long it should take.
     Flying(f32, f32),
     Landing(f32),
+    Creeping,
+    /// Seconds since the start of the lunge.
+    Striking(f32),
 }
 
 /// The parts of the hopping animation at which the feet leave the ground and
@@ -76,13 +103,12 @@ pub struct Around<'a> {
     pub pool: &'a mut Pool,
 }
 
-/// The names of the animations to play while moving and while resting.
+/// The names of the animations to play while moving, resting, swimming,
+/// creeping up and striking.
 #[derive(Component)]
 pub struct Clips {
     file: Handle<Gltf>,
-    moving: Option<String>,
-    resting: Option<String>,
-    swimming: Option<String>,
+    names: [Option<String>; 5],
 }
 
 /// On the part of a model that plays, once it has loaded.
@@ -92,9 +118,12 @@ struct Playing {
     moving: AnimationNodeIndex,
     resting: AnimationNodeIndex,
     swimming: AnimationNodeIndex,
+    creeping: AnimationNodeIndex,
+    striking: AnimationNodeIndex,
     now: Option<AnimationNodeIndex>,
-    /// Length of the moving animation in seconds.
+    /// Lengths of the moving and the creeping animation in seconds.
     seconds: f32,
+    creep_seconds: f32,
     leaps: u32,
 }
 
@@ -127,6 +156,7 @@ impl Roamer {
         let mut random = Random::new(seed);
         let facing = Quat::from_rotation_y(random.between(0.0, std::f32::consts::TAU));
         let rest = random.between(0.0, roam.rest);
+        let hungry = roam.hunt.as_ref().map_or(0.0, |hunt| random.between(0.1, 0.8) * hunt.hungry);
         let body = around.physics.add_animal(build, middle);
         let mut roamer = Self {
             roam: roam.clone(),
@@ -146,6 +176,15 @@ impl Roamer {
             got_to: (middle, 0.0),
             in_water: kind == Kind::Swims,
             aloft: 0.0,
+            name: String::new(),
+            hunting: Hunting::default(),
+            prey: None,
+            hungry,
+            landing: false,
+            landed: false,
+            dash: None,
+            held: false,
+            away: 0.0,
         };
         let start = roamer.somewhere(around, None);
         let body = around.physics.body_mut(body);
@@ -155,13 +194,79 @@ impl Roamer {
         roamer
     }
 
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    pub fn length(&self) -> f32 {
+        self.length
+    }
+
+    pub fn hunt(&self) -> Option<&Hunt> {
+        self.roam.hunt.as_ref()
+    }
+
+    /// Whether it is ready to go after something now.
+    pub fn wants_to_hunt(&self) -> bool {
+        self.hungry <= 0.0 && self.aloft < 0.1 && matches!(self.doing, Doing::Going | Doing::Creeping)
+    }
+
+    /// Seconds since it lunged, while it does.
+    pub fn striking(&self) -> Option<f32> {
+        match self.doing {
+            Doing::Striking(gone) => Some(gone),
+            _ => None,
+        }
+    }
+
+    pub fn give_up(&mut self, seconds: f32) {
+        self.hungry = seconds;
+        self.prey = None;
+        if self.doing == Doing::Creeping {
+            self.doing = Doing::Going;
+            self.speed = 0.0;
+        }
+    }
+
+    /// Whether it sits still where a hunter could get it.
+    pub fn has_settled(&self) -> bool {
+        self.landed && !self.held && self.away <= 0.0
+    }
+
+    /// Whether it has been eaten, and no other has come yet.
+    pub fn is_away(&self) -> bool {
+        self.away > 0.0
+    }
+
+    /// Takes off in a hurry.
+    pub fn dash(&mut self, speed: Vec3, seconds: f32) {
+        self.dash = Some((speed, seconds));
+        self.landed = false;
+        self.landing = false;
+    }
+
+    pub fn hold(&mut self, physics: &mut Physics) {
+        self.held = true;
+        self.dash = None;
+        self.landed = false;
+        physics.body_mut(self.body).set_enabled(false);
+    }
+
+    /// Eaten. After a while another one flies in.
+    pub fn leave(&mut self, physics: &mut Physics) {
+        self.held = false;
+        self.away = self.random.between(15.0, 40.0);
+        physics.body_mut(self.body).set_enabled(false);
+    }
+
     fn on_foot(&self) -> bool {
         matches!(self.kind, Kind::Walks | Kind::Hops(_))
     }
 
     /// From the middle of the body down to where the model stands.
     fn foot(&self) -> f32 {
-        if self.on_foot() { self.build.radius } else { 0.0 }
+        if self.on_foot() || self.roam.lands { self.build.radius } else { 0.0 }
     }
 
     /// Whether deep water makes it swim. What lives in both just walks on.
@@ -234,8 +339,63 @@ impl Roamer {
     }
 
     fn next_goal(&mut self, around: &Around, at: Vec3) {
-        self.goal = self.somewhere(around, Some(at));
         self.got_to = (at, 0.0);
+        self.landing = false;
+        if self.roam.lands
+            && self.random.unit() < 0.7
+            && let Some(place) = self.perch(around, at)
+        {
+            self.landing = true;
+            self.goal = place;
+            return;
+        }
+        self.goal = self.somewhere(around, Some(at));
+    }
+
+    /// Somewhere dry and fairly level to settle, that it can fly to.
+    fn perch(&mut self, around: &Around, from: Vec3) -> Option<Vec3> {
+        let [low, high] = self.roam.within;
+        (0..30).find_map(|_| {
+            let (x, z) = (self.random.between(low.x, high.x), self.random.between(low.z, high.z));
+            let ground = around.physics.below(Vec3::new(x, high.y, z), high.y - low.y + 3.0, FIXED)?;
+            let wet = around.pool.level(x, z).is_some_and(|level| level > ground.height - 0.03);
+            let place = Vec3::new(x, ground.height + self.build.radius * 1.1, z);
+            let above = place + Vec3::Y * self.build.radius * 3.0;
+            let free = around.physics.clear_way(self.build, from, above) > 0.98;
+            (!wet && free && ground.up.y > 0.75).then_some(place)
+        })
+    }
+
+    /// The last bit of the way down, and sitting there. Returns the speed.
+    fn settle(&mut self, around: &Around, at: Vec3, seconds: f32) -> Option<Vec3> {
+        if self.landed {
+            self.rest -= seconds;
+            self.speed = 0.0;
+            let lost_hold = around.physics.below(at, self.build.stands() * 3.0, FIXED).is_none();
+            if self.rest > 0.0 && !lost_hold {
+                return Some(Vec3::ZERO);
+            }
+            self.landed = false;
+            self.rest = 0.0;
+            self.goal = self.somewhere(around, Some(at));
+            self.landing = false;
+            self.got_to = (at, 0.0);
+            return None;
+        }
+        let to = self.goal - at;
+        if !self.landing || to.length() > 0.3 {
+            return None;
+        }
+        // It comes down level and slowly.
+        let level = (self.facing * Vec3::Z).with_y(0.0);
+        self.turn_to(level, seconds);
+        if to.length() < self.build.radius * 1.2 + 0.004 {
+            self.landed = true;
+            self.rest = self.random.between(0.4, 1.0) * self.roam.rest.max(3.0);
+        } else if self.held_up(at, seconds) {
+            self.next_goal(around, at);
+        }
+        Some((to * 5.0).clamp_length(0.05, self.roam.speed * 0.6))
     }
 
     /// Whether it has been held up for a while.
@@ -251,6 +411,35 @@ impl Roamer {
 
     /// Decides what to do for one step, and gives the body that speed.
     pub fn act(&mut self, around: &mut Around, seconds: f32) {
+        if self.held {
+            return;
+        }
+        if self.away > 0.0 {
+            self.away -= seconds;
+            if self.away <= 0.0 {
+                let start = self.somewhere(around, None);
+                let body = around.physics.body_mut(self.body);
+                body.set_enabled(true);
+                body.set_translation(start, true);
+                body.set_linvel(Vec3::ZERO, true);
+                self.next_goal(around, start);
+            }
+            return;
+        }
+        self.hungry -= seconds;
+        if let Some((speed, left)) = self.dash {
+            // Out of reach, it still flutters on the spot for a moment.
+            let body = around.physics.body_mut(self.body);
+            body.set_gravity_scale(0.0, true);
+            body.set_linvel(if left > 0.0 { speed } else { Vec3::ZERO }, true);
+            self.dash = (left > -0.25).then_some((speed, left - seconds));
+            if self.dash.is_none() {
+                self.rest = 0.0;
+                let at = around.physics.body(self.body).translation();
+                self.goal = self.somewhere(around, Some(at));
+            }
+            return;
+        }
         let body = around.physics.body(self.body);
         let (at, speed) = (body.translation(), body.linvel());
         let [low, high] = self.roam.within;
@@ -279,7 +468,11 @@ impl Roamer {
                 }
                 (None, 1.0, 0.0)
             }
-            Kind::Swims | Kind::Flies => (Some(self.glide(around, at, level, seconds)), 0.0, 7.0),
+            Kind::Swims | Kind::Flies => match self.settle(around, at, seconds) {
+                Some(speed) if self.landed => (Some(speed), 1.0, 20.0),
+                Some(speed) => (Some(speed), 0.0, 12.0),
+                None => (Some(self.glide(around, at, level, seconds)), 0.0, 7.0),
+            },
             Kind::Walks | Kind::Hops(_) => {
                 let deep = level.is_some_and(|level| self.floats(level)) && under > self.build.radius * 1.5;
                 let rising = matches!(self.doing, Doing::Flying(..)) && speed.y > 0.0;
@@ -299,7 +492,7 @@ impl Roamer {
         };
         let off = around.physics.standing_on_animal(self.body);
         let still = wanted.is_none_or(|wanted| wanted.length() < 0.01) && off.is_none();
-        around.physics.grip(self.body, if still && self.on_foot() { 1.2 } else { 0.0 });
+        around.physics.grip(self.body, if still && (self.on_foot() || self.landed) { 1.2 } else { 0.0 });
         let facing = self.facing;
         let body = around.physics.body_mut(self.body);
         body.set_gravity_scale(weight, true);
@@ -350,7 +543,7 @@ impl Roamer {
         let to = self.goal - at;
         if self.moving() {
             // Slow turners circle a goal they can't reach, so near is enough.
-            if to.length() < (self.roam.speed * 0.6).max(0.08) {
+            if !self.landing && to.length() < (self.roam.speed * 0.6).max(0.08) {
                 self.rest = self.random.between(0.0, self.roam.rest).max(0.001);
             } else if self.held_up(at, seconds) {
                 self.next_goal(around, at);
@@ -365,7 +558,9 @@ impl Roamer {
             wanted.y += (to.y - wanted.y).clamp(-0.25, 0.25) * self.speed;
         }
         let ground = around.physics.below(at, self.roam.clear + self.build.radius, FIXED);
-        if let Some(ground) = ground {
+        if let Some(ground) = ground
+            && !self.landing
+        {
             wanted.y += (ground.height + self.build.radius + self.roam.clear - at.y).max(0.0) * 4.0;
         }
         match (self.kind, level) {
@@ -435,7 +630,29 @@ impl Roamer {
         let ground = around.physics.below(at, self.build.stands(), FIXED | LOOSE | ANIMAL);
         self.aloft = if ground.is_some() { 0.0 } else { self.aloft + seconds };
         let to = (self.goal - at).with_y(0.0);
+        if let Some(prey) = self.prey
+            && matches!(self.doing, Doing::Going | Doing::Creeping)
+        {
+            return self.stalk(hop, prey, around, at, seconds);
+        }
         match self.doing {
+            Doing::Striking(gone) => {
+                let whole = self.hunt().map_or(0.0, |hunt| hunt.seconds);
+                self.doing = Doing::Striking(gone + seconds);
+                if gone > whole {
+                    self.doing = Doing::Going;
+                    self.rest = self.random.between(1.5, 4.0);
+                    self.hungry = self.hunt().map_or(0.0, |hunt| hunt.hungry) * self.random.between(0.7, 1.3);
+                    self.prey = None;
+                }
+                stay
+            }
+            Doing::Creeping => {
+                self.doing = Doing::Going;
+                self.speed = 0.0;
+                self.rest = self.random.between(0.5, 2.0);
+                stay
+            }
             Doing::Going | Doing::Paddling => {
                 self.rest -= seconds;
                 if self.rest <= 0.0 {
@@ -502,6 +719,60 @@ impl Roamer {
         }
     }
 
+    /// Gets to where its tongue would reach: in leaps while that is far, and
+    /// then step by step.
+    fn stalk(
+        &mut self,
+        hop: Hop,
+        prey: Prey,
+        around: &Around,
+        at: Vec3,
+        seconds: f32,
+    ) -> (Option<Vec3>, f32, f32) {
+        let stay = (Some(Vec3::ZERO), 1.0, 20.0);
+        let way = prey.to.normalize_or(self.facing * Vec3::Z);
+        let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+        let turned = ahead.angle_between(way);
+        self.rest = (self.rest - seconds).min(0.5);
+        if prey.off > hop.length * 0.5 {
+            self.doing = Doing::Going;
+            if self.rest <= 0.0 {
+                self.goal = at + way * prey.off;
+                self.doing = Doing::Crouching(0.0);
+                self.leaps += 1;
+            }
+            return stay;
+        }
+        if turned < 0.05 && prey.off.abs() < 0.02 {
+            self.doing = Doing::Striking(0.0);
+            self.speed = 0.0;
+            return stay;
+        }
+        if self.doing != Doing::Creeping {
+            self.doing = Doing::Creeping;
+            self.got_to = (at, 0.0);
+        }
+        self.turn_to(way, seconds * 0.4);
+        let most = self.length * 0.55;
+        // It turns on the spot first, and then goes straight.
+        let wanted = if turned > 0.4 { 0.0 } else { (prey.off * 3.0).clamp(-most, most) };
+        self.speed += (wanted - self.speed) * (1.0 - (-8.0 * seconds).exp());
+        let step = ahead * (self.build.radius + self.build.half) * self.speed.signum();
+        let next = around.physics.below(at + step + Vec3::Y * self.build.radius, 1.0, FIXED);
+        let edge = next.is_none_or(|next| next.height < self.roam.within[0].y);
+        if edge || self.held_up(at, seconds * 0.15) {
+            self.give_up(5.0);
+            return stay;
+        }
+        match around.physics.below(at, self.build.stands(), FIXED) {
+            Some(ground) if ground.up.y > 0.5 => {
+                let along = ahead.reject_from_normalized(ground.up).normalize_or(ahead);
+                (Some(along * self.speed - ground.up * 0.2), 0.0, 20.0)
+            }
+            _ => (Some(ahead * self.speed), 1.0, 20.0),
+        }
+    }
+
     /// Where a leap ends: nearer if something is in the way.
     fn landing(&self, around: &Around, from: Vec3, leap: Vec3) -> Option<Vec3> {
         let [low, high] = self.roam.within;
@@ -564,7 +835,7 @@ impl Roamer {
             Doing::Crouching(part) => Some(part * TAKE_OFF),
             Doing::Flying(gone, time) => Some(TAKE_OFF + (gone / time).min(1.0) * (LANDING - TAKE_OFF)),
             Doing::Landing(part) => Some(LANDING + part.min(1.0) * (1.0 - LANDING)),
-            Doing::Going | Doing::Paddling => None,
+            Doing::Going | Doing::Paddling | Doing::Creeping | Doing::Striking(_) => None,
         }
     }
 
@@ -580,10 +851,13 @@ impl Roamer {
         &self.roam.feet
     }
 
+    fn lies(&self) -> bool {
+        !matches!(self.doing, Doing::Paddling | Doing::Flying(..))
+    }
+
     /// Whether its feet carry it now.
     pub fn stands(&self) -> bool {
-        let on_ground = matches!(self.doing, Doing::Going | Doing::Crouching(_) | Doing::Landing(_));
-        self.on_foot() && on_ground && self.aloft < 0.15
+        self.on_foot() && self.lies() && self.aloft < 0.15
     }
 
     /// Where the model goes, leaning with what is underfoot.
@@ -591,13 +865,15 @@ impl Roamer {
         let at = physics.body(self.body).translation();
         let mut place = now.with_translation(at - Vec3::Y * self.foot());
         let quick = 1.0 - (-10.0 * seconds).exp();
-        if !self.on_foot() {
+        if self.held || self.away > 0.0 {
+            return now;
+        }
+        if !self.on_foot() && !self.landed {
             place.rotation = self.facing;
             return place;
         }
-        let lies = matches!(self.doing, Doing::Going | Doing::Crouching(_) | Doing::Landing(_));
         let mut up = Vec3::Y;
-        if lies {
+        if self.lies() {
             let step = (self.build.half + self.build.radius) * 0.8;
             let feet = [Vec3::Z * step, Vec3::X * step, Vec3::NEG_Z * step, Vec3::NEG_X * step].map(|to| {
                 let near = at + self.facing * to + Vec3::Y * self.build.radius;
@@ -621,14 +897,9 @@ impl Roamer {
 }
 
 impl Clips {
-    /// Plays `moving` and `resting`, or the first animation if neither is named.
-    pub fn new(
-        file: Handle<Gltf>,
-        moving: Option<String>,
-        resting: Option<String>,
-        swimming: Option<String>,
-    ) -> Self {
-        Self { file, moving, resting, swimming }
+    /// Without a name for moving, the first animation is played.
+    pub fn new(file: Handle<Gltf>, names: [Option<String>; 5]) -> Self {
+        Self { file, names }
     }
 }
 
@@ -661,16 +932,19 @@ pub fn connect(
         }
         found
     };
-    let Some(moving) = find(&clips.moving) else { return };
-    let seconds = lengths.get(&moving).map_or(1.0, AnimationClip::duration);
-    let resting = if clips.resting.is_some() { find(&clips.resting) } else { None };
+    let [moving, others @ ..] = &clips.names;
+    let Some(moving) = find(moving) else { return };
+    let [resting, swimming, creeping, striking] =
+        others.each_ref().map(|name| if name.is_some() { find(name) } else { None });
     let resting = resting.unwrap_or(moving.clone());
-    let swimming = if clips.swimming.is_some() { find(&clips.swimming) } else { None };
-    let (graph, nodes) = AnimationGraph::from_clips([moving, resting.clone(), swimming.unwrap_or(resting)]);
+    let creeping = creeping.unwrap_or(moving.clone());
+    let [seconds, creep_seconds] =
+        [&moving, &creeping].map(|clip| lengths.get(clip).map_or(1.0, AnimationClip::duration));
+    let [swimming, striking] = [swimming, striking].map(|clip| clip.unwrap_or(resting.clone()));
+    let (graph, nodes) = AnimationGraph::from_clips([moving, resting, swimming, creeping, striking]);
     let graph = graphs.add(graph);
     let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
     if let Ok(roamer) = roamers.get(owner)
-        && !roamer.feet().is_empty()
         && let Ok(&place) = places.get(ready.entity)
     {
         let joint = |wanted: &String| {
@@ -679,13 +953,18 @@ pub fn connect(
                 .find(|&child| names.get(child).is_ok_and(|name| name.as_str() == wanted));
             if found.is_none() {
                 eprintln!(
-                    "@problem There is no joint \"{wanted}\" in the model, so that foot can't find the ground."
+                    "@problem There is no joint \"{wanted}\" in the model, so what depends on it does nothing."
                 );
             }
             found
         };
-        let feet = roamer.feet().iter().filter_map(joint);
-        commands.entity(owner).insert(Legs::new(ready.entity, place, feet, &parents));
+        if let Some(tongue) = roamer.hunt().and_then(|hunt| joint(&hunt.tongue)) {
+            commands.entity(owner).insert(Tongue(tongue));
+        }
+        if !roamer.feet().is_empty() {
+            let feet = roamer.feet().iter().filter_map(joint);
+            commands.entity(owner).insert(Legs::new(ready.entity, place, feet, &parents));
+        }
     }
     for child in children.iter_descendants(ready.entity) {
         if players.contains(child) {
@@ -697,8 +976,11 @@ pub fn connect(
                     moving: nodes[0],
                     resting: nodes[1],
                     swimming: nodes[2],
+                    creeping: nodes[3],
+                    striking: nodes[4],
                     now: None,
                     seconds,
+                    creep_seconds,
                     leaps: 0,
                 },
             ));
@@ -726,8 +1008,27 @@ fn animate(
             }
             continue;
         }
+        if let Some(gone) = roamer.and_then(Roamer::striking) {
+            // In step with the moment at which the tongue has to be there.
+            if playing.now != Some(playing.striking) {
+                playing.now = Some(playing.striking);
+                transitions.play(&mut player, playing.striking, Duration::from_millis(150)).set_speed(0.0);
+            }
+            if let Some(clip) = player.animation_mut(playing.striking) {
+                clip.seek_to(gone);
+            }
+            continue;
+        }
         let wanted = match roamer {
             Some(roamer) if roamer.doing == Doing::Paddling => playing.swimming,
+            Some(roamer) if roamer.doing == Doing::Creeping => playing.creeping,
+            Some(roamer) if roamer.roam.lands => {
+                if roamer.landed {
+                    playing.resting
+                } else {
+                    playing.moving
+                }
+            }
             Some(roamer) if roamer.moving() && !matches!(roamer.kind, Kind::Hops(_)) => playing.moving,
             _ => playing.resting,
         };
@@ -741,11 +1042,17 @@ fn animate(
                 .seek_to(start);
             playing.now = Some(wanted);
         }
-        if let Some(roamer) = roamer
-            && wanted == playing.moving
-            && let Some(clip) = player.animation_mut(wanted)
-        {
-            clip.set_speed(roamer.pace(playing.seconds));
+        let Some(roamer) = roamer else { continue };
+        if let Some(clip) = player.animation_mut(wanted) {
+            if roamer.doing == Doing::Creeping
+                && let Some(hunt) = roamer.hunt()
+            {
+                // Backwards too, when it has come too near.
+                let round = (hunt.stride * roamer.length).max(0.001);
+                clip.set_speed(roamer.speed * playing.creep_seconds / round);
+            } else if wanted == playing.moving {
+                clip.set_speed(roamer.pace(playing.seconds));
+            }
         }
     }
 }

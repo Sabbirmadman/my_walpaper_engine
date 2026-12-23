@@ -8,7 +8,7 @@ places the bones, attaches the skin to them and writes a `.glb` with the movemen
 | `fish_kit.py` | any fish | `swim`, `idle` (hovering), `dart` (fleeing) |
 | `wings_kit.py`, style `butterfly` | butterflies, moths | `fly`, `rest`, `land` (played once) |
 | `wings_kit.py`, style `dragonfly` | dragonflies | `fly`, `hover`, `rest` |
-| `frog_kit.py`, see [FROGS.md](FROGS.md) | any frog: grown from measurements, or fitted to a model | `idle`, `walk`, `hop`, `swim` |
+| `frog_kit.py`, see [FROGS.md](FROGS.md) | any frog: grown from measurements, or fitted to a model | `idle`, `walk`, `hop`, `swim`, `hunt` |
 
 The rest of this page is about fish and winged insects. Frogs have their own page, `FROGS.md`.
 
@@ -60,6 +60,9 @@ kits and are the best examples to copy.
    - Insects: add `-- check` for wings that cut through something and feet that slide. A line of `{}` means no cuts.
 
 4. **Look at it**, from the side, above and front, before it is used.
+
+The colours of the tetra, monarch and dragonfly are made stronger by `../colours.py` (`RULES`), so that they stand out in the terrarium.
+Add a line there for a new animal and call `boost_all('name')` before `finish()`.
 
 Settings can be changed one by one: `Fish(..., style='flowing', flow=2.0, seconds=4.0)`. They are explained at `STYLES` in
 `fish_kit.py`. For dragonflies, `beats=10` is the number of wing beats a second. Real ones make 30 to 40, but on a

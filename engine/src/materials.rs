@@ -7,7 +7,10 @@ use bevy::{
     gltf::GltfMaterial,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::{
+        render_resource::{AsBindGroup, ShaderType},
+        storage::ShaderBuffer,
+    },
     shader::ShaderRef,
     world_serialization::WorldInstanceReady,
 };
@@ -67,6 +70,9 @@ impl MaterialExtension for Surface {
 pub struct Water {
     #[uniform(100)]
     pub settings: WaterSettings,
+    /// How the water stands in each column, if the card moves it.
+    #[storage(101, read_only)]
+    pub drawn: Handle<ShaderBuffer>,
 }
 
 #[derive(ShaderType, Clone)]
@@ -74,9 +80,14 @@ pub struct WaterSettings {
     pub settings: Vec4,
     pub tint: Vec4,
     pub bounds: Vec4,
+    /// Columns along x and z and how wide one is, or nothing if it lies still.
+    pub columns: Vec4,
 }
 
 impl MaterialExtension for Water {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://terrarium_engine/water.wesl".into()
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://terrarium_engine/water.wesl".into()
     }

@@ -5,8 +5,11 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::globals,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+
+@if(VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct Surface {
     // The colour it varies towards, and how much.
@@ -141,7 +144,17 @@ fn focused_light(at: vec2<f32>, time: f32) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    // While a simpler version takes over, each is drawn in part of the points.
+@if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
+
     var input = pbr_input_from_standard_material(in, is_front);
+    // Around a cut-out leaf there is nothing.
+    input.material.base_color = alpha_discard(
+        input.material.flags,
+        input.material.alpha_cutoff,
+        input.material.base_color,
+    );
     let at = in.world_position.xyz;
     let dx = dpdx(at);
     let dy = dpdy(at);

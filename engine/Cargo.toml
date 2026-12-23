@@ -23,6 +23,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "jpeg",
     "png",
 ] }
+bytemuck = "1"
 half = "2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
@@ -38,6 +39,9 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+# Their own checks cost several milliseconds in every picture.
+debug-assertions = false
+overflow-checks = false
 
 [profile.release]
 lto = "thin"

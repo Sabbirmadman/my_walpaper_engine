@@ -64,7 +64,8 @@ impl Soil {
             changed: HashSet::default(),
             version: 1,
         };
-        for z in 0..size.z {
+        let slice = |soil: &Self, z: u32| {
+            let (mut field, mut tops) = (vec![0.0; (size.x * size.y) as usize], Vec::new());
             for x in 0..size.x {
                 let place = soil.place(UVec3::new(x, 0, z)) - at;
                 let near = place.xz().clamp(-soil.half, soil.half);
@@ -75,15 +76,39 @@ impl Soil {
                     height(near.x, near.y + cell) - height(near.x, near.y - cell),
                 ) / (2.0 * cell);
                 let steep = (1.0 + slope.length_squared()).sqrt();
-                let column = soil.column(x, z);
-                soil.top[column] = at.y + here;
-                soil.beds[column] = if shapes::in_stream(terrain, near.x, near.y) { 1.0 } else { 0.0 };
+                tops.push((at.y + here, if shapes::in_stream(terrain, near.x, near.y) { 1.0 } else { 0.0 }));
                 for y in 0..size.y {
                     let sample = UVec3::new(x, y, z);
                     let above = (soil.place(sample).y - at.y - here) / steep;
-                    let i = soil.index(sample);
-                    soil.field[i] = above.max(soil.outside(sample)).clamp(-FAR * cell, FAR * cell);
+                    field[(y * size.x + x) as usize] =
+                        above.max(soil.outside(sample)).clamp(-FAR * cell, FAR * cell);
                 }
+            }
+            (field, tops)
+        };
+        // Every processor works out its own share of the slices.
+        let workers = std::thread::available_parallelism().map_or(4, |all| all.get()) as u32;
+        let share = size.z.div_ceil(workers).max(1);
+        let slices: Vec<_> = std::thread::scope(|scope| {
+            let (soil, slice) = (&soil, &slice);
+            let work = |first: u32| {
+                scope.spawn(move || {
+                    (first..(first + share).min(size.z)).map(|z| slice(soil, z)).collect::<Vec<_>>()
+                })
+            };
+            let working: Vec<_> = (0..size.z).step_by(share as usize).map(work).collect();
+            // One that failed says so here, too.
+            working
+                .into_iter()
+                .flat_map(|one| one.join().unwrap_or_else(|why| std::panic::resume_unwind(why)))
+                .collect()
+        });
+        soil.field.clear();
+        for (column, (field, tops)) in slices.into_iter().enumerate() {
+            soil.field.extend(field);
+            for (x, (top, bed)) in tops.into_iter().enumerate() {
+                soil.top[column * size.x as usize + x] = top;
+                soil.beds[column * size.x as usize + x] = bed;
             }
         }
         for chunk in soil.chunks() {
@@ -139,6 +164,11 @@ impl Soil {
         self.low
     }
 
+    /// The middle of its foot, how wide it is, and whether it is round.
+    pub fn room(&self) -> (Vec3, Vec3, bool) {
+        (self.middle, Vec3::new(self.half.x, 0.0, self.half.y) * 2.0, self.round)
+    }
+
     /// Whether the soil and its walls leave this sample open.
     pub fn open(&self, sample: UVec3) -> bool {
         self.field[self.index(sample)] > 0.0
@@ -180,6 +210,13 @@ impl Soil {
         let top = |x, z| self.top[self.column(corner.x + x, corner.y + z)];
         let near = top(0, 0).lerp(top(1, 0), part.x);
         near.lerp(top(0, 1).lerp(top(1, 1), part.x), part.y)
+    }
+
+    /// Whether a stream runs here.
+    pub fn is_bed(&self, x: f32, z: f32) -> bool {
+        let at = ((Vec2::new(x, z) - self.low.xz()) / self.cell).round();
+        let at = at.clamp(Vec2::ZERO, (self.size.xz() - 1).as_vec2()).as_uvec2();
+        self.beds[self.column(at.x, at.y)] > 0.5
     }
 
     pub fn column_top(&self, x: u32, z: u32) -> f32 {
@@ -291,11 +328,26 @@ impl Soil {
         std::mem::take(&mut self.changed).into_iter().map(|chunk| (chunk, self.mesh(chunk))).collect()
     }
 
+    /// The grid rounds corners off. Next to the walls that would leave a gap, so
+    /// there the surface goes right up to them.
+    fn against_wall(&self, at: Vec3) -> Vec3 {
+        if self.round {
+            return at;
+        }
+        let from = at.xz() - self.middle.xz();
+        let snap = |from: f32, half: f32| {
+            if half - from.abs() < 0.75 * self.cell { half.copysign(from) } else { from }
+        };
+        let to = self.middle.xz() + Vec2::new(snap(from.x, self.half.x), snap(from.y, self.half.y));
+        Vec3::new(to.x, at.y, to.y)
+    }
+
     fn mesh(&self, chunk: UVec3) -> Option<Mesh> {
         let first = chunk * CHUNK as u32;
         let last = (first + CHUNK as u32).min(self.size - 1);
         let surface = surface(first, last, |sample| self.field[self.index(sample)])?;
-        let points: Vec<_> = surface.points.iter().map(|&at| self.low + at * self.cell).collect();
+        let points: Vec<_> =
+            surface.points.iter().map(|&at| self.against_wall(self.low + at * self.cell)).collect();
         let normals: Vec<_> = points.iter().map(|&at| self.outward(at)).collect();
         // How deep below the open ground, which keeps moss out of tunnels, and
         // whether it is the bed of a stream.

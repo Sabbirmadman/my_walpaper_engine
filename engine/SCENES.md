@@ -72,7 +72,8 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
 - **`scatter`**: many random copies around `position`:
   `{"count", "area": [width, depth], "round", "sizes": [smallest, largest], "tilt": degrees, "heights": [low, high], "seed"}`.
   `heights` only allows places where the ground is that high, which keeps plants out of water. The area must stay
-  inside the container. Scatter grass, pebbles, ferns and litter: natural scenes have hundreds of small things.
+  inside the container. `"lie": true` lays each copy along the ground instead of upright. Soft things such as moss then
+  also move in from the edge of a ledge, and get smaller where there is no room, so that nothing hangs over it. Scatter grass, pebbles, ferns and litter: natural scenes have hundreds of small things.
 
 ### Shapes
 

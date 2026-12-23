@@ -147,6 +147,7 @@ def unwrap(ob, clay, parts):
     normal /= np.linalg.norm(normal, axis=1, keepdims=True) + 1e-12
     d = np.stack([sample(clay, parts[k], middle) for k in ('body', 'leg', 'arm')], 1)
     part = d.argmin(1)
+    inside = (sample(clay, parts['skin'], middle) < -.006) & (middle[:, 1] < -.15)       # the mouth
     label = part * 2 + (part > 0) * (middle[:, 0] > 0) * 10 + (part == 0) * (middle[:, 1] < -.21) * 20
     edges = np.sort(np.concatenate([face[:, [0, 1]], face[:, [1, 2]], face[:, [2, 0]]]), 1)
     ids = np.tile(np.arange(len(face)), 3)
@@ -160,7 +161,7 @@ def unwrap(ob, clay, parts):
         np.add.at(total, a, score[b])
         np.add.at(total, b, score[a])
         score = np.clip(total, -1, 1)
-    label = label + (score > 0)
+    label = np.where(inside, 40 + 2 * (middle[:, 2] < frog_body.mouth(middle[:, 1])), label + (score > 0))
     for _ in range(4):
         votes = np.zeros((len(face), label.max() + 1), np.int16)
         votes[np.arange(len(face)), label] = 1
@@ -181,9 +182,10 @@ def unwrap(ob, clay, parts):
     uv = np.empty(len(me.loops) * 2)
     me.uv_layers[0].data.foreach_get('uv', uv)
     uv = uv.reshape(-1, 3, 2)
-    head = label >= 20
+    head = (label >= 20) & (label < 40)
     uv[head] *= 1.45
     uv[head] += 3
+    uv[label >= 40] = uv[label >= 40] * .7 + 6
     me.uv_layers[0].data.foreach_set('uv', uv.ravel())
     bpy.ops.object.mode_set(mode='EDIT')
     bpy.ops.mesh.select_all(action='SELECT')
@@ -329,12 +331,17 @@ def paint(p, n, clay, shape, parts, look):
     relief = relief * (1 - .75 * smooth(m['pad'] * 1.5, m['pad'] * .9, pads))
     shade = np.clip(1 - .07 * bellied * smooth(.45, .85, coarse) - .07 * smooth(.45, .85, small), 0, 1)
     shut = np.exp(-((z - lip) / .0028) ** 2) * on_head * smooth(-.225, -.255, y) * (1 - on_limb)
-    colour = colour * shade[:, None] * (1 - .62 * shut)[:, None]
+    colour = colour * shade[:, None] * (1 - .50 * shut)[:, None]
     nose = surface_point(clay, parts['skin'])
     colour = colour * (1 - .75 * np.exp(-(np.linalg.norm(q - nose, axis=1) / .0065) ** 2))[:, None]
     socket = np.linalg.norm(q - shape.eye, axis=1)
     colour = colour * (1 - .55 * smooth(m['eye_size'] * 1.10, m['eye_size'] * .98, socket))[:, None]
     rough = np.clip(.44 + .07 * fine + .10 * bellied - .06 * tips - .05 * dark * strong, .28, .72)
+    # Inside the mouth: wet and pink, dark towards the throat.
+    deep = smooth(-.0025, -.0085, sample(clay, parts['skin'], p)) * smooth(-.14, -.17, y)
+    pink = np.array(look.get('mouth', (232, 138, 128)), np.float32) * (1 + .06 * mid + .05 * fine)[:, None]
+    pink = pink * (1 - .72 * smooth(-.36, -.215, y))[:, None]
+    colour, relief, rough = mix(colour, pink, deep), relief * (1 - .7 * deep), rough + (.32 + .40 * smooth(-.36, -.24, y) - rough) * deep
     return np.clip(colour, 0, 255), relief, rough
 
 

@@ -71,7 +71,9 @@ pub fn fitted(scene: &Scene) -> Scene {
                 ground.size = inside.cut(object.position, ground.size[0], ground.size[1]);
             }
             Shape::Water(water) if !water.round => {
-                [water.size.x, water.size.z] = inside.cut(object.position, water.size.x, water.size.z);
+                // A hair less than the ground, which would flicker through its side.
+                let [wide, deep] = inside.cut(object.position, water.size.x, water.size.z);
+                [water.size.x, water.size.z] = [wide - 2.0 * GAP, deep - 2.0 * GAP];
             }
             _ => {}
         }

@@ -81,10 +81,12 @@ TREE_FROG = {       # European tree frog, Hyla arborea, measured from photograph
     'upper_shape': [(0, .046, .046), (.35, .039, .038), (.75, .032, .031), (1, .031, .030)],
     'fore_shape': [(0, .031, .030), (.28, .041, .037), (.60, .035, .031), (.88, .023, .021), (1, .0225, .0185)],
     'eye': (.1130, -.3620, .0400), 'eye_size': .0540, 'gaze': (.90, -.40, .10), 'brow': .0075,
+    'tongue': 1.15,     # length when it shoots out, 1 = at rest
 }
 
 
 RED_EYED_FROG = {**TREE_FROG,       # red-eyed tree frog, Agalychnis callidryas: slim, big eyes, long thin legs
+    'tongue': 1.7,      # its family throws a longer tongue
     'name': 'Agalychnis callidryas',
     'hip': (.050, .392, -.004), 'thigh': .490, 'shin': .515, 'tarsus': .300,
     'shoulder': (.110, -.140, -.036), 'upper_arm': .215, 'forearm': .245, 'palm': .064, 'sole': .120,
@@ -255,11 +257,11 @@ def torso(clay, m, x, y, z):
 
 
 def sculpt(m, step=.0040):
-    """Returns the grid and, for each part, the distance to that part alone."""
+    """Returns the grid and, for each part, the distance to that part alone. `open` is the whole frog with its mouth open."""
     s = Shape(m)
     far = max(p[2][0] for p in s.toes) + .06
     front = min(-.53, min(p[2][1] for p in s.fingers) - .05)
-    clay = Clay((-3 * step, front, -.17), (far, max(.54, s.leg[2][1] + .07), .16), step)
+    clay = Clay((-3 * step, front, -.235), (far, max(.54, s.leg[2][1] + .07), .16), step)
     where, x, y, z = clay.box((-1, -.56, -1), (.30, .56, 1))
     body = np.full(clay.count, .2, np.float32)
     trunk = torso(clay, m, x, y, z)
@@ -338,19 +340,22 @@ def sculpt(m, step=.0040):
                 toes[w] = blend(toes[w], dist.astype(np.float32), .005)
     leg, arm = blend(leg, toes, .012), blend(arm, fingers, .012)
 
-    skin = blend(blend(body, leg, .055), arm, .040)
-    # Openings for the eyes, nostrils and the line of the mouth.
+    import frog_mouth
+    open_body = frog_mouth.open_up(clay, body)
+    skin, open_skin = (blend(blend(b, leg, .055), arm, .040) for b in (body, open_body))
+    # Openings for the eyes, and nostrils.
     q, px, py, pz = clay.box(eye - .12, eye + .12)
     opening = ellipsoid(px, py, pz, eye + gaze * r * .80, (gaze, norm(side + up * .10), norm(up - side * .10)), (r * .70, r * .92, r * .76))
-    skin[q] = carve(skin[q], opening.astype(np.float32), .007)
+    for d in (skin, open_skin):
+        d[q] = carve(d[q], opening.astype(np.float32), .007)
     # Dents, pressed straight into the surface.
     nose = surface(clay, skin, (.018, -.440, .018), (.40, -.55, .22))
     q, px, py, pz = clay.box(nose - .05, nose + .05)
     p = [(px - nose[0]) * w[0] + (py - nose[1]) * w[1] + (pz - nose[2]) * w[2] for w in (norm(vec(.45, .85, .05)), norm(vec(-.05, .05, 1)))]
-    skin[q] += .0095 * np.exp(-(p[0] / .0085) ** 2 - (p[1] / .0055) ** 2).astype(np.float32)
-    q, px, py, pz = clay.box((-.05, -.56, -.12), (.26, -.14, .06))
-    skin[q] += (.0052 * np.exp(-((pz - mouth(py)) / .0050) ** 2) * (1 - smooth(-.262, -.222, py))).astype(np.float32)
-    return clay, s, {'skin': skin, 'body': body, 'leg': leg, 'arm': arm}
+    dent = .0095 * np.exp(-(p[0] / .0085) ** 2 - (p[1] / .0055) ** 2).astype(np.float32)
+    skin[q] += dent
+    open_skin[q] += dent
+    return clay, s, {'skin': skin, 'body': body, 'leg': leg, 'arm': arm, 'open': open_skin, 'open_body': open_body}
 
 
 def mouth(y):

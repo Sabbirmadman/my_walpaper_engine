@@ -1,7 +1,7 @@
 # Frog kit: one skeleton with its movements for any frog
 
-`frog_kit.py` gives a frog a skeleton of 78 bones and four movements: `idle` (sitting, breathing, blinking), `walk`, `hop` and
-`swim`. The feet are placed first and the legs follow, so the same movements suit long and short legs, and a foot on the ground
+`frog_kit.py` gives a frog a skeleton of 85 bones and five movements: `idle` (sitting, breathing, blinking), `walk`, `hop`,
+`swim` and `hunt` (catches prey with its tongue, wipes its mouth and swallows; played once). The feet are placed first and the legs follow, so the same movements suit long and short legs, and a foot on the ground
 does not slide. Each frog's own skin is measured, so that its belly just touches the ground when it sits.
 
 There are two ways to make a frog. Both write a `.glb` for the engine and a `.blend`.
@@ -27,7 +27,10 @@ save('F:/.../animated/grey_frog')
 - Colours are 0-255 as seen in a photograph. `frog_skin.RED_EYED_SKIN` shows the extra ones: bars on the flanks and
   thighs, no dark stripe, an upright pupil.
 - `length` is the size of the body in the scene.
-- It takes about a minute and a half.
+- `tongue` is how far the tongue stretches when it shoots out: 1.15 for true tree frogs, which throw themselves forward instead,
+  and 1.7 for the red-eyed family.
+- The mouth is made by `frog_mouth.py`: the head is sculpted with the jaw open, then closed, so the lips are separate skin.
+- It takes about two minutes.
 
 ## 2. Fit one that was modelled elsewhere
 
@@ -50,6 +53,8 @@ For a downloaded `.blend` or `.glb`. It takes about half a minute.
 
 3. `fit('name', 'model.glb', POINTS, length=.4, spin=0)`, then `save(...)`.
 
+Such a frog keeps its mouth shut, also in `hunt`, because most models have none. The frog grown from measurements has one.
+
 Best is a model with legs a little spread, toes apart and eyeballs as pieces of their own. Eyes that are part of the skin can't
 turn or blink; they only sink a little.
 
@@ -59,9 +64,14 @@ turn or blink; they only sink a little.
   1.18 body lengths in 1.2 s); at another speed the feet slide.
 - `hop`: the engine must hold the frog still from 0 to 25 % and from 75 to 100 % of the clip, and carry it through the air in
   between.
+- `hunt` starts and ends in the first pose of `idle`. The prey must be where the script prints it, 1.125 s after the start, and from
+  then on it hangs on the bone `Tongue5`, just under the tip. Hide it at 1.21 s, before the mouth closes.
 - `longest reach` near 1 means that a leg is stretched fully. That is right in `hop` and `swim`.
 
 ## Where the walk comes from
 
 It was measured frame by frame from films of real walking frogs by Henry Astley, Caleb Reynaga and Emanuel Azizi on Wikimedia
 Commons. The numbers are at the top of `frog_kit.py`.
+
+The hunt follows high-speed pictures of a green tree frog in K. Nishikawa, "Neuromuscular control of prey capture in frogs"
+(Phil. Trans. R. Soc. B 354, 1999), played about half as fast.

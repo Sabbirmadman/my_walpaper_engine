@@ -87,23 +87,48 @@ def stronger(c, rules):
     return c + (rgb - c) * touched
 
 
+def blur(x, r):
+    """Mean over a square of 2r + 1 pixels."""
+    for axis in (0, 1):
+        x = np.pad(x, [(r + 1, r) if a == axis else (0, 0) for a in (0, 1)], mode='edge').cumsum(axis)
+        n = x.shape[axis]
+        x = (np.take(x, range(2 * r + 1, n), axis) - np.take(x, range(0, n - 2 * r - 1), axis)) / (2 * r + 1)
+    return x
+
+
+def pattern_back(old, new, r, much):
+    """Strong colours leave little room between light and dark, so scales and hairs fade. This gives the light and dark of
+    the old picture back, measured against its surroundings. Both pictures: height x width x 3."""
+    L, N = (to_lab(q.reshape(-1, 3))[:, 0].reshape(q.shape[:2]) for q in (old, new))
+    on = np.clip(np.abs(new - old).max(2) * 25, 0, 1)       # only where the colour was changed
+    near = blur(on, r) + 1e-6
+    was, now = L * near / (blur(L * on, r) + 1e-6), N * near / (blur(N * on, r) + 1e-6)
+    f = 1 + on * (np.clip((was / np.maximum(now, .05)) ** (3 * much), .15, 1.6) - 1)
+    lin = np.where(new <= .04045, new / 12.92, ((new + .055) / 1.055) ** 2.4)
+    lin *= np.minimum(f, 1 / np.maximum(lin.max(2), 1e-4))[..., None]
+    return np.where(lin <= .0031308, lin * 12.92, 1.055 * np.maximum(lin, 1e-9) ** (1 / 2.4) - .055)
+
+
 done = {}
 
 
-def boost(material, *rules):
+def boost(material, *rules, pattern=0):
     bsdf = next(n for n in bpy.data.materials[material].node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
     node = bsdf.inputs['Base Color'].links[0].from_node
     old = node.image
-    if old.name in done:
-        node.image = done[old.name]
+    if old in done:         # another material uses the same picture
+        node.image = done[old]
         return
     w, h = old.size
     px = np.empty(w * h * 4, np.float32)
     old.pixels.foreach_get(px)
     px = px.reshape(-1, 4)
-    see = old.file_format == 'PNG'
+    see = bsdf.inputs['Alpha'].is_linked        # only see-through skin needs a PNG
+    before = px[:, :3].astype(float).reshape(h, w, 3) if pattern else None
     for i in range(0, len(px), 1 << 20):
         px[i:i + (1 << 20), :3] = stronger(px[i:i + (1 << 20), :3].astype(float), rules)
+    if pattern:
+        px[:, :3] = pattern_back(before, px[:, :3].astype(float).reshape(h, w, 3), w // 60, pattern).reshape(-1, 3)
     new = bpy.data.images.new('strong', w, h, alpha=see)
     new.pixels.foreach_set(px.ravel())
     name, new.file_format = old.name, 'PNG' if see else 'JPEG'
@@ -116,7 +141,7 @@ def boost(material, *rules):
     bpy.data.images.remove(new)
     old.name = name + ' calm'
     node.image.name = name
-    done[name] = node.image
+    done[old] = node.image
 
 
 RULES = {
@@ -124,9 +149,13 @@ RULES = {
              'Iris.001': [(235, 50, 1.4, .2)]},
     'butterfly': {'Monarch scales': [(60, 38, 1.4, .17, -5)]},
     'dragonfly': {'Body': [(125, 45, 1.6, .6, 9), (240, 60, 1.6, .45), (60, 20, 1.4, .3)],
-                  'Hair': [], 'Forewing': [(80, 30, 1.5, .1)], 'Hindwing': []}}
+                  'Hair': [],       # shares the picture of the body, and the hindwings that of the forewings
+                  'Forewing': [(80, 30, 1.5, .1)], 'Hindwing': []}}
+
+
+PATTERN = {'Prismatic scales': 1.7}       # how much of the fine light and dark to bring back, for skin that would look flat
 
 
 def boost_all(animal):
     for material, rules in RULES[animal].items():
-        boost(material, *rules)
+        boost(material, *rules, pattern=PATTERN.get(material, 0))

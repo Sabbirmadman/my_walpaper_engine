@@ -4,13 +4,17 @@
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 
 use bevy::{
-    camera::visibility::VisibilityRange,
-    gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
+    camera::{primitives::MeshAabb, visibility::VisibilityRange},
+    gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode},
     prelude::*,
+    world_serialization::WorldInstanceReady,
 };
 use serde_json::Value;
 
-use crate::materials::{SceneLook, SurfaceMaterial};
+use crate::{
+    camera::Orbit,
+    materials::{SceneLook, SurfaceMaterial},
+};
 
 /// How much of a piece is in the way of other things.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,8 +37,15 @@ pub struct Piece {
 /// Whether a name stands for a simpler version of a piece, for further away.
 /// Those of `fern` are `fern-1` and `fern-2`.
 fn is_simpler(name: &str) -> bool {
-    name.ends_with("-1") || name.ends_with("-2")
+    level_of(name) > 0
 }
+
+/// Which version of something a node is by its name, the fullest being 0.
+fn level_of(name: &str) -> usize {
+    (1..=MOST_LEVELS).find(|level| name.ends_with(&format!("-{level}"))).unwrap_or(0)
+}
+
+const MOST_LEVELS: usize = 4;
 
 /// The pieces in a model file by name, or none if it is an animated whole.
 pub fn pieces(file: &str) -> Result<BTreeMap<String, Piece>, String> {
@@ -146,6 +157,8 @@ pub struct Part {
     /// How large it is in the scene, which decides from how far away a simpler
     /// version will do.
     pub size: f32,
+    /// How many times larger it is than in its file.
+    pub scale: f32,
 }
 
 /// How many times its own size away a piece is drawn with fewer triangles, and
@@ -160,6 +173,93 @@ impl Plugin for LibraryPlugin {
     }
 }
 
+/// How far a simpler version may be off, in points of the picture.
+const UNSEEN: f32 = 0.7;
+
+/// Points of the picture for something one unit large, one unit away.
+fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
+    let high = windows.iter().map(Window::physical_height).max().unwrap_or(1080).max(720) as f32;
+    high / (2.0 * (orbit.fov().to_radians() / 2.0).tan())
+}
+
+/// How far away the versions of something take over from each other. The file
+/// says how much each has lost, so that is where it is too little to be seen.
+/// Without that, it follows from the size.
+fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32) -> Vec<f32> {
+    let mut before: f32 = 0.0;
+    losses
+        .iter()
+        .enumerate()
+        .map(|(i, loss)| {
+            let usual = SIMPLER.get(i).unwrap_or(&f32::MAX) * size;
+            let at = loss.map_or(usual, |loss| loss * scale * sharpness / UNSEEN);
+            // Few different distances, as each takes some room.
+            let at = 1.15_f32.powf(at.max(0.001).log(1.15).round());
+            before = at.max(before * 1.15);
+            before
+        })
+        .collect()
+}
+
+/// From where to where one of the versions is drawn. One takes over from the
+/// other at once: a fade draws both, each in half of the points, and where the
+/// camera stands still that would stay to be seen as a pattern of dots.
+fn range(borders: &[f32], level: usize) -> VisibilityRange {
+    let switch = |at: f32| at..at;
+    VisibilityRange {
+        start_margin: if level == 0 { 0.0..0.0 } else { switch(borders[level - 1]) },
+        end_margin: borders.get(level).map_or(f32::MAX..f32::MAX, |&at| switch(at)),
+        use_aabb: false,
+    }
+}
+
+/// How much a version has lost, from what is written beside its node.
+fn loss(extras: Option<&GltfExtras>) -> Option<f32> {
+    let about: Value = serde_json::from_str(&extras?.value).ok()?;
+    about["loss"].as_f64().map(|loss| loss as f32)
+}
+
+/// Shows only one of the versions in an animal's file, which all hang on the
+/// same skeleton. A file with a single version stays as it is.
+#[expect(clippy::too_many_arguments, reason = "each is something Bevy hands in")]
+pub fn layer(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    nodes: Query<(&Name, Option<&GltfExtras>)>,
+    places: Query<&Transform>,
+    (drawn, meshes): (Query<&Mesh3d>, Res<Assets<Mesh>>),
+    (orbit, windows): (Res<Orbit>, Query<&Window>),
+) {
+    let mut versions = Vec::new();
+    let mut losses = vec![None; MOST_LEVELS];
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for part in children.iter_descendants(ready.entity) {
+        let Ok(mesh) = drawn.get(part) else { continue };
+        let node = parents.get(part).ok().and_then(|parent| nodes.get(parent.parent()).ok());
+        let level = node.map_or(0, |(name, _)| level_of(name));
+        versions.push((part, level));
+        if let Some((_, extras)) = node.filter(|_| level > 0) {
+            losses[level - 1] = loss(extras);
+        } else if let Some(bounds) = meshes.get(&mesh.0).and_then(MeshAabb::get_aabb) {
+            low = low.min(bounds.min().into());
+            high = high.max(bounds.max().into());
+        }
+    }
+    let last = versions.iter().map(|&(_, level)| level).max().unwrap_or(0);
+    let Some(&(first, _)) = versions.first().filter(|_| last > 0) else { return };
+    let scale: f32 = parents
+        .iter_ancestors(first)
+        .filter_map(|above| places.get(above).ok())
+        .map(|place| place.scale.abs().max_element())
+        .product();
+    let borders = borders(&losses[..last], low.distance(high) * scale, scale, sharpness(&orbit, &windows));
+    for (part, level) in versions {
+        commands.entity(part).insert(range(&borders, level));
+    }
+}
+
 #[expect(clippy::too_many_arguments, reason = "each is something Bevy hands in")]
 fn fill(
     mut commands: Commands,
@@ -170,6 +270,7 @@ fn fill(
     materials: Res<Assets<GltfMaterial>>,
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut look: ResMut<SceneLook>,
+    (orbit, windows): (Res<Orbit>, Query<&Window>),
 ) {
     for (entity, part) in &waiting {
         let Some(file) = files.get(&part.file) else { continue };
@@ -178,21 +279,14 @@ fn fill(
             let node = file.named_nodes.get(name).and_then(|node| nodes.get(node))?;
             Some((node, meshes.get(node.mesh.as_ref()?)?))
         };
-        let versions = [part.name.clone(), format!("{}-1", part.name), format!("{}-2", part.name)];
-        let versions: Vec<_> = versions.iter().filter_map(|name| find(name)).collect();
-        // Few different distances, as each takes some room.
-        let size = 1.15_f32.powf(part.size.max(0.001).log(1.15).round());
-        let border = |level: usize| {
-            let at = SIMPLER.get(level).map_or(f32::MAX, |times| times * size);
-            at..if at < f32::MAX { at * 1.12 } else { at }
-        };
+        let simpler = (1..=MOST_LEVELS).map(|level| format!("{}-{level}", part.name));
+        let versions: Vec<_> =
+            [part.name.clone()].into_iter().chain(simpler).map_while(|name| find(&name)).collect();
+        let losses: Vec<_> = versions.iter().skip(1).map(|(node, _)| loss(node.extras.as_ref())).collect();
+        let borders = borders(&losses, part.size, part.scale, sharpness(&orbit, &windows));
         let last = versions.len().saturating_sub(1);
         for (level, (node, mesh)) in versions.into_iter().enumerate() {
-            let range = VisibilityRange {
-                start_margin: if level == 0 { 0.0..0.0 } else { border(level - 1) },
-                end_margin: if level == last { f32::MAX..f32::MAX } else { border(level) },
-                use_aabb: false,
-            };
+            let range = range(&borders, level);
             for primitive in &mesh.primitives {
                 let own = primitive.material.as_ref();
                 let surface = match (&part.material, own.and_then(|own| materials.get(own))) {
@@ -218,5 +312,35 @@ fn fill(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_follow_each_other_without_a_gap() {
+        let borders = borders(&[Some(0.001), None, Some(0.0001)], 0.38, 1.0, 2000.0);
+        let ranges = [0, 1, 2, 3].map(|level| range(&borders, level));
+        assert_eq!(ranges[0].start_margin, 0.0..0.0);
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].end_margin, pair[1].start_margin);
+            assert!(pair[0].is_abrupt());
+            assert!(pair[0].end_margin.end < pair[1].end_margin.start);
+        }
+        assert_eq!(ranges[3].end_margin, f32::MAX..f32::MAX);
+    }
+
+    #[test]
+    fn a_simpler_version_is_shown_where_its_loss_cannot_be_seen() {
+        let at = borders(&[Some(0.002)], 0.4, 1.5, 2015.0)[0];
+        let points = 0.002 * 1.5 * 2015.0 / at;
+        assert!((points / UNSEEN - 1.0).abs() < 0.08, "{points}");
+    }
+
+    #[test]
+    fn a_name_says_which_version_it_is() {
+        assert_eq!(["fish study", "fish study-1", "frog-2", "wing-7"].map(level_of), [0, 1, 2, 0]);
     }
 }

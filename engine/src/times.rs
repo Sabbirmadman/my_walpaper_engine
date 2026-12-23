@@ -2,20 +2,48 @@
 //! on the graphics card and on the processor.
 
 use std::{
-    sync::LazyLock,
+    collections::BTreeMap,
+    sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use bevy::{
+    camera::visibility::VisibilityRange,
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
-    render::diagnostic::RenderDiagnosticsPlugin,
+    render::{Render, RenderApp, RenderSystems, diagnostic::RenderDiagnosticsPlugin},
 };
 
 /// Whether someone asked for them.
 pub fn wanted() -> bool {
     static WANTED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TERRARIUM_TIMES").is_some());
     *WANTED
+}
+
+/// Milliseconds that parts of the app's own work have taken.
+static PARTS: Mutex<BTreeMap<&str, f32>> = Mutex::new(BTreeMap::new());
+
+/// Measures one part of the app's own work, if someone asked for times.
+pub fn part<T>(name: &'static str, work: impl FnOnce() -> T) -> T {
+    if !wanted() {
+        return work();
+    }
+    let since = Instant::now();
+    let made = work();
+    *PARTS.lock().unwrap_or_else(PoisonError::into_inner).entry(name).or_default() +=
+        since.elapsed().as_secs_f32() * 1000.0;
+    made
+}
+
+/// Adds the time since the last stage ended to the one that ends here.
+fn stage_ends(name: &'static str) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).replace(now);
+    if let Some(last) = last {
+        *PARTS.lock().unwrap_or_else(PoisonError::into_inner).entry(name).or_default() +=
+            (now - last).as_secs_f32() * 1000.0;
+    }
 }
 
 pub struct TimesPlugin;
@@ -25,7 +53,32 @@ impl Plugin for TimesPlugin {
         app.add_plugins((RenderDiagnosticsPlugin, FrameTimeDiagnosticsPlugin::default()))
             .insert_resource(Started(Instant::now()))
             .add_systems(First, start)
-            .add_systems(Last, (stop, tell).chain());
+            .add_systems(Last, (stop, tell, count).chain());
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
+        // Where the processor's time for drawing goes, stage by stage.
+        let stages = [
+            (RenderSystems::ExtractCommands, "draw: rest"),
+            (RenderSystems::PrepareAssets, "draw: take over"),
+            (RenderSystems::Queue, "draw: assets, views"),
+            (RenderSystems::PhaseSort, "draw: queue"),
+            (RenderSystems::PrepareResources, "draw: sort"),
+            (RenderSystems::PrepareResourcesBatchPhases, "draw: prepare, room"),
+            (RenderSystems::PrepareResourcesFlush, "draw: prepare, batches"),
+            (RenderSystems::PrepareBindGroups, "draw: prepare, send"),
+            (RenderSystems::Render, "draw: prepare, bind"),
+            (RenderSystems::Cleanup, "draw: render"),
+        ];
+        let mut last = None;
+        for (stage, before) in stages {
+            let system = (move || stage_ends(before)).before(stage.clone());
+            render.add_systems(
+                Render,
+                match last.replace(stage) {
+                    Some(last) => system.after(last),
+                    None => system,
+                },
+            );
+        }
     }
 }
 
@@ -42,7 +95,10 @@ fn stop(started: Res<Started>, mut sum: Local<(f32, u32)>, time: Res<Time<Real>>
     sum.1 += 1;
     if time.elapsed() - *last > Duration::from_secs(4) {
         *last = time.elapsed();
-        eprintln!("@time own part {:.1} ms", sum.0 / sum.1 as f32);
+        let parts = std::mem::take(&mut *PARTS.lock().unwrap_or_else(PoisonError::into_inner));
+        let parts: Vec<_> =
+            parts.iter().map(|(name, all)| format!("{name} {:.1}", all / sum.1 as f32)).collect();
+        eprintln!("@time own part {:.1} ms: {}", sum.0 / sum.1 as f32, parts.join(", "));
         *sum = (0.0, 0);
     }
 }
@@ -61,4 +117,34 @@ fn tell(store: Res<DiagnosticsStore>, time: Res<Time<Real>>, mut last: Local<Dur
     for (value, path) in found.iter().take(28) {
         eprintln!("@time {value:6.2} ms {path}");
     }
+}
+
+/// How many triangles the camera sees, with every copy in its present version.
+/// Leaves out what the graphics card alone holds, such as water and bubbles.
+fn count(
+    drawn: Query<(&Mesh3d, &GlobalTransform, &ViewVisibility, Option<&VisibilityRange>)>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    meshes: Res<Assets<Mesh>>,
+    time: Res<Time<Real>>,
+    mut last: Local<Duration>,
+) {
+    if time.elapsed() - *last < Duration::from_secs(4) {
+        return;
+    }
+    *last = time.elapsed();
+    let from = camera.translation();
+    let (mut all, mut things, mut held) = (0, 0, 0);
+    for (mesh, place, seen, range) in &drawn {
+        let far = place.translation().distance(from);
+        let near = range.is_none_or(|range| range.is_visible_at_all(far));
+        let Some(mesh) = meshes.get(&mesh.0).filter(|_| near && seen.get()) else { continue };
+        let Ok(Some(list)) = mesh.try_indices_option() else { continue };
+        all += list.len() / 3;
+        things += 1;
+    }
+    for (_, mesh) in meshes.iter() {
+        let Ok(Some(list)) = mesh.try_indices_option() else { continue };
+        held += mesh.count_vertices() as u64 * mesh.get_vertex_size() + list.len() as u64 * 4;
+    }
+    eprintln!("@time {all} triangles in view, {things} things, {} MB of meshes", held / 1_000_000);
 }

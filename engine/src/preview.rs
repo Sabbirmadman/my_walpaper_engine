@@ -36,12 +36,12 @@ use bevy::{
 use jpeg_encoder::{ColorType, Encoder};
 use wgpu::SubmissionIndex;
 
-use crate::{camera::Orbit, usage, world::SceneFile};
+use crate::{camera::Orbit, times, usage, world::SceneFile};
 
 // A row of this width needs no padding when it is copied from the graphics card.
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
-const FRAMES_PER_SECOND: f64 = 30.0;
+const FRAMES_PER_SECOND: f64 = 60.0;
 
 pub struct PreviewPlugin;
 
@@ -127,7 +127,7 @@ fn write_output() -> mpsc::SyncSender<Vec<u8>> {
             for frame in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
                 let result =
-                    Encoder::new(&mut jpeg, 88).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
+                    Encoder::new(&mut jpeg, 94).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
                 if result.is_err() || done.send(jpeg).is_err() {
                     std::process::exit(0);
                 }
@@ -234,7 +234,7 @@ fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
                 return;
             }
             let wait = PollType::Wait { submission_index: Some(first.order.clone()), timeout: None };
-            if device.poll(wait).is_err() {
+            if times::part("waiting for the card", || device.poll(wait)).is_err() {
                 return;
             }
         }
@@ -243,7 +243,7 @@ fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
         buffer.unmap();
         output.free.push(buffer);
         if let Ok(frame) = frame {
-            let _ = output.frames.send(frame);
+            let _ = times::part("waiting for the packers", || output.frames.send(frame));
         }
     }
 }
