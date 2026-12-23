@@ -26,6 +26,8 @@ mod shapes;
 mod soil;
 mod solids;
 mod sources;
+#[cfg(target_os = "macos")]
+mod spare;
 mod tide;
 mod times;
 mod usage;
