@@ -235,20 +235,31 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
     lap("settling");
     builder.fill(scene);
     lap("water");
-    let (relief, solids) = Relief::new(&builder.pool, &builder.physics, builder.soil.as_ref());
-    let solids = store.images.add(solids);
-    commands.insert_resource(relief);
-    lap("solid things for the card");
-    let tide =
-        Tide::new(&mut builder.pool, solids, &mut store.buffers, &mut store.meshes, commands, PartOfScene);
-    if let Some(surface) = &builder.drawn.surface {
-        let _ = store.meshes.insert(surface, builder.pool.mesh());
-        if let Some(mut water) = store.waters.get_mut(&builder.drawn.water) {
-            water.extension.drawn = tide.drawn();
-            water.extension.settings.columns = builder.pool.columns().extend(0.0);
+    if builder.pool.is_there() {
+        let (relief, solids) = Relief::new(&builder.pool, &builder.physics, builder.soil.as_ref());
+        let solids = store.images.add(solids);
+        commands.insert_resource(relief);
+        lap("solid things for the card");
+        let tide = Tide::new(
+            &mut builder.pool,
+            solids,
+            &mut store.buffers,
+            &mut store.meshes,
+            commands,
+            PartOfScene,
+        );
+        if let Some(surface) = &builder.drawn.surface {
+            let _ = store.meshes.insert(surface, builder.pool.mesh());
+            if let Some(mut water) = store.waters.get_mut(&builder.drawn.water) {
+                water.extension.drawn = tide.drawn();
+                water.extension.settings.columns = builder.pool.columns().extend(0.0);
+            }
         }
+        commands.insert_resource(tide);
+    } else {
+        commands.remove_resource::<Relief>();
+        commands.remove_resource::<Tide>();
     }
-    commands.insert_resource(tide);
     // Animals come last, when there is something to stand on or swim in.
     for (object, places) in alive {
         builder.spawn(commands, store, object, places);
@@ -634,6 +645,10 @@ impl<'a> Builder<'a> {
             Shape::Water(water) if object.scatter.is_none() => Some((object, water)),
             _ => None,
         });
+        // In a dry tank there is nothing to work out.
+        if found.is_none() && !scene.objects.iter().any(|object| matches!(object.shape, Shape::Mister(_))) {
+            return;
+        }
         let gravity = scene.gravity.max(0.1);
         let basin = match found {
             Some((object, water)) => Basin {
@@ -643,7 +658,7 @@ impl<'a> Builder<'a> {
                 springs: &water.springs,
                 gravity,
             },
-            // Without any water there is still a place for fog, and for rain.
+            // Without any water there is still a place for fog.
             None => {
                 let (middle, size, round) = match (&self.soil, &self.inside) {
                     (Some(soil), _) => soil.room(),
