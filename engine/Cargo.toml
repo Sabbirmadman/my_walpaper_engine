@@ -5,6 +5,9 @@ edition = "2024"
 description = "Builds a living 3D terrarium from a scene file"
 
 [dependencies]
+# Physics: collisions, gravity, soft bodies, and questions such as "what is
+# under this?".
+rapier3d = "0.36.1"
 # Only the parts a 3D wallpaper needs: no audio, 2D sprites or gamepads.
 bevy = { version = "0.20.1", default-features = false, features = [
     "default_app",
@@ -15,6 +18,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "wayland",
     "3d_bevy_render",
     "bevy_gltf",
+    "bevy_gizmos",
+    "bevy_gizmos_render",
     "jpeg",
     "png",
 ] }
@@ -22,9 +27,11 @@ half = "2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The graphics layer below Bevy, for one type that Bevy does not pass on.
+wgpu = { version = "30", default-features = false }
 
 [profile.dev]
-opt-level = 1
+opt-level = 2
 debug = "line-tables-only"
 
 # Bevy is built once, so it is worth making it fast.

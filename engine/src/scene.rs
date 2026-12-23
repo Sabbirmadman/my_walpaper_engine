@@ -9,6 +9,8 @@ use std::{collections::BTreeMap, path::Path};
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, de::Error};
 
+use crate::library;
+
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -23,6 +25,9 @@ pub struct Scene {
     pub lights: Vec<Light>,
     #[serde(default)]
     pub materials: BTreeMap<String, Material>,
+    /// How strongly everything is pulled down, in units per second squared.
+    #[serde(default = "default_gravity")]
+    pub gravity: f32,
     pub objects: Vec<Object>,
 }
 
@@ -34,6 +39,13 @@ pub struct Sky {
     pub horizon: Paint,
     pub ground: Paint,
     pub brightness: f32,
+    /// A picture of the surroundings, all the way around, twice as wide as it
+    /// is high. It takes the place of the three colours.
+    pub picture: Option<String>,
+    /// Degrees that the picture is turned.
+    pub turn: f32,
+    /// How many times it fits around. 3 is for a picture that shows a third.
+    pub repeat: u32,
     /// Bright panels such as windows, which show up as reflections.
     pub panels: Vec<Panel>,
 }
@@ -45,6 +57,9 @@ impl Default for Sky {
             horizon: Paint::grey(0.05),
             ground: Paint::grey(0.02),
             brightness: 1.0,
+            picture: None,
+            turn: 0.0,
+            repeat: 1,
             panels: Vec::new(),
         }
     }
@@ -73,6 +88,9 @@ pub struct Camera {
     /// Stops brighter (positive) or darker (negative).
     #[serde(default)]
     pub exposure: f32,
+    /// Strength of the colours: 1 is as they are.
+    #[serde(default = "default_vivid")]
+    pub vivid: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -117,7 +135,9 @@ pub enum Light {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields, default)]
 pub struct Material {
-    pub color: Paint,
+    /// Grey if it isn't given, or a scanned surface's own colours. With a
+    /// scanned surface it tints it.
+    pub color: Option<Paint>,
     /// 0 is a mirror finish, 1 is completely matt.
     pub roughness: f32,
     pub metallic: f32,
@@ -127,16 +147,18 @@ pub struct Material {
     pub translucency: f32,
     /// How strongly it shines by itself.
     pub glow: f32,
-    /// An image in the assets folder.
-    pub texture: Option<String>,
+    pub texture: Option<Texture>,
     pub detail: Option<Detail>,
     pub cover: Option<Cover>,
+    /// What shows where it is too steep for soil to lie. An `amount` of 0.5
+    /// begins at about 60 degrees, more begins earlier.
+    pub steep: Option<Cover>,
 }
 
 impl Default for Material {
     fn default() -> Self {
         Self {
-            color: Paint::grey(0.5),
+            color: None,
             roughness: 0.8,
             metallic: 0.0,
             opacity: 1.0,
@@ -145,8 +167,19 @@ impl Default for Material {
             texture: None,
             detail: None,
             cover: None,
+            steep: None,
         }
     }
+}
+
+/// A scanned surface: a folder in assets/textures with its pictures.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Texture {
+    pub name: String,
+    /// How much of the scene one picture covers.
+    #[serde(default = "one")]
+    pub size: f32,
 }
 
 /// Natural unevenness in colour and surface.
@@ -171,9 +204,12 @@ pub struct Detail {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Cover {
+    #[serde(default)]
     pub color: Paint,
     /// 0 is none, 1 covers every upper side.
     pub amount: f32,
+    #[serde(default)]
+    pub texture: Option<Texture>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -200,6 +236,9 @@ pub struct Object {
     /// Makes it, and any copies, move around by itself.
     #[serde(default)]
     pub roam: Option<Roam>,
+    /// Not fixed in place: it falls, rolls and can be pushed.
+    #[serde(default)]
+    pub loose: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -240,6 +279,9 @@ pub struct Scatter {
     /// Most degrees each copy leans.
     #[serde(default)]
     pub tilt: f32,
+    /// Lie along the slope of the ground, instead of standing upright.
+    #[serde(default)]
+    pub lie: bool,
     /// Only where the ground is between these heights.
     #[serde(default)]
     pub heights: Option<[f32; 2]>,
@@ -248,7 +290,7 @@ pub struct Scatter {
 }
 
 /// Moving between random places. With `on`, it also keeps to that ground.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Roam {
     /// Lowest and highest corner of the area. For walkers the heights say how
@@ -262,6 +304,9 @@ pub struct Roam {
     /// Longest rest between trips, in seconds.
     #[serde(default)]
     pub rest: f32,
+    /// Travel in leaps along the ground.
+    #[serde(default)]
+    pub hop: Option<Hop>,
     /// Stay on the ground instead of swimming or flying.
     #[serde(default)]
     pub walk: bool,
@@ -273,6 +318,32 @@ pub struct Roam {
     pub moving: Option<String>,
     #[serde(default)]
     pub resting: Option<String>,
+    /// How far one round of the moving animation carries it, in body lengths.
+    /// The animation then keeps pace with it, so that feet don't slide.
+    #[serde(default)]
+    pub stride: Option<f32>,
+    /// Names of the joints at the end of each leg. They then find the ground,
+    /// however uneven it is, and the animal stands on all of them.
+    #[serde(default)]
+    pub feet: Vec<String>,
+    /// Played by a land animal that has fallen into deep water.
+    #[serde(default)]
+    pub swimming: Option<String>,
+    /// How soft its body is, from 0 (firm) to 1. A soft one is squeezed by the
+    /// ground, by stones and by others, and wobbles when it lands.
+    #[serde(default)]
+    pub soft: f32,
+}
+
+/// One leap. The animation's middle half is the time in the air.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Hop {
+    pub length: f32,
+    pub height: f32,
+    /// From crouching to sitting again.
+    #[serde(default = "one")]
+    pub seconds: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -335,6 +406,9 @@ pub enum Shape {
         /// Material for the corners and rim.
         #[serde(default)]
         edges: Option<String>,
+        /// Material for a solid frame around the base and the rim.
+        #[serde(default)]
+        frame: Option<String>,
     },
     /// A body of clear water. The position is the middle of its base.
     Water(Water),
@@ -342,9 +416,15 @@ pub enum Shape {
     Tree(Tree),
     /// Leaves or fronds rising from one point: grass, ferns, broad leaves.
     Plant(Plant),
+    /// A small machine that puffs out fog, which sinks and creeps over the
+    /// ground. Turn it to say where it blows; straight up if it isn't turned.
+    Mister(Mister),
     /// A 3D model file (glTF or GLB) in the assets folder.
     Model {
         file: String,
+        /// Which pieces of the file to choose from. All of them if none is named.
+        #[serde(default)]
+        parts: Vec<String>,
         /// Name of the animation to play if it doesn't roam.
         #[serde(default)]
         animation: Option<String>,
@@ -362,11 +442,58 @@ pub struct Terrain {
     pub height: f32,
     #[serde(default)]
     pub hills: Vec<Hill>,
+    /// Flat steps with steep sides, for terraces, cliffs and waterfalls.
+    #[serde(default)]
+    pub shelves: Vec<Shelf>,
+    /// Beds that water runs down in. They always lead downhill.
+    #[serde(default)]
+    pub streams: Vec<Stream>,
     /// Height of small random unevenness.
     #[serde(default)]
     pub rough: f32,
     #[serde(default)]
     pub seed: u32,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Shelf {
+    pub at: [f32; 2],
+    /// Width and depth.
+    pub size: [f32; 2],
+    /// Of its flat top, above the base of the terrain.
+    pub height: f32,
+    /// Degrees around the upright axis.
+    #[serde(default)]
+    pub turn: f32,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Mister {
+    /// How thick the fog gets: 1 is a good cloud.
+    #[serde(default = "one")]
+    pub amount: f32,
+    /// How fast it is blown out.
+    #[serde(default = "one")]
+    pub speed: f32,
+    /// Seconds until a puff has dissolved.
+    #[serde(default = "default_lasts")]
+    pub lasts: f32,
+    /// Seconds that it runs and then pauses, or it never stops.
+    #[serde(default)]
+    pub runs: Option<[f32; 2]>,
+    #[serde(default)]
+    pub color: Paint,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Stream {
+    /// From the top down to the pool.
+    pub path: Vec<[f32; 2]>,
+    pub width: f32,
+    pub depth: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -393,6 +520,18 @@ pub struct Water {
     /// Wave strength, from 0 (still) to about 1.
     #[serde(default = "default_waves")]
     pub waves: f32,
+    /// Where water comes out of the ground, pumped round from the pool. It
+    /// runs from there down to the lowest place it can reach.
+    #[serde(default)]
+    pub springs: Vec<Spring>,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct Spring {
+    pub at: [f32; 2],
+    /// How much comes out each second. 0.01 is a trickle and 0.1 a stream.
+    pub flow: f32,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -421,6 +560,9 @@ pub struct Tree {
     pub leaf: [f32; 2],
     #[serde(default)]
     pub leaf_material: Option<String>,
+    /// Roots that show above the ground.
+    #[serde(default = "default_roots")]
+    pub roots: u32,
     #[serde(default)]
     pub seed: u32,
 }
@@ -491,6 +633,18 @@ fn same_size() -> [f32; 2] {
 fn default_fov() -> f32 {
     35.0
 }
+fn default_lasts() -> f32 {
+    9.0
+}
+fn default_gravity() -> f32 {
+    30.0
+}
+fn default_roots() -> u32 {
+    6
+}
+fn default_vivid() -> f32 {
+    1.25
+}
 fn default_turn() -> f32 {
     120.0
 }
@@ -519,7 +673,44 @@ fn water_tint() -> Paint {
 impl Scene {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Self::parse(&text)
+        let scene = Self::parse(&text)?;
+        scene.check_files()?;
+        Ok(scene)
+    }
+
+    /// Finds models and surfaces that don't exist.
+    fn check_files(&self) -> Result<(), String> {
+        let plain = |name: &str| !name.contains("..") && !Path::new(name).is_absolute();
+        if let Some(picture) = &self.sky.picture
+            && (!plain(picture) || !Path::new("assets").join(picture).exists())
+        {
+            return Err(format!("the sky uses the picture \"{picture}\", which doesn't exist"));
+        }
+        for (name, material) in &self.materials {
+            let cover = material.cover.as_ref().and_then(|cover| cover.texture.as_ref());
+            let steep = material.steep.as_ref().and_then(|steep| steep.texture.as_ref());
+            for texture in material.texture.iter().chain(cover).chain(steep) {
+                let folder = Path::new("assets/textures").join(&texture.name);
+                if !plain(&texture.name) || !folder.join("color.jpg").exists() {
+                    return Err(format!(
+                        "the material \"{name}\" uses the texture \"{}\", which doesn't exist",
+                        texture.name
+                    ));
+                }
+            }
+        }
+        for object in &self.objects {
+            let Shape::Model { file, parts, .. } = &object.shape else { continue };
+            if !plain(file) {
+                return Err(format!("the model \"{file}\" must be inside the assets folder"));
+            }
+            let pieces = library::pieces(file)?;
+            if let Some(part) = parts.iter().find(|part| !pieces.contains_key(*part)) {
+                let names: Vec<_> = pieces.keys().map(String::as_str).collect();
+                return Err(format!("\"{file}\" has no part \"{part}\". It has: {}", names.join(", ")));
+            }
+        }
+        Ok(())
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -550,12 +741,16 @@ impl Scene {
                     (None, *radius)
                 }
                 Shape::Ring { radius, thickness } => (None, radius.min(*thickness)),
-                Shape::Lathe { .. } | Shape::Model { .. } => (None, 1.0),
+                Shape::Lathe { .. } | Shape::Model { .. } | Shape::Mister(_) => (None, 1.0),
             };
             if size <= 0.0 {
                 return Err(format!("{label} needs a size larger than 0"));
             }
-            for material in object.material.iter().chain(extra) {
+            let frame = match &object.shape {
+                Shape::Tank { frame, .. } => frame.as_ref(),
+                _ => None,
+            };
+            for material in object.material.iter().chain(extra).chain(frame) {
                 if !self.materials.contains_key(material) {
                     return Err(format!(
                         "{label} uses the material \"{material}\", which is not in the file"
@@ -574,7 +769,7 @@ impl Scene {
                 if low.cmpgt(high).any() {
                     return Err(format!("{label} roams in an area whose lowest corner is above its highest"));
                 }
-                if roam.walk && object.on.is_none() {
+                if (roam.walk || roam.hop.is_some()) && object.on.is_none() {
                     return Err(format!("{label} walks, so it needs \"on\" with the name of a terrain"));
                 }
             }
@@ -597,6 +792,16 @@ impl Scene {
                     return Err(format!("{label} has too many leaves (the most is 20,000)"));
                 }
                 _ => {}
+            }
+            if let Shape::Tree(tree) = &object.shape
+                && tree.roots > 20
+            {
+                return Err(format!("{label} has too many roots (the most is 20)"));
+            }
+            if let Some(hop) = object.roam.as_ref().and_then(|roam| roam.hop)
+                && (hop.length <= 0.0 || hop.height < 0.0 || hop.seconds < 0.1)
+            {
+                return Err(format!("{label} needs a hop with a length above 0 and at least 0.1 seconds"));
             }
             if object.scatter.as_ref().is_some_and(|scatter| scatter.count > 5_000) {
                 return Err(format!("{label} is scattered too many times (the most is 5,000)"));

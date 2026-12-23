@@ -1,25 +1,38 @@
 //! Builds the 3D world from a scene file, and again whenever the file changes.
 
-use std::{collections::HashMap, path::PathBuf, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    time::SystemTime,
+};
 
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset},
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    image::ImageLoaderSettings,
     light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
-    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::render_resource::{
-        AsBindGroup, Extent3d, Face, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor,
-        TextureViewDimension,
+        Extent3d, Face, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
     },
-    shader::ShaderRef,
 };
 use half::f16;
 
 use crate::{
+    air::Air,
     camera::Orbit,
-    roam::{self, Clips, Roamer},
-    scene::{self, Light, Object, Scene, Shape, Sky, Terrain},
+    library::{self, Body, Part, Piece},
+    materials::{
+        self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
+    },
+    nature::Drawn,
+    physics::{FIXED, Loose, Physics},
+    roam::{self, Around, Clips, Roamer},
+    scene::{self, Light, Object, Scene, Shape, Sky, Terrain, Texture},
     shapes::{self, Random},
+    soil::Soil,
+    solids::{self, Inside, Solids, some_of},
+    water::{Basin, Pool},
 };
 
 /// The light that a brightness of 1 stands for.
@@ -45,83 +58,11 @@ impl SceneFile {
 }
 
 #[derive(Component)]
-struct PartOfScene;
-
-type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
-type GlassMaterial = ExtendedMaterial<StandardMaterial, Glass>;
-type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
-
-/// Matches `Surface` in surface.wesl.
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-struct Surface {
-    #[uniform(100)]
-    settings: SurfaceSettings,
-}
-
-#[derive(ShaderType, Clone, Default)]
-struct SurfaceSettings {
-    vary: Vec4,
-    pattern: Vec4,
-    cover: Vec4,
-    water_top: Vec4,
-    water_half: Vec4,
-}
-
-impl MaterialExtension for Surface {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://terrarium_engine/surface.wesl".into()
-    }
-}
-
-/// Matches `Water` in water.wesl.
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-struct Water {
-    #[uniform(100)]
-    settings: WaterSettings,
-}
-
-#[derive(ShaderType, Clone)]
-struct WaterSettings {
-    settings: Vec4,
-    tint: Vec4,
-}
-
-impl MaterialExtension for Water {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://terrarium_engine/water.wesl".into()
-    }
-    fn enable_prepass() -> bool {
-        false
-    }
-    fn enable_shadows() -> bool {
-        false
-    }
-}
-
-#[derive(Asset, TypePath, AsBindGroup, Clone)]
-struct Glass {}
-
-impl MaterialExtension for Glass {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://terrarium_engine/glass.wesl".into()
-    }
-    fn enable_prepass() -> bool {
-        false
-    }
-    fn enable_shadows() -> bool {
-        false
-    }
-}
+pub struct PartOfScene;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "surface.wesl");
-        embedded_asset!(app, "glass.wesl");
-        embedded_asset!(app, "water.wesl");
-        app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
-            .add_plugins(MaterialPlugin::<GlassMaterial>::default())
-            .add_plugins(MaterialPlugin::<WaterMaterial>::default())
-            .insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
+        app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
             .insert_resource(GlobalAmbientLight::NONE)
             .add_systems(Update, reload);
     }
@@ -168,7 +109,7 @@ fn reload(
             for entity in &old {
                 commands.entity(entity).despawn();
             }
-            build(&mut commands, &mut store, &scene, *camera);
+            build(&mut commands, &mut store, &solids::fitted(&scene), *camera);
             orbit.follow(&scene.camera, file.new);
             eprintln!("@scene {}: {}", scene.name, scene.description.replace('\n', " "));
         }
@@ -180,17 +121,38 @@ fn reload(
 
 struct Builder<'a> {
     scene: &'a Scene,
-    solids: HashMap<String, Handle<SurfaceMaterial>>,
+    /// By name, and whether the picture follows the shape's grain.
+    solids: HashMap<(String, bool), Handle<SurfaceMaterial>>,
     clears: HashMap<String, Handle<GlassMaterial>>,
     grounds: HashMap<&'a str, (&'a Terrain, Vec3)>,
     /// Middle of the first water's surface, and half its size.
-    water: Option<(Vec3, Vec3)>,
+    look: SceneLook,
+    /// The pieces in each model file.
+    pieces: BTreeMap<&'a str, BTreeMap<String, Piece>>,
+    /// The corners of each piece, in files that something solid or alive uses.
+    corners: BTreeMap<&'a str, BTreeMap<String, Vec<Vec3>>>,
+    /// The room between the panes, if there is a tank.
+    inside: Option<Inside>,
+    physics: Physics,
+    soil: Option<Soil>,
+    pool: Pool,
+    drawn: Drawn,
 }
 
 fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Entity) {
+    let mut since = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        if crate::times::wanted() {
+            eprintln!("@time {:.0} ms to open: {what}", since.elapsed().as_secs_f32() * 1000.0);
+        }
+        since = std::time::Instant::now();
+    };
     // The panels are only for reflections, so the backdrop leaves them out.
-    let backdrop = store.images.add(sky_image(&Sky { panels: Vec::new(), ..scene.sky.clone() }));
-    let sky = store.images.add(sky_image(&scene.sky));
+    let around = scene.sky.picture.as_ref().and_then(|name| surroundings(name));
+    let backdrop = Sky { panels: Vec::new(), ..scene.sky.clone() };
+    let fine = if around.is_some() { 896 } else { 256 };
+    let backdrop = store.images.add(sky_image(&backdrop, around.as_ref(), fine));
+    let sky = store.images.add(sky_image(&scene.sky, around.as_ref(), 256));
     commands.entity(camera).insert((
         Skybox { image: Some(backdrop), brightness: scene.sky.brightness * SKY, ..default() },
         GeneratedEnvironmentMapLight {
@@ -199,6 +161,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
             ..default()
         },
     ));
+    lap("sky");
     for light in &scene.lights {
         spawn_light(commands, light);
     }
@@ -208,21 +171,74 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
         solids: HashMap::new(),
         clears: HashMap::new(),
         grounds: HashMap::new(),
-        water: None,
+        look: SceneLook::default(),
+        pieces: BTreeMap::new(),
+        corners: BTreeMap::new(),
+        inside: Inside::of(scene),
+        physics: Physics::new(scene.gravity.max(0.1)),
+        soil: None,
+        pool: Pool::default(),
+        drawn: Drawn::default(),
     };
+    let mut water_at = None;
+    let mut air = Air::new(scene.sky.brightness * SKY);
     for object in &scene.objects {
         match &object.shape {
             Shape::Terrain(terrain) => {
                 builder.grounds.insert(&object.name, (terrain, object.position));
+                if builder.soil.is_none() && object.scatter.is_none() {
+                    let soil = Soil::new(&object.name, terrain, object.position);
+                    builder.physics.follow(&soil);
+                    builder.soil = Some(soil);
+                }
             }
-            Shape::Water(water) if builder.water.is_none() => {
-                builder.water = Some((object.position + Vec3::Y * water.size.y, water.size / 2.0));
+            Shape::Water(water) if water_at.is_none() => {
+                water_at = Some((object.position + Vec3::Y * water.size.y, water.size / 2.0));
+            }
+            Shape::Model { file, .. } => {
+                builder.pieces.insert(file, library::pieces(file).unwrap_or_default());
+                builder.corners.entry(file).or_insert_with(|| library::corners(file));
             }
             _ => {}
         }
     }
-    for object in &scene.objects {
-        builder.spawn(commands, store, object);
+    lap("ground and model files");
+    air.add_misters(scene, |object| {
+        object.position + Vec3::Y * builder.height(object, object.position.x, object.position.z)
+    });
+    commands.insert_resource(air);
+    builder.look = SceneLook::new(water_at);
+    commands.insert_resource(SceneLook::new(water_at));
+    let places = builder.arrange();
+    lap("places");
+    let (alive, still): (Vec<_>, Vec<_>) =
+        scene.objects.iter().zip(places).partition(|(object, _)| object.roam.is_some());
+    for (object, places) in still {
+        builder.spawn(commands, store, object, places);
+    }
+    lap("still things");
+    // Loose things come to rest before anyone sees them.
+    let settling = if builder.physics.world.bodies.is_empty() { 1 } else { 240 };
+    for _ in 0..settling {
+        builder.physics.step(1.0 / 60.0);
+    }
+    builder.physics.inside = builder.inside;
+    lap("settling");
+    builder.fill(scene);
+    lap("water");
+    if let Some(surface) = &builder.drawn.surface {
+        let _ = store.meshes.insert(surface, builder.pool.mesh());
+    }
+    // Animals come last, when there is something to stand on or swim in.
+    for (object, places) in alive {
+        builder.spawn(commands, store, object, places);
+    }
+    commands.insert_resource(builder.physics);
+    commands.insert_resource(builder.pool);
+    commands.insert_resource(builder.drawn);
+    match builder.soil {
+        Some(soil) => commands.insert_resource(soil),
+        None => commands.remove_resource::<Soil>(),
     }
 }
 
@@ -235,6 +251,7 @@ fn spawn_light(commands: &mut Commands, light: &Light) {
                     color: color.0.into(),
                     illuminance: brightness * SUN,
                     shadow_maps_enabled: shadows,
+                    contact_shadows_enabled: shadows,
                     ..default()
                 },
                 CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 30.0, ..default() }.build(),
@@ -249,6 +266,7 @@ fn spawn_light(commands: &mut Commands, light: &Light) {
                     intensity: brightness * LAMP,
                     range: 60.0,
                     shadow_maps_enabled: shadows,
+                    contact_shadows_enabled: shadows,
                     ..default()
                 },
                 Transform::from_translation(position),
@@ -265,6 +283,7 @@ fn spawn_light(commands: &mut Commands, light: &Light) {
                     outer_angle: half,
                     inner_angle: half * 0.55,
                     shadow_maps_enabled: shadows,
+                    contact_shadows_enabled: shadows,
                     ..default()
                 },
                 Transform::from_translation(position).looking_at(target, up_beside(target - position)),
@@ -284,15 +303,26 @@ enum Look {
     Water(scene::Water),
 }
 
-/// Where one copy of an object goes.
+/// Where one copy of an object goes, and which part of a model it is.
+struct Place {
+    at: Transform,
+    part: Option<String>,
+}
+
 struct Placed {
     place: Transform,
+    part: Option<String>,
     /// What it rides on, if it moves around.
     carrier: Option<Entity>,
+    /// Its body, if it can be pushed.
+    loose: Option<Loose>,
 }
 
 impl Placed {
     fn place<'a, 'b>(&self, part: &'a mut EntityCommands<'b>) -> &'a mut EntityCommands<'b> {
+        if let Some(Loose { body, volume }) = self.loose {
+            part.insert(Loose { body, volume });
+        }
         match self.carrier {
             Some(carrier) => part.insert((self.place, ChildOf(carrier))),
             None => part.insert((self.place, PartOfScene)),
@@ -306,34 +336,90 @@ fn turned(degrees: Vec3) -> Quat {
 }
 
 impl Builder<'_> {
-    fn spawn(&mut self, commands: &mut Commands, store: &mut Store, object: &Object) {
-        let copies = self.copies(commands, object);
-        if let Shape::Model { file, animation } = &object.shape {
+    fn spawn(&mut self, commands: &mut Commands, store: &mut Store, object: &Object, places: Vec<Place>) {
+        let mut copies = self.copies(commands, object, places);
+        self.add_model_bodies(object, &mut copies);
+        if let Shape::Model { file, animation, .. } = &object.shape {
+            let material = object.material.as_ref().map(|name| self.solid(store, name, false));
             let scene = store.server.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
-            let (moving, resting) = match &object.roam {
-                Some(roam) => (roam.moving.clone(), roam.resting.clone()),
-                None => (animation.clone(), None),
+            let [moving, resting, swimming] = match &object.roam {
+                Some(roam) => [&roam.moving, &roam.resting, &roam.swimming].map(Clone::clone),
+                None => [animation.clone(), None, None],
             };
             for copy in &copies {
-                let clips = Clips::new(store.server.load(file.clone()), moving.clone(), resting.clone());
+                if let Some(name) = &copy.part {
+                    let piece = self.pieces.get(file.as_str()).and_then(|pieces| pieces.get(name));
+                    let size = piece.map_or(1.0, |piece| piece.high.distance(piece.low));
+                    let part = Part {
+                        file: store.server.load(file.clone()),
+                        name: name.clone(),
+                        material: material.clone(),
+                        size: size * copy.place.scale.max_element(),
+                    };
+                    copy.place(&mut commands.spawn((part, Visibility::default())));
+                    continue;
+                }
+                let clips = Clips::new(
+                    store.server.load(file.clone()),
+                    moving.clone(),
+                    resting.clone(),
+                    swimming.clone(),
+                );
                 copy.place(&mut commands.spawn((WorldAssetRoot(scene.clone()), clips)))
-                    .observe(roam::connect);
+                    .observe(roam::connect)
+                    .observe(materials::dress);
             }
             return;
         }
 
         // A few different versions are enough to hide that copies repeat.
         let versions = if has_seed(&object.shape) { copies.len().min(4) } else { 1 };
+        let along = matches!(object.shape, Shape::Tube { .. } | Shape::Tree(_));
+        let grain = object
+            .material
+            .as_ref()
+            .and_then(|name| self.scene.materials.get(name)?.texture.as_ref())
+            .map_or(1.0, |texture| texture.size.max(0.01));
         for version in 0..versions {
-            for (mesh, look) in meshes(object, version as u32, copies.len()) {
+            let ground = copies.get(version).map(|copy| self.ground_beside(object, copy.place));
+            for (mesh, look) in meshes(object, version as u32, copies.len(), grain, ground) {
                 if mesh.count_vertices() == 0 {
+                    continue;
+                }
+                if !matches!(look, Look::Water(_)) && !is_foliage(&object.shape, &look) {
+                    let copies = copies.iter_mut().skip(version).step_by(versions);
+                    // The frame and edges of a tank stand where its walls are.
+                    if !matches!((&object.shape, &look), (Shape::Tank { .. }, Look::Named(name)) if *name != object.material)
+                    {
+                        self.add_bodies(object, &mesh, copies);
+                    }
+                }
+                let is_soil = self.soil.as_ref().is_some_and(|soil| {
+                    matches!(object.shape, Shape::Terrain(_)) && soil.name == object.name
+                });
+                if is_soil {
+                    let name = object.material.as_deref().unwrap_or_default();
+                    let made = self.solid(store, name, false);
+                    if let Some(mut own) = store.solids.get(&made).cloned() {
+                        // Its points say how deep they lie, which other things' don't.
+                        own.extension.settings.scan.w = 1.0;
+                        self.drawn.soil = store.solids.add(own);
+                    }
                     continue;
                 }
                 let mesh = Mesh3d(store.meshes.add(mesh));
                 let copies = copies.iter().skip(version).step_by(versions);
                 match look {
                     Look::Water(water) => {
-                        let material = MeshMaterial3d(store.waters.add(water_material(&water)));
+                        let material =
+                            MeshMaterial3d(store.waters.add(water_material(&water, object.position)));
+                        if self.drawn.surface.is_none() && object.scatter.is_none() {
+                            // This one runs. It gets its shape when it is filled.
+                            self.drawn.surface = Some(mesh.0.clone());
+                            self.drawn.water = material.0.clone();
+                            commands.spawn((PartOfScene, mesh, material, NotShadowCaster, NoFrustumCulling));
+                            continue;
+                        }
                         for copy in copies {
                             copy.place(&mut commands.spawn((
                                 mesh.clone(),
@@ -354,7 +440,7 @@ impl Builder<'_> {
                                 )));
                             }
                         } else {
-                            let material = MeshMaterial3d(self.solid(store, &name));
+                            let material = MeshMaterial3d(self.solid(store, &name, along));
                             for copy in copies {
                                 copy.place(&mut commands.spawn((mesh.clone(), material.clone())));
                             }
@@ -365,37 +451,365 @@ impl Builder<'_> {
         }
     }
 
-    fn copies(&self, commands: &mut Commands, object: &Object) -> Vec<Placed> {
-        let places = self.places(object).into_iter();
+    fn copies(&mut self, commands: &mut Commands, object: &Object, places: Vec<Place>) -> Vec<Placed> {
+        let places = places.into_iter();
         let Some(roam) = &object.roam else {
-            return places.map(|place| Placed { place, carrier: None }).collect();
+            return places
+                .map(|Place { at, part }| Placed { place: at, part, carrier: None, loose: None })
+                .collect();
         };
-        let ground = object.on.as_deref().and_then(|name| self.grounds.get(name)).copied();
         let seed = object.scatter.as_ref().map_or(0, |scatter| scatter.seed);
+        let mut around =
+            Around { physics: &mut self.physics, soil: self.soil.as_ref(), pool: &mut self.pool };
+        let mut copies = Vec::new();
+        for (i, Place { at, part }) in places.enumerate() {
+            let size = match &object.shape {
+                Shape::Model { file, .. } => self
+                    .corners
+                    .get(file.as_str())
+                    .and_then(|pieces| pieces.get(part.as_deref().unwrap_or_default()))
+                    .map_or(Vec3::splat(0.2), |points| span(points)),
+                _ => Vec3::splat(0.2),
+            };
+            let seed = seed.wrapping_add(i as u32 * 977);
+            let roamer = Roamer::new(roam, size * at.scale, &mut around, seed);
+            around.physics.step(1.0 / 60.0);
+            let start = roamer.shown(around.physics, Transform::default(), 1.0);
+            let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
+            // It turns to face its way, so only the object's own rotation stays.
+            let place = Transform { translation: Vec3::ZERO, rotation: turned(object.rotation), ..at };
+            copies.push(Placed { place, part, carrier: Some(carrier), loose: None });
+        }
+        copies
+    }
+
+    /// Bodies for pieces of model files. Leaves have none.
+    fn add_model_bodies(&mut self, object: &Object, copies: &mut [Placed]) {
+        let Shape::Model { file, .. } = &object.shape else { return };
+        for copy in copies.iter_mut().filter(|copy| copy.carrier.is_none()) {
+            let name = copy.part.as_deref().unwrap_or_default();
+            let piece = self.pieces.get(file.as_str()).and_then(|pieces| pieces.get(name));
+            let Some(points) = self.corners.get(file.as_str()).and_then(|pieces| pieces.get(name)) else {
+                continue;
+            };
+            match piece.map(|piece| piece.body) {
+                Some(Body::Soft) => {}
+                Some(Body::Trunk) => {
+                    let half = Vec3::new(0.03, 0.4, 0.03) * span(points).y;
+                    self.physics.add_box(copy.place * Transform::from_xyz(0.0, half.y, 0.0), half);
+                }
+                _ => {
+                    let points = outline(points);
+                    if object.loose {
+                        copy.loose = loose(&mut self.physics, &points, copy.place);
+                    } else {
+                        let points: Vec<_> =
+                            points.iter().map(|&at| copy.place.transform_point(at)).collect();
+                        self.physics.add_lump(&points);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bodies for shapes that the engine makes itself.
+    fn add_bodies<'c>(&mut self, object: &Object, mesh: &Mesh, copies: impl Iterator<Item = &'c mut Placed>) {
+        let Some(points) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|points| points.as_float3())
+        else {
+            return;
+        };
+        let points: Vec<_> = points.iter().copied().map(Vec3::from).collect();
+        for copy in copies.filter(|copy| copy.carrier.is_none()) {
+            if object.loose {
+                copy.loose = loose(&mut self.physics, &outline(&points), copy.place);
+                continue;
+            }
+            match &object.shape {
+                Shape::Terrain(_) if self.soil.as_ref().is_some_and(|soil| soil.name == object.name) => {}
+                Shape::Box { size } => self.physics.add_box(copy.place, *size / 2.0),
+                Shape::Tank { size, thickness, .. } => {
+                    // The panes go on outwards, so that nothing can be pushed
+                    // through, and up, so that nothing leaps out.
+                    const T: f32 = 1.0;
+                    let inner = *size / 2.0 - *thickness;
+                    let (tall, far) = (size.y, inner + T);
+                    for (at, half) in [
+                        (Vec3::NEG_Y * T, Vec3::new(far.x + T, T, far.z + T)),
+                        (Vec3::new(far.x, tall, 0.0), Vec3::new(T, tall, far.z + T)),
+                        (Vec3::new(-far.x, tall, 0.0), Vec3::new(T, tall, far.z + T)),
+                        (Vec3::new(0.0, tall, far.z), Vec3::new(far.x + T, tall, T)),
+                        (Vec3::new(0.0, tall, -far.z), Vec3::new(far.x + T, tall, T)),
+                    ] {
+                        self.physics.add_wall(copy.place * Transform::from_translation(at), half);
+                    }
+                }
+                Shape::Sphere { .. } | Shape::Cylinder { .. } | Shape::Rock { .. } => {
+                    let points: Vec<_> =
+                        outline(&points).iter().map(|&at| copy.place.transform_point(at)).collect();
+                    self.physics.add_lump(&points);
+                }
+                _ => {
+                    let corners: Vec<_> = mesh
+                        .indices()
+                        .map(|list| list.iter().map(|i| i as u32).collect())
+                        .unwrap_or_default();
+                    let points = points.iter().map(|&at| copy.place.transform_point(at)).collect();
+                    self.physics.add_surface(points, corners.as_chunks::<3>().0.to_vec());
+                }
+            }
+        }
+    }
+
+    /// Fills the first water of the scene, around everything that is in it.
+    fn fill(&mut self, scene: &Scene) {
+        let found = scene.objects.iter().find_map(|object| match &object.shape {
+            Shape::Water(water) if object.scatter.is_none() => Some((object, water)),
+            _ => None,
+        });
+        let Some((object, water)) = found else { return };
+        let basin = Basin {
+            middle: object.position,
+            size: water.size,
+            round: water.round,
+            springs: &water.springs,
+            gravity: scene.gravity.max(0.1),
+        };
+        let physics = &self.physics;
+        self.pool = Pool::new(&basin, self.soil.as_ref(), |ground| {
+            let top = physics.below(ground + Vec3::Y * 1.2, 1.15, FIXED)?;
+            // Nothing can pass where something solid reaches down to the ground.
+            let near = physics.below(ground + Vec3::Y * 0.03, 0.02, FIXED)?;
+            (near.height > ground.y + 0.02).then_some(top.height)
+        });
+    }
+
+    /// Finds a place for everything: first what the scene puts somewhere
+    /// exactly, then scattered stones and wood, and then plants in what is left.
+    fn arrange(&mut self) -> Vec<Vec<Place>> {
+        let mut solids = Solids::default();
+        let mut places: Vec<Vec<Place>> = self.scene.objects.iter().map(|_| Vec::new()).collect();
+        for pass in 0..3 {
+            for (object, places) in self.scene.objects.iter().zip(&mut places) {
+                let soft = object.roam.is_some() || !self.is_solid(object);
+                let turn = match &object.scatter {
+                    None => 0,
+                    Some(_) if !soft => 1,
+                    Some(_) => 2,
+                };
+                if turn == pass {
+                    *places = self.places(object, &mut solids);
+                }
+            }
+        }
         places
-            .enumerate()
-            .map(|(i, place)| {
-                let mut roamer = Roamer::new(roam, ground, seed.wrapping_add(i as u32 * 977));
-                let start = roamer.start();
-                let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
-                // It turns to face its way, so only the object's own rotation stays.
-                let place = Transform { translation: Vec3::ZERO, rotation: turned(object.rotation), ..place };
-                Placed { place, carrier: Some(carrier) }
-            })
+    }
+
+    /// Whether nothing else can be inside of it.
+    fn is_solid(&self, object: &Object) -> bool {
+        let clear = |name: &String| self.scene.materials.get(name).is_some_and(|m| m.opacity < 1.0);
+        if object.material.as_ref().is_some_and(clear) {
+            return false;
+        }
+        match &object.shape {
+            Shape::Lathe { outline, .. } => {
+                // Something open at the top may hold other things.
+                let radius = outline.iter().map(|point| point[0]).fold(0.0, f32::max);
+                outline.last().is_none_or(|end| end[0] <= radius * 0.1)
+            }
+            Shape::Model { file, .. } => self
+                .pieces
+                .get(file.as_str())
+                .is_some_and(|pieces| pieces.values().any(|piece| piece.body != Body::Soft)),
+            Shape::Box { .. }
+            | Shape::Sphere { .. }
+            | Shape::Cylinder { .. }
+            | Shape::Rock { .. }
+            | Shape::Tube { .. }
+            | Shape::Tree(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The points of its real shape, before it is moved to its place.
+    fn outline_of(&self, object: &Object, part: Option<&str>) -> Vec<Vec3> {
+        if let Shape::Model { file, .. } = &object.shape {
+            let pieces = self.corners.get(file.as_str());
+            return pieces
+                .and_then(|pieces| pieces.get(part.unwrap_or_default()))
+                .cloned()
+                .unwrap_or_default();
+        }
+        if matches!(object.shape, Shape::Tank { .. } | Shape::Terrain(_) | Shape::Water(_) | Shape::Mister(_))
+        {
+            return Vec::new();
+        }
+        let ground = None::<fn(Vec3) -> Vec3>;
+        let made = meshes(object, 0, 1, 1.0, ground);
+        made.iter()
+            .filter_map(|(mesh, _)| mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3())
+            .flat_map(|points| points.iter().copied().map(Vec3::from))
             .collect()
     }
 
-    /// Where each copy goes.
-    fn places(&self, object: &Object) -> Vec<Transform> {
+    /// The solid bodies of something. A bent branch is several, and of a tree
+    /// it is the foot.
+    fn bodies(
+        &self,
+        object: &Object,
+        points: &[Vec3],
+        part: Option<&str>,
+        at: Transform,
+    ) -> Vec<solids::Body> {
+        let is_tree = match &object.shape {
+            Shape::Tree(_) => true,
+            Shape::Model { file, .. } => self
+                .pieces
+                .get(file.as_str())
+                .and_then(|pieces| pieces.get(part.unwrap_or_default()))
+                .is_some_and(|piece| piece.body == Body::Trunk),
+            _ => false,
+        };
+        let around = |points: &[Vec3]| solids::Body::around(&object.name, &outline(points), at);
+        if is_tree {
+            let height = points.iter().map(|at| at.y).fold(0.0, f32::max);
+            let foot: Vec<_> = points.iter().copied().filter(|at| at.y < height * 0.22).collect();
+            return around(&foot).into_iter().collect();
+        }
+        if let Shape::Tube { path, .. } = &object.shape {
+            let near = |at: Vec3, end: Vec3| at.distance_squared(end);
+            return path
+                .windows(2)
+                .filter_map(|ends| {
+                    let long = ends[0].distance_squared(ends[1]) * 1.1;
+                    let part: Vec<_> = points
+                        .iter()
+                        .copied()
+                        .filter(|&at| near(at, ends[0]) < long && near(at, ends[1]) < long)
+                        .collect();
+                    around(&part)
+                })
+                .collect();
+        }
+        around(points).into_iter().collect()
+    }
+
+    /// Moves something out of the glass and out of what is solid. Says whether
+    /// it then has a place.
+    fn settle(
+        &self,
+        object: &Object,
+        points: &[Vec3],
+        part: Option<&str>,
+        at: &mut Transform,
+        solids: &mut Solids,
+        solid: bool,
+    ) -> bool {
+        let Some(inside) = self.inside.filter(|inside| inside.holds(at.translation)) else { return true };
+        if points.is_empty() || object.roam.is_some() {
+            return true;
+        }
+        let few: Vec<_> = if points.len() > 400 { outline(points) } else { points.to_vec() };
+        let clear_of_glass = |at: &mut Transform| {
+            let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            for &point in &few {
+                let point = at.transform_point(point);
+                (low, high) = (low.min(point), high.max(point));
+            }
+            let (way, smaller) = inside.push_in(low, high);
+            if smaller < 1.0 {
+                at.scale *= smaller * 0.99;
+            }
+            at.translation += way;
+            way
+        };
+        for _ in 0..3 {
+            clear_of_glass(at);
+        }
+        let exact = object.scatter.is_none();
+        if !solid {
+            // Leaves may touch stone, not pass through it.
+            let points: Vec<_> = some_of(points, 220).map(|point| at.transform_point(point)).collect();
+            return exact || solids.covers(&points) < 0.05;
+        }
+        let mut bodies = self.bodies(object, points, part, *at);
+        let narrow = bodies.iter().map(solids::Body::narrow).fold(f32::MAX, f32::min);
+        // Stones lean on each other, so a little is fine.
+        let enough = (narrow * 0.07).min(0.05);
+        for turn in 0..24 {
+            let deepest = bodies
+                .iter()
+                .filter_map(|body| solids.overlap(body))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .filter(|found| found.0 > enough);
+            let Some((deep, way, other)) = deepest else { break };
+            if !exact {
+                return false;
+            }
+            if turn == 23 {
+                eprintln!(
+                    "@problem \"{}\" is {:.1} cm inside \"{other}\", and there is no room to move it out.",
+                    object.name,
+                    deep * 10.0
+                );
+                break;
+            }
+            let aside = way.with_y(0.0).try_normalize().unwrap_or(Vec3::X) * (deep - enough * 0.5);
+            let before = at.translation;
+            at.translation += aside;
+            clear_of_glass(at);
+            let moved = at.translation - before;
+            bodies.iter_mut().for_each(|body| body.shift(moved));
+        }
+        // Loose things only lie there for now.
+        if !object.loose {
+            bodies.into_iter().for_each(|body| solids.add(body));
+        }
+        true
+    }
+
+    fn height(&self, object: &Object, x: f32, z: f32) -> f32 {
+        let ground = object.on.as_deref().and_then(|name| self.grounds.get(name));
+        ground.map_or(0.0, |(terrain, at)| at.y + shapes::ground_height(terrain, x - at.x, z - at.z))
+    }
+
+    /// Where the ground is around something, seen from that thing itself.
+    fn ground_beside<'a>(&'a self, object: &'a Object, place: Transform) -> impl Fn(Vec3) -> Vec3 + 'a {
+        move |at| {
+            if object.on.is_none() {
+                return at.with_y(0.0);
+            }
+            let there = place.transform_point(at);
+            let ground = there.with_y(self.height(object, there.x, there.z));
+            place.compute_affine().inverse().transform_point3(ground)
+        }
+    }
+
+    /// Where each copy goes, clear of what is already there.
+    fn places(&self, object: &Object, solids: &mut Solids) -> Vec<Place> {
         let rotation = turned(object.rotation);
         let scale = Vec3::from(object.scale);
-        let ground = object.on.as_deref().and_then(|name| self.grounds.get(name));
-        let height = |x: f32, z: f32| {
-            ground.map_or(0.0, |(terrain, at)| at.y + shapes::ground_height(terrain, x - at.x, z - at.z))
-        };
+        let mut names = Vec::new();
+        if let Shape::Model { file, parts, .. } = &object.shape {
+            names.clone_from(parts);
+            if names.is_empty() {
+                names.extend(
+                    self.pieces.get(file.as_str()).into_iter().flat_map(|pieces| pieces.keys().cloned()),
+                );
+            }
+        }
         let Some(scatter) = &object.scatter else {
-            let at = object.position + Vec3::Y * height(object.position.x, object.position.z);
-            return vec![Transform { translation: at, rotation, scale }];
+            let at = object.position + Vec3::Y * self.height(object, object.position.x, object.position.z);
+            let part = names.first().cloned();
+            let mut at = Transform { translation: at, rotation, scale };
+            let points = self.outline_of(object, part.as_deref());
+            self.settle(object, &points, part.as_deref(), &mut at, solids, self.is_solid(object));
+            return vec![Place { at, part }];
+        };
+        let solid = self.is_solid(object);
+        let shapes: Vec<_> = if names.is_empty() {
+            vec![self.outline_of(object, None)]
+        } else {
+            names.iter().map(|name| self.outline_of(object, Some(name))).collect()
         };
         let mut random = Random::new(scatter.seed);
         let mut places = Vec::with_capacity(scatter.count);
@@ -406,30 +820,56 @@ impl Builder<'_> {
             let (u, v) = (random.between(-1.0, 1.0), random.between(-1.0, 1.0));
             let x = object.position.x + u * scatter.area[0] / 2.0;
             let z = object.position.z + v * scatter.area[1] / 2.0;
-            let y = height(x, z);
+            let y = self.height(object, x, z);
             let outside = scatter.round && u * u + v * v > 1.0;
             if outside || scatter.heights.is_some_and(|[low, high]| y < low || y > high) {
                 continue;
             }
+            let ground = object.on.as_deref().and_then(|name| self.grounds.get(name));
+            let is_plant = match &object.shape {
+                Shape::Model { file, .. } => {
+                    let pieces = self.pieces.get(file.as_str());
+                    pieces.is_some_and(|pieces| pieces.values().any(|piece| piece.body == Body::Soft))
+                }
+                shape => matches!(shape, Shape::Plant(_) | Shape::Tree(_)),
+            };
+            if is_plant && ground.is_some_and(|(land, at)| shapes::in_stream(land, x - at.x, z - at.z)) {
+                continue;
+            }
+            let which = (random.unit() * names.len() as f32) as usize;
+            let part = names.get(which).cloned();
+            let scale = scale * random.between(scatter.sizes[0], scatter.sizes[1]);
+            let translation = Vec3::new(x, y + object.position.y, z);
             let lean = scatter.tilt.to_radians();
-            let turned = Quat::from_rotation_x(random.between(-lean, lean))
+            let mut turned = Quat::from_rotation_x(random.between(-lean, lean))
                 * Quat::from_rotation_z(random.between(-lean, lean))
                 * Quat::from_rotation_y(random.between(0.0, std::f32::consts::TAU));
-            places.push(Transform {
-                translation: Vec3::new(x, y + object.position.y, z),
-                rotation: turned * rotation,
-                scale: scale * random.between(scatter.sizes[0], scatter.sizes[1]),
-            });
+            if scatter.lie {
+                let step = 0.08;
+                let up = Vec3::new(
+                    self.height(object, x - step, z) - self.height(object, x + step, z),
+                    2.0 * step,
+                    self.height(object, x, z - step) - self.height(object, x, z + step),
+                );
+                turned = Quat::from_rotation_arc(Vec3::Y, up.normalize()) * turned;
+            }
+            let mut at = Transform { translation, rotation: turned * rotation, scale };
+            let points = shapes.get(which).or(shapes.first()).map_or(&[][..], |points| points);
+            if self.settle(object, points, part.as_deref(), &mut at, solids, solid) {
+                places.push(Place { at, part });
+            }
         }
         places
     }
 
-    fn solid(&mut self, store: &mut Store, name: &str) -> Handle<SurfaceMaterial> {
-        if let Some(made) = self.solids.get(name) {
+    /// `along` makes a scanned surface follow a branch, as bark does.
+    fn solid(&mut self, store: &mut Store, name: &str, along: bool) -> Handle<SurfaceMaterial> {
+        let key = (name.to_string(), along);
+        if let Some(made) = self.solids.get(&key) {
             return made.clone();
         }
         let material = self.scene.materials.get(name).cloned().unwrap_or_default();
-        let mut settings = SurfaceSettings::default();
+        let mut settings = self.look.settings();
         if let Some(detail) = &material.detail {
             settings.vary = detail.color.0.to_vec4().truncate().extend(detail.amount);
             settings.pattern =
@@ -438,25 +878,51 @@ impl Builder<'_> {
         if let Some(cover) = &material.cover {
             settings.cover = cover.color.0.to_vec4().truncate().extend(cover.amount);
         }
-        if let Some((top, half)) = self.water {
-            settings.water_top = top.extend(1.0);
-            settings.water_half = half.extend(0.0);
+        let scan = |texture: &Texture, along: bool| {
+            Vec4::new(1.0 / texture.size.max(0.01), 1.0, if along { 1.0 } else { 0.0 }, 0.0)
+        };
+        let picture = |texture: &Texture, kind: &str, color: bool| {
+            let file = format!("textures/{}/{kind}.jpg", texture.name);
+            let load = store.server.load_builder();
+            load.with_settings(move |settings: &mut ImageLoaderSettings| settings.is_srgb = color).load(file)
+        };
+        let mut surface = Surface::default();
+        if let Some(texture) = &material.texture {
+            settings.scan = scan(texture, along);
+            surface.color = Some(picture(texture, "color", true));
+            surface.normal = Some(picture(texture, "normal", false));
+            surface.rough = Some(picture(texture, "arm", false));
         }
+        if let Some(texture) = material.cover.as_ref().and_then(|cover| cover.texture.as_ref()) {
+            settings.cover_scan = scan(texture, false);
+            surface.cover_color = Some(picture(texture, "color", true));
+            surface.cover_normal = Some(picture(texture, "normal", false));
+        }
+        if let Some(steep) = &material.steep {
+            settings.steep = steep.color.0.to_vec4().truncate().extend(steep.amount);
+            if let Some(texture) = &steep.texture {
+                settings.steep_scan = scan(texture, false);
+                surface.steep_color = Some(picture(texture, "color", true));
+                surface.steep_normal = Some(picture(texture, "normal", false));
+            }
+        }
+        surface.settings = settings;
+        let plain = if material.texture.is_some() { 1.0 } else { 0.5 };
+        let color = material.color.map_or(Color::srgb(plain, plain, plain).into(), |color| color.0);
         // Leaves are thin, so both sides show.
         let thin = material.translucency > 0.0;
         let base = StandardMaterial {
-            base_color: material.color.0.into(),
-            base_color_texture: material.texture.as_ref().map(|file| store.server.load(file.clone())),
+            base_color: color.into(),
             perceptual_roughness: material.roughness.clamp(0.05, 1.0),
             metallic: material.metallic,
             diffuse_transmission: material.translucency,
-            emissive: material.color.0 * material.glow * SKY * 4.0,
+            emissive: color * material.glow * SKY * 4.0,
             double_sided: thin,
             cull_mode: (!thin).then_some(Face::Back),
             ..default()
         };
-        let made = store.solids.add(SurfaceMaterial { base, extension: Surface { settings } });
-        self.solids.insert(name.into(), made.clone());
+        let made = store.solids.add(SurfaceMaterial { base, extension: surface });
+        self.solids.insert(key, made.clone());
         made
     }
 
@@ -465,10 +931,11 @@ impl Builder<'_> {
             return made.clone();
         }
         let material = &self.scene.materials[name];
+        let color = material.color.unwrap_or_default().0;
         let base = StandardMaterial {
             // This way of blending adds reflections in full, however clear the
             // glass is, so only the tint is scaled down.
-            base_color: (material.color.0 * material.opacity).with_alpha(material.opacity).into(),
+            base_color: (color * material.opacity).with_alpha(material.opacity).into(),
             alpha_mode: AlphaMode::Premultiplied,
             perceptual_roughness: material.roughness.clamp(0.05, 1.0),
             metallic: material.metallic,
@@ -480,7 +947,9 @@ impl Builder<'_> {
     }
 }
 
-fn water_material(water: &scene::Water) -> WaterMaterial {
+fn water_material(water: &scene::Water, at: Vec3) -> WaterMaterial {
+    let (middle, half) = (at.xz(), water.size.xz() / 2.0);
+    let (low, high) = (middle - half, middle + half);
     WaterMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
@@ -492,10 +961,47 @@ fn water_material(water: &scene::Water) -> WaterMaterial {
         },
         extension: Water {
             settings: WaterSettings {
-                settings: Vec4::new(water.waves, water.size.length(), 0.0, 0.0),
+                settings: Vec4::new(water.waves, water.size.length(), at.y + water.size.y, at.y),
                 tint: water.color.0.to_vec4().truncate().extend(water.clear.max(0.01)),
+                bounds: Vec4::new(low.x, low.y, high.x, high.y),
             },
         },
+    }
+}
+
+/// Width, height and depth of a cloud of points.
+fn span(points: &[Vec3]) -> Vec3 {
+    let low = points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+    let high = points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+    (high - low).max(Vec3::splat(0.001))
+}
+
+/// The points furthest out on every side, which are enough for a body.
+fn outline(points: &[Vec3]) -> Vec<Vec3> {
+    let mut found: Vec<Vec3> = (0..140)
+        .filter_map(|i| {
+            let y = 1.0 - (i as f32 + 0.5) / 70.0;
+            let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+            let way = Vec3::new(cos, 0.0, sin) * (1.0 - y * y).sqrt() + Vec3::Y * y;
+            points.iter().copied().max_by(|a, b| a.dot(way).total_cmp(&b.dot(way)))
+        })
+        .collect();
+    found.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
+    found.dedup();
+    found
+}
+
+/// Stones are about two and a half times as heavy as water.
+fn loose(physics: &mut Physics, points: &[Vec3], place: Transform) -> Option<Loose> {
+    let body = physics.add_loose(points, place, 2.5)?;
+    Some(Loose { body, volume: physics.body(body).mass() / 2.5 })
+}
+
+fn is_foliage(shape: &Shape, look: &Look) -> bool {
+    match (shape, look) {
+        (Shape::Plant(_), _) => true,
+        (Shape::Tree(tree), Look::Named(name)) => tree.leaf_material.is_some() && *name == tree.leaf_material,
+        _ => false,
     }
 }
 
@@ -503,7 +1009,13 @@ fn has_seed(shape: &Shape) -> bool {
     matches!(shape, Shape::Rock { .. } | Shape::Tube { .. } | Shape::Tree(_) | Shape::Plant(_))
 }
 
-fn meshes(object: &Object, version: u32, copies: usize) -> Vec<(Mesh, Look)> {
+fn meshes(
+    object: &Object,
+    version: u32,
+    copies: usize,
+    grain: f32,
+    ground: Option<impl Fn(Vec3) -> Vec3>,
+) -> Vec<(Mesh, Look)> {
     let main = || Look::Named(object.material.clone());
     let vary = |seed: u32| seed.wrapping_add(version * 101);
     match &object.shape {
@@ -525,18 +1037,22 @@ fn meshes(object: &Object, version: u32, copies: usize) -> Vec<(Mesh, Look)> {
             vec![(shapes::lathe(outline, *ribs, *rib_depth), main())]
         }
         Shape::Tube { path, radius, end, gnarl, seed } => {
-            vec![(shapes::tube(path, *radius, end.unwrap_or(*radius), *gnarl, vary(*seed)), main())]
+            let end = end.unwrap_or(*radius);
+            vec![(shapes::tube(path, *radius, end, *gnarl, vary(*seed), grain), main())]
         }
         Shape::Rock { size, smooth, seed } => {
             let detail = if copies > 20 { 7 } else { 32 };
             vec![(shapes::rock(*size, *smooth, vary(*seed), detail), main())]
         }
         Shape::Terrain(terrain) => vec![(shapes::terrain(terrain), main())],
-        Shape::Tank { size, thickness, edges } => {
+        Shape::Tank { size, thickness, edges, frame } => {
             let [sheets, corners] = shapes::tank(*size, *thickness);
             let mut parts = vec![(sheets, main())];
             if edges.is_some() {
                 parts.push((corners, Look::Named(edges.clone())));
+            }
+            if frame.is_some() {
+                parts.push((shapes::frame(*size, *thickness), Look::Named(frame.clone())));
             }
             parts
         }
@@ -544,7 +1060,7 @@ fn meshes(object: &Object, version: u32, copies: usize) -> Vec<(Mesh, Look)> {
         Shape::Tree(tree) => {
             let mut tree = tree.clone();
             tree.seed = vary(tree.seed);
-            let [wood, leaves] = shapes::tree(&tree);
+            let [wood, leaves] = shapes::tree(&tree, grain, ground);
             vec![(wood, main()), (leaves, Look::Named(tree.leaf_material))]
         }
         Shape::Plant(plant) => {
@@ -552,13 +1068,66 @@ fn meshes(object: &Object, version: u32, copies: usize) -> Vec<(Mesh, Look)> {
             plant.seed = vary(plant.seed);
             vec![(shapes::plant(&plant), main())]
         }
+        // A housing with a wide mouth.
+        Shape::Mister(_) => {
+            let outline = [[0.09, 0.0], [0.09, 0.1], [0.05, 0.13], [0.04, 0.2], [0.055, 0.22], [0.04, 0.215]];
+            vec![(shapes::lathe(&outline, 0, 0.0), main())]
+        }
         Shape::Model { .. } => Vec::new(),
     }
 }
 
+/// A picture of everything around, as light and not as screen colours.
+struct Surroundings {
+    wide: usize,
+    high: usize,
+    pixels: Vec<Vec3>,
+}
+
+impl Surroundings {
+    fn seen(&self, to: Vec3, sky: &Sky) -> LinearRgba {
+        let times = sky.repeat.max(1) as f32;
+        let around = to.x.atan2(-to.z) / std::f32::consts::TAU + 0.5 + sky.turn / 360.0;
+        let u = (around * times).rem_euclid(1.0);
+        let v = (0.5 - to.y.clamp(-1.0, 1.0).asin() / std::f32::consts::PI * times).clamp(0.0, 1.0);
+        let (x, y) =
+            (u * self.wide as f32 - 0.5, (v * self.high as f32 - 0.5).clamp(0.0, self.high as f32 - 1.001));
+        let (left, over) = (x.rem_euclid(self.wide as f32), y);
+        let (i, j) = (left as usize, over as usize);
+        let at = |x: usize, y: usize| self.pixels[y.min(self.high - 1) * self.wide + x % self.wide];
+        let row = |y| at(i, y).lerp(at(i + 1, y), left.fract());
+        let color = row(j).lerp(row(j + 1), over.fract());
+        LinearRgba::rgb(color.x, color.y, color.z)
+    }
+}
+
+fn surroundings(name: &str) -> Option<Surroundings> {
+    let path = std::env::current_dir().unwrap_or_default().join("assets").join(name);
+    let bytes = std::fs::read(path).ok()?;
+    let kind = if name.ends_with(".png") { "png" } else { "jpg" };
+    let image = Image::from_buffer(
+        &bytes,
+        bevy::image::ImageType::Extension(kind),
+        default(),
+        true,
+        default(),
+        RenderAssetUsages::MAIN_WORLD,
+    )
+    .ok()?;
+    let light: Vec<f32> =
+        (0..=255u8).map(|level| LinearRgba::from(Srgba::rgb_u8(level, level, level)).red).collect();
+    let (wide, high) = (image.width() as usize, image.height() as usize);
+    let data = image.data?;
+    let each = data.len() / (wide * high);
+    let pixels = data
+        .chunks_exact(each)
+        .map(|pixel| Vec3::new(light[pixel[0] as usize], light[pixel[1] as usize], light[pixel[2] as usize]))
+        .collect();
+    Some(Surroundings { wide, high, pixels })
+}
+
 /// Paints the surroundings onto the six sides of a cube.
-fn sky_image(sky: &Sky) -> Image {
-    const SIZE: u32 = 256;
+fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32) -> Image {
     let panels: Vec<_> = sky
         .panels
         .iter()
@@ -569,12 +1138,12 @@ fn sky_image(sky: &Sky) -> Image {
             (to, across, to.cross(across), half, panel.color.0 * panel.brightness)
         })
         .collect();
-    let mut data = Vec::with_capacity((SIZE * SIZE * 6 * 8) as usize);
+    let mut data = Vec::with_capacity((side * side * 6 * 8) as usize);
     for face in 0..6 {
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let u = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
-                let v = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+        for y in 0..side {
+            for x in 0..side {
+                let u = (x as f32 + 0.5) / side as f32 * 2.0 - 1.0;
+                let v = (y as f32 + 0.5) / side as f32 * 2.0 - 1.0;
                 let at = match face {
                     0 => Vec3::new(1.0, -v, -u),
                     1 => Vec3::new(-1.0, -v, u),
@@ -586,7 +1155,9 @@ fn sky_image(sky: &Sky) -> Image {
                 // Cube images are left-handed; the world is right-handed.
                 let to = Vec3::new(at.x, at.y, -at.z).normalize();
                 let blend = |t: f32| t * t * (3.0 - 2.0 * t);
-                let mut color = if to.y > 0.0 {
+                let mut color = if let Some(around) = around {
+                    around.seen(to, sky)
+                } else if to.y > 0.0 {
                     sky.horizon.0.mix(&sky.top.0, blend(to.y))
                 } else {
                     sky.horizon.0.mix(&sky.ground.0, blend((-to.y * 3.0).min(1.0)))
@@ -607,7 +1178,7 @@ fn sky_image(sky: &Sky) -> Image {
             }
         }
     }
-    let size = Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 6 };
+    let size = Extent3d { width: side, height: side, depth_or_array_layers: 6 };
     let mut image = Image::new(
         size,
         TextureDimension::D2,

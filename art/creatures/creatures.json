@@ -1,0 +1,72 @@
+[
+    {
+        "file":  "fish.glb",
+        "name":  "Paracheirodon innesi",
+        "length":  0.34937,
+        "triangles":  59956,
+        "clips":  [
+                      {
+                          "name":  "idle",
+                          "seconds":  2.25
+                      },
+                      {
+                          "name":  "swim",
+                          "seconds":  0.66667
+                      }
+                  ]
+    },
+    {
+        "file":  "frog.glb",
+        "name":  "Hyla arborea",
+        "length":  0.40137,
+        "triangles":  65816,
+        "clips":  [
+                      {
+                          "name":  "hop",
+                          "seconds":  2
+                      },
+                      {
+                          "name":  "idle",
+                          "seconds":  3.5
+                      },
+                      {
+                          "name":  "swim",
+                          "seconds":  1.41667
+                      }
+                  ]
+    },
+    {
+        "file":  "butterfly.glb",
+        "name":  "Monarch butterfly.001",
+        "length":  0.39775,
+        "triangles":  47870,
+        "clips":  [
+                      {
+                          "name":  "fly",
+                          "seconds":  0.33333
+                      },
+                      {
+                          "name":  "rest",
+                          "seconds":  3.33333
+                      }
+                  ]
+    },
+    {
+        "file":  "snail.glb",
+        "name":  "Banded garden snail",
+        "length":  0.30091,
+        "triangles":  65628,
+        "clips":  [
+
+                  ]
+    },
+    {
+        "file":  "gecko.glb",
+        "name":  "Gold dust day gecko",
+        "length":  0.74912,
+        "triangles":  65512,
+        "clips":  [
+
+                  ]
+    }
+]

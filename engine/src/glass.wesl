@@ -12,6 +12,10 @@ import bevy_pbr::render::{
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var input = pbr_input_from_standard_material(in, is_front);
     input.N = normalize(input.world_normal);
+    // A clear pane throws no light back except as a mirror, so nothing casts a
+    // shadow on it. Coloured or frosted edges do.
+    let body = smoothstep(0.1, 0.4, input.material.base_color.a);
+    input.material.base_color = vec4<f32>(input.material.base_color.rgb * body, input.material.base_color.a);
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(input);
     out.color = main_pass_post_lighting_processing(input, out.color);

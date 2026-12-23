@@ -1,0 +1,7 @@
+Title:    Figeater Beetle (Cotinis mutabilis) - Rigged
+Author:   Animal Animator (https://sketchfab.com/animalanimator)
+Source:   https://sketchfab.com/3d-models/a171973067f84514b260d82b439c108f
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Figeater Beetle (Cotinis mutabilis) - Rigged" (https://sketchfab.com/3d-models/a171973067f84514b260d82b439c108f) by Animal Animator is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     beetle.glb, downloaded 24 December 2026, unchanged

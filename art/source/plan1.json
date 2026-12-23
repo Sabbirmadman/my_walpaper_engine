@@ -1,0 +1,5 @@
+{"title": "Terrarium artwork 1", "jobs": [
+ {"id": "scene", "label": "Tank without animals", "prompt_file": "briefs/scene.txt", "images": ["reference.png"]},
+ {"id": "fish", "label": "Fish cutouts", "prompt_file": "briefs/fish.txt"},
+ {"id": "butterflies", "label": "Butterfly cutouts", "prompt_file": "briefs/butterflies.txt"}
+]}

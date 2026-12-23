@@ -1,0 +1,6 @@
+[
+  { "file": "fish.glb", "what": "neon tetra, a small slender fish with a blue stripe and red tail", "length": 0.35, "origin": "middle of the body", "animations": { "moving": "swim", "resting": "idle" } },
+  { "file": "frog.glb", "what": "green tree frog, sitting", "length": 0.4, "origin": "ground under it", "animations": { "moving": "hop", "resting": "idle" } },
+  { "file": "butterfly.glb", "what": "monarch butterfly, orange and black", "length": 0.4, "origin": "middle of the body", "animations": { "moving": "fly", "resting": "rest" } },
+  { "file": "snail.glb", "what": "garden snail with a banded shell", "length": 0.3, "origin": "ground under it", "animations": { "moving": "crawl", "resting": "idle" } }
+]

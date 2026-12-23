@@ -1,2 +1,10 @@
 # Build output
 /target/
+
+# Leftovers of tools
+*.log
+__pycache__/
+*.blend[0-9]*
+
+# Half-finished work of the modelling scripts; what is finished lies beside it
+/art/creatures/work/

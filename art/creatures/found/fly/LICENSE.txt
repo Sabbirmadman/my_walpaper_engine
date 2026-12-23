@@ -1,0 +1,7 @@
+Title:    Housefly
+Author:   schmoldt.art (Schmoldt5000) (https://sketchfab.com/schmoldt.art)
+Source:   https://sketchfab.com/3d-models/5fe7cbd25f9a446d8bae005893d010dd
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Housefly" (https://sketchfab.com/3d-models/5fe7cbd25f9a446d8bae005893d010dd) by schmoldt.art is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     fly.glb, downloaded 24 December 2026, unchanged

@@ -1,0 +1,7 @@
+Title:    Food Worm
+Author:   kep (https://sketchfab.com/kepowskikepowski)
+Source:   https://sketchfab.com/3d-models/fbb94d18056846a0a6c1a0cd6d142383
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Food Worm" (https://sketchfab.com/3d-models/fbb94d18056846a0a6c1a0cd6d142383) by kep is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     worm.glb, downloaded 24 December 2026, unchanged

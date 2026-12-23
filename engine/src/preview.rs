@@ -2,13 +2,19 @@
 //!
 //! Each frame goes to standard output as a length (4 bytes, little endian) and
 //! a JPEG. Input comes back on standard input, one command per line:
-//! `drag X Y`, `zoom STEPS`, `reset` or `open FILE`. Notes about the scene file
-//! go to standard error as `@scene NAME` or `@problem WHAT`.
+//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. Notes about the scene file
+//! go to standard error as `@scene NAME` or `@problem WHAT`, and what the app
+//! uses as `@usage {...}`.
 
 use std::{
+    collections::VecDeque,
     io::{self, BufRead, Write},
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -28,12 +34,13 @@ use bevy::{
     },
 };
 use jpeg_encoder::{ColorType, Encoder};
+use wgpu::SubmissionIndex;
 
-use crate::{camera::Orbit, world::SceneFile};
+use crate::{camera::Orbit, usage, world::SceneFile};
 
 // A row of this width needs no padding when it is copied from the graphics card.
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 720;
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
 const FRAMES_PER_SECOND: f64 = 30.0;
 
 pub struct PreviewPlugin;
@@ -46,17 +53,31 @@ struct Picture(Handle<Image>);
 
 #[derive(Resource)]
 struct Output {
-    buffer: Option<Buffer>,
-    copied: bool,
+    free: Vec<Buffer>,
+    /// Pictures on their way here from the graphics card, oldest first.
+    coming: VecDeque<Coming>,
     /// Frames drawn before the first complete one.
     waited: Option<u32>,
     frames: mpsc::SyncSender<Vec<u8>>,
 }
 
+struct Coming {
+    buffer: Buffer,
+    order: SubmissionIndex,
+    here: Arc<AtomicBool>,
+}
+
+/// So many pictures can be on their way while the next one is drawn, which
+/// saves waiting for each.
+const ON_THE_WAY: usize = 3;
+/// How many are packed at the same time.
+const PACKERS: usize = 3;
+
 impl Plugin for PreviewPlugin {
     fn build(&self, app: &mut App) {
         let mut image = Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None);
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        usage::report();
         let picture = Picture(app.world_mut().resource_mut::<Assets<Image>>().add(image));
 
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / FRAMES_PER_SECOND)))
@@ -66,7 +87,12 @@ impl Plugin for PreviewPlugin {
             .add_systems(First, obey);
         app.sub_app_mut(RenderApp)
             .insert_resource(picture)
-            .insert_resource(Output { buffer: None, copied: false, waited: Some(0), frames: write_output() })
+            .insert_resource(Output {
+                free: Vec::new(),
+                coming: VecDeque::new(),
+                waited: Some(0),
+                frames: write_output(),
+            })
             .add_systems(RenderGraph, copy.after(RenderGraphSystems::Submit))
             .add_systems(Render, send.after(RenderSystems::Render));
     }
@@ -87,21 +113,43 @@ fn read_input() -> mpsc::Receiver<String> {
 }
 
 /// Packs and writes frames beside the drawing. While nobody reads them the
-/// queue stays full, which pauses the drawing too.
+/// queues stay full, which pauses the drawing too.
 fn write_output() -> mpsc::SyncSender<Vec<u8>> {
     let (sender, frames) = mpsc::sync_channel::<Vec<u8>>(1);
+    let mut packers = Vec::new();
+    let mut packed = Vec::new();
+    for _ in 0..PACKERS {
+        let (to, work) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (done, from) = mpsc::sync_channel::<Vec<u8>>(1);
+        packers.push(to);
+        packed.push(from);
+        std::thread::spawn(move || {
+            for frame in work {
+                let mut jpeg = Vec::with_capacity(1 << 20);
+                let result =
+                    Encoder::new(&mut jpeg, 88).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
+                if result.is_err() || done.send(jpeg).is_err() {
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
+    // Handed out in turn and collected in the same turn, so they stay in order.
+    std::thread::spawn(move || {
+        for (packer, frame) in packers.iter().cycle().zip(frames) {
+            if packer.send(frame).is_err() {
+                return;
+            }
+        }
+    });
     std::thread::spawn(move || {
         let mut output = io::stdout().lock();
-        let mut jpeg = Vec::new();
-        for frame in frames {
-            jpeg.clear();
-            let packed =
-                Encoder::new(&mut jpeg, 88).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
-            let written = packed.map_err(io::Error::other).and_then(|()| {
-                output.write_all(&(jpeg.len() as u32).to_le_bytes())?;
-                output.write_all(&jpeg)?;
-                output.flush()
-            });
+        for from in packed.iter().cycle() {
+            let Ok(jpeg) = from.recv() else { return };
+            let written = output
+                .write_all(&(jpeg.len() as u32).to_le_bytes())
+                .and_then(|()| output.write_all(&jpeg))
+                .and_then(|()| output.flush());
             if written.is_err() {
                 std::process::exit(0);
             }
@@ -124,6 +172,11 @@ fn obey(input: Res<Input>, mut orbit: ResMut<Orbit>, mut file: ResMut<SceneFile>
             "drag" => {
                 if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
                     orbit.drag(x, y);
+                }
+            }
+            "pan" => {
+                if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
+                    orbit.pan(x, y);
                 }
             }
             "zoom" => orbit.zoom(numbers.next().unwrap_or(0.0)),
@@ -149,7 +202,7 @@ fn copy(
         return;
     }
     let Some(image) = images.get(&picture.0) else { return };
-    let buffer = output.buffer.get_or_insert_with(|| {
+    let buffer = output.free.pop().unwrap_or_else(|| {
         device.create_buffer(&BufferDescriptor {
             label: Some("preview"),
             size: (WIDTH * HEIGHT * 4).into(),
@@ -161,28 +214,36 @@ fn copy(
     encoder.copy_texture_to_buffer(
         image.texture.as_image_copy(),
         TexelCopyBufferInfo {
-            buffer,
+            buffer: &buffer,
             layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(WIDTH * 4), rows_per_image: None },
         },
         image.texture_descriptor.size,
     );
-    queue.submit([encoder.finish()]);
-    output.copied = true;
+    let order = queue.submit([encoder.finish()]);
+    let here = Arc::new(AtomicBool::new(false));
+    let arrived = here.clone();
+    buffer.slice(..).map_async(MapMode::Read, move |_| arrived.store(true, Ordering::Release));
+    output.coming.push_back(Coming { buffer, order, here });
 }
 
 fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
-    if !std::mem::take(&mut output.copied) {
-        return;
-    }
-    let Some(buffer) = &output.buffer else { return };
-    let slice = buffer.slice(..);
-    slice.map_async(MapMode::Read, |_| {});
-    if device.poll(PollType::wait_indefinitely()).is_err() {
-        return;
-    }
-    let frame = slice.get_mapped_range().map(|pixels| pixels.to_vec());
-    buffer.unmap();
-    if let Ok(frame) = frame {
-        let _ = output.frames.send(frame);
+    let _ = device.poll(PollType::Poll);
+    while let Some(first) = output.coming.front() {
+        if !first.here.load(Ordering::Acquire) {
+            if output.coming.len() < ON_THE_WAY {
+                return;
+            }
+            let wait = PollType::Wait { submission_index: Some(first.order.clone()), timeout: None };
+            if device.poll(wait).is_err() {
+                return;
+            }
+        }
+        let Some(Coming { buffer, .. }) = output.coming.pop_front() else { return };
+        let frame = buffer.slice(..).get_mapped_range().map(|pixels| pixels.to_vec());
+        buffer.unmap();
+        output.free.push(buffer);
+        if let Ok(frame) = frame {
+            let _ = output.frames.send(frame);
+        }
     }
 }

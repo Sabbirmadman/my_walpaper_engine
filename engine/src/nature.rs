@@ -1,0 +1,211 @@
+//! One moment of the whole tank: water runs, animals decide, things fall, and
+//! what changed is drawn again.
+
+use bevy::{
+    camera::visibility::NoFrustumCulling, light::NotShadowCaster, platform::collections::HashMap, prelude::*,
+};
+
+use crate::{
+    materials::{SurfaceMaterial, WaterMaterial},
+    physics::{Loose, Physics},
+    roam::{Around, Roamer},
+    soil::Soil,
+    water::Pool,
+    world::PartOfScene,
+};
+
+/// The drawn pieces of the ground and the water in it.
+#[derive(Resource, Default)]
+pub struct Drawn {
+    pub soil: Handle<SurfaceMaterial>,
+    pub water: Handle<WaterMaterial>,
+    pub surface: Option<Handle<Mesh>>,
+    chunks: HashMap<UVec3, Entity>,
+    burrow: Option<Entity>,
+}
+
+/// What a hand or a tool does to the tank.
+#[derive(Clone, Copy, Debug)]
+pub enum Deed {
+    Dig { at: Vec3, radius: f32 },
+    Pile { at: Vec3, radius: f32 },
+    Pour { at: Vec3, amount: f32 },
+}
+
+#[derive(Resource, Default)]
+pub struct Deeds(pub Vec<Deed>);
+
+pub struct NaturePlugin;
+
+impl Plugin for NaturePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Pool>()
+            .init_resource::<Drawn>()
+            .init_resource::<Deeds>()
+            .add_systems(Update, (carry_out, live, draw).chain());
+    }
+}
+
+fn carry_out(
+    mut deeds: ResMut<Deeds>,
+    mut pool: ResMut<Pool>,
+    soil: Option<ResMut<Soil>>,
+    physics: Option<ResMut<Physics>>,
+) {
+    if deeds.0.is_empty() {
+        return;
+    }
+    let mut soil = soil;
+    for deed in deeds.0.drain(..) {
+        match deed {
+            Deed::Dig { at, radius } => {
+                if let Some(soil) = &mut soil {
+                    soil.dig(at, radius, false);
+                }
+            }
+            Deed::Pile { at, radius } => {
+                if let Some(soil) = &mut soil {
+                    soil.pile(at, radius);
+                }
+            }
+            Deed::Pour { at, amount } => pool.pour(at.x, at.z, amount),
+        }
+    }
+    if let (Some(soil), Some(mut physics)) = (soil, physics) {
+        physics.follow(&soil);
+    }
+}
+
+/// How much of it a body has below the water, from 0 to 1.
+fn sunk(pool: &Pool, at: Vec3, half: f32) -> f32 {
+    pool.level(at.x, at.z).map_or(0.0, |level| ((level - at.y + half) / (2.0 * half)).clamp(0.0, 1.0))
+}
+
+pub fn live(
+    time: Res<Time>,
+    physics: Option<ResMut<Physics>>,
+    soil: Option<Res<Soil>>,
+    mut pool: ResMut<Pool>,
+    mut roamers: Query<(&mut Transform, &mut Roamer)>,
+    mut loose: Query<(&mut Transform, &Loose), Without<Roamer>>,
+) {
+    let seconds = time.delta_secs().min(0.1);
+    if seconds <= 0.0 {
+        return;
+    }
+    let soil = soil.as_deref();
+    pool.step(seconds, soil);
+    let Some(mut physics) = physics else { return };
+    let physics = &mut *physics;
+    let steps = (seconds * 60.0).round().clamp(1.0, 6.0);
+    let part = seconds / steps;
+    for _ in 0..steps as u32 {
+        let mut around = Around { physics, soil, pool: &mut pool };
+        for (_, mut roamer) in &mut roamers {
+            roamer.act(&mut around, part);
+        }
+        for (_, stone) in &loose {
+            float(around.physics, around.pool, stone);
+        }
+        physics.step(part);
+        for (_, roamer) in &roamers {
+            physics.keep_in(roamer.body, roamer.half());
+        }
+    }
+    for (mut place, roamer) in &mut roamers {
+        *place = roamer.shown(physics, *place, seconds);
+    }
+    for (mut place, stone) in &mut loose {
+        let body = physics.body(stone.body);
+        if !body.is_sleeping() {
+            place.translation = body.translation();
+            place.rotation = *body.rotation();
+        }
+    }
+}
+
+/// Water carries what lies in it, and slows it down.
+fn float(physics: &mut Physics, pool: &mut Pool, stone: &Loose) {
+    let gravity = physics.gravity();
+    let body = physics.body_mut(stone.body);
+    if body.is_sleeping() {
+        return;
+    }
+    let half = stone.volume.cbrt() * 0.5;
+    let (at, speed) = (body.translation(), body.linvel());
+    let part = sunk(pool, at, half);
+    body.reset_forces(false);
+    if part == 0.0 {
+        return;
+    }
+    let flow = pool.flow(at.x, at.z);
+    // Ripples don't move stones, a current does.
+    let flow = if flow.length() < 0.25 { Vec2::ZERO } else { flow };
+    let drag = (Vec3::new(flow.x, 0.0, flow.y) - speed) * 6.0;
+    body.add_force((Vec3::Y * gravity + drag) * stone.volume * part, false);
+    if part < 1.0 && speed.y < -0.6 {
+        pool.splash(at.x, at.z, half.max(0.03) * 1.5, (speed.length() * 0.006).min(0.03));
+    }
+}
+
+/// Draws the ground and the water again where they changed.
+fn draw(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut drawn: ResMut<Drawn>,
+    soil: Option<ResMut<Soil>>,
+    mut pool: ResMut<Pool>,
+    mut wait: Local<u32>,
+) {
+    if let Some(mut mesh) = drawn.surface.as_ref().and_then(|surface| meshes.get_mut(surface)) {
+        pool.draw(&mut mesh);
+    }
+    let Some(mut soil) = soil else { return };
+    if soil.has_changes() {
+        for (chunk, mesh) in soil.changes() {
+            let old = drawn.chunks.remove(&chunk);
+            match mesh {
+                Some(mesh) => {
+                    let mesh = Mesh3d(meshes.add(mesh));
+                    let entity = match old {
+                        // Kept, so that it doesn't blink while the new one is prepared.
+                        Some(old) => commands.entity(old).insert(mesh).id(),
+                        None => commands
+                            .spawn((
+                                PartOfScene,
+                                mesh,
+                                MeshMaterial3d(drawn.soil.clone()),
+                                Transform::default(),
+                            ))
+                            .id(),
+                    };
+                    drawn.chunks.insert(chunk, entity);
+                }
+                None => {
+                    if let Some(old) = old {
+                        commands.entity(old).despawn();
+                    }
+                }
+            }
+        }
+    }
+    *wait += 1;
+    if (*wait).is_multiple_of(3)
+        && let Some(mesh) = pool.burrow.changed_mesh(&soil)
+    {
+        let old = drawn.burrow.take();
+        match (mesh, old) {
+            (Some(mesh), Some(old)) => {
+                commands.entity(old).insert(Mesh3d(meshes.add(mesh)));
+                drawn.burrow = Some(old);
+            }
+            (Some(mesh), None) => {
+                let look = MeshMaterial3d(drawn.water.clone());
+                let parts = (PartOfScene, Mesh3d(meshes.add(mesh)), look, NotShadowCaster, NoFrustumCulling);
+                drawn.burrow = Some(commands.spawn(parts).id());
+            }
+            (None, Some(old)) => commands.entity(old).despawn(),
+            (None, None) => {}
+        }
+    }
+}

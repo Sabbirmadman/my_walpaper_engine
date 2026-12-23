@@ -1,0 +1,7 @@
+Title:    Wolf Spider (Rigged) - (Rabidosa rabida)
+Author:   Dreaming In Alternation 27 (https://sketchfab.com/DreamingInAlternation27)
+Source:   https://sketchfab.com/3d-models/6392e4cfb64d407182fdad2cea9e0abe
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Wolf Spider (Rigged) - (Rabidosa rabida)" (https://sketchfab.com/3d-models/6392e4cfb64d407182fdad2cea9e0abe) by Dreaming In Alternation 27 is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     spider.glb, downloaded 24 December 2026, unchanged

@@ -2,12 +2,28 @@
 //! the live view.
 //!
 //!     terrarium-engine scenes/forest-pool.json
+//!
+//! With `--check` it only says whether the file is right. Set `TERRARIUM_TIMES`
+//! to see how long each part of drawing takes.
 
+mod air;
 mod camera;
+mod legs;
+mod library;
+mod materials;
+mod mips;
+mod nature;
+mod pack;
+mod physics;
 mod preview;
 mod roam;
 mod scene;
 mod shapes;
+mod soil;
+mod solids;
+mod times;
+mod usage;
+mod water;
 mod world;
 
 use std::path::PathBuf;
@@ -17,12 +33,25 @@ use bevy::{prelude::*, window::ExitCondition, winit::WinitPlugin};
 fn main() -> AppExit {
     let mut path = PathBuf::from("scenes/forest-pool.json");
     let mut preview = false;
+    let mut check = false;
     for argument in std::env::args().skip(1) {
         if argument == "--preview" {
             preview = true;
+        } else if argument == "--check" {
+            check = true;
         } else {
             path = argument.into();
         }
+    }
+
+    if check {
+        return match scene::Scene::load(&path) {
+            Ok(_) => AppExit::Success,
+            Err(error) => {
+                eprintln!("{error}");
+                AppExit::error()
+            }
+        };
     }
 
     // Models and textures are found beside the folder it is started from.
@@ -37,9 +66,22 @@ fn main() -> AppExit {
         let window = Window { title: "Terrarium".into(), ..default() };
         app.add_plugins(plugins.set(WindowPlugin { primary_window: Some(window), ..default() }));
     }
-    app.add_plugins((camera::CameraPlugin, roam::RoamPlugin, world::WorldPlugin(path)));
+    app.add_plugins((
+        air::AirPlugin,
+        camera::CameraPlugin,
+        legs::LegsPlugin,
+        library::LibraryPlugin,
+        materials::MaterialsPlugin,
+        mips::MipsPlugin,
+        nature::NaturePlugin,
+        roam::RoamPlugin,
+        world::WorldPlugin(path),
+    ));
     if preview {
         app.add_plugins(preview::PreviewPlugin);
+    }
+    if times::wanted() {
+        app.add_plugins(times::TimesPlugin);
     }
     app.run()
 }

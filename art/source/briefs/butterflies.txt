@@ -1,0 +1,6 @@
+$imagegen
+Asset: game sprite cutouts on a fully transparent background with real alpha; one landscape image
+Request: exactly two separate butterflies side by side, well apart: an orange monarch and a bright blue morpho with black wing edges
+Look: photorealistic, crisp wing veins and scales, soft warm light
+Composition: each seen from directly above with wings fully spread flat, head pointing straight up, perfectly symmetrical left to right about a vertical body, same large size, with wide empty transparent space around each one
+Constraints: transparent background only; no checkerboard, shadow, flowers, text or watermark

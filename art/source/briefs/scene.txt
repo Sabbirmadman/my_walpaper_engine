@@ -1,0 +1,6 @@
+$imagegen
+Asset: background plate for an animated terrarium; one image; keep the source aspect ratio and exact framing
+Input images: Image 1 is the accepted base to edit
+Change: remove every animal and nothing else. Remove both butterflies, all the fish (small blue and red tetras, the orange fish, the striped angelfish) and the whole line of ants on the log. Fill where they were with what would naturally be behind them: blurred forest behind the butterflies, clear dark teal water with distant aquatic plants behind the fish, bare bark and moss on the log.
+Preserve: camera, framing, glass tank edges, black frame, lit lamp bar, tree branch and leaves, pitcher plants, orchids, bromeliads, log, moss, water lilies, both waterfall tiers, rocks, waterline position, underwater plants, gravel, wooden table and reflections, all in the same positions, with the same light and photographic detail
+Constraints: no animals of any kind, no text, no watermark, no new objects

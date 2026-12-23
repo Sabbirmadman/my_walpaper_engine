@@ -1,0 +1,6 @@
+$imagegen
+Asset: game sprite cutouts on a fully transparent background with real alpha; one landscape image
+Request: exactly three separate fish in one row, well apart, none touching or overlapping: a neon tetra with a glowing blue stripe and red tail half, an orange platy, and a silver angelfish with black vertical stripes and long trailing fins
+Look: photorealistic, crisp scale and fin detail, slightly translucent fins, soft warm light from above
+Composition: each fish in exact side profile, facing left, body straight and level, fins open, all at a similar large size, with wide empty transparent space around each one
+Constraints: transparent background only; no checkerboard, water, bubbles, shadow, floor, text or watermark

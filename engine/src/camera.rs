@@ -1,11 +1,15 @@
 //! The camera. It turns around the scene, following the mouse or the live view.
 
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
+    anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, taa::TemporalAntiAliasing},
     camera::{Exposure, Hdr, ShadowLodOrigin},
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
-    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission},
+    light::{DirectionalLightShadowMap, PointLightShadowMap, ShadowFilteringMethod},
+    pbr::{
+        ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
+        ScreenSpaceTransmission,
+    },
     post_process::bloom::Bloom,
     prelude::*,
     render::view::{ColorGrading, ColorGradingGlobal},
@@ -22,6 +26,7 @@ pub struct Orbit {
     distance: f32,
     fov: f32,
     exposure: f32,
+    vivid: f32,
     from_file: Option<scene::Camera>,
     jump: bool,
 }
@@ -35,6 +40,7 @@ impl Default for Orbit {
             distance: 8.0,
             fov: 35.0,
             exposure: 0.0,
+            vivid: 1.0,
             from_file: None,
             jump: true,
         }
@@ -50,6 +56,7 @@ impl Orbit {
                 && old.target == camera.target
                 && old.fov == camera.fov
                 && old.exposure == camera.exposure
+                && old.vivid == camera.vivid
         });
         if same && !new {
             return;
@@ -68,12 +75,21 @@ impl Orbit {
         self.tilt = (from.y / self.distance).asin();
         self.fov = camera.fov.clamp(5.0, 120.0);
         self.exposure = camera.exposure;
+        self.vivid = camera.vivid.clamp(0.0, 2.0);
     }
 
     /// Turns by a part of the picture's height.
     pub fn drag(&mut self, x: f32, y: f32) {
         self.turn -= x * 3.0;
         self.tilt = (self.tilt + y * 2.2).clamp(-0.1, 1.5);
+    }
+
+    /// Slides the view sideways, up and down by a part of the picture's height,
+    /// so that what is under the mouse stays under it.
+    pub fn pan(&mut self, x: f32, y: f32) {
+        let high = 2.0 * self.distance * (self.fov.to_radians() / 2.0).tan();
+        let around = Quat::from_euler(EulerRot::YXZ, self.turn, -self.tilt, 0.0);
+        self.target = (self.target + around * Vec3::new(-x, y, 0.0) * high).clamp_length_max(40.0);
     }
 
     /// Moves nearer (positive) or further away.
@@ -87,6 +103,9 @@ pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Orbit>()
+            // Spot lights use the first one too.
+            .insert_resource(DirectionalLightShadowMap { size: 3072 })
+            .insert_resource(PointLightShadowMap { size: 1024 })
             .add_systems(Startup, spawn)
             .add_systems(Update, (steer.run_if(resource_exists::<ButtonInput<MouseButton>>), glide).chain());
     }
@@ -101,13 +120,19 @@ fn spawn(mut commands: Commands) {
         TemporalAntiAliasing::default(),
         // Lets water show what is behind it.
         ScreenSpaceTransmission::default(),
-        Tonemapping::AgX,
-        ColorGrading { global: ColorGradingGlobal { post_saturation: 1.15, ..default() }, ..default() },
-        Bloom { intensity: 0.08, ..Bloom::NATURAL },
+        Tonemapping::AcesFitted,
+        // Without it, soft gradients show as steps.
+        DebandDither::Enabled,
+        Bloom { intensity: 0.06, ..Bloom::NATURAL },
         ScreenSpaceAmbientOcclusion {
-            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
             ..default()
         },
+        // The small dark shadows right where things touch.
+        ContactShadows { linear_steps: 16, thickness: 0.08, length: 0.12 },
+        ShadowFilteringMethod::Temporal,
+        // Smoothing over time softens fine detail a little; this brings it back.
+        ContrastAdaptiveSharpening { sharpening_strength: 0.45, ..default() },
     ));
 }
 
@@ -123,6 +148,10 @@ fn steer(
     if buttons.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
         let moved = motion.delta / window.height().max(1.0);
         orbit.drag(moved.x, moved.y);
+    }
+    if buttons.any_pressed([MouseButton::Middle, MouseButton::Right]) && motion.delta != Vec2::ZERO {
+        let moved = motion.delta / window.height().max(1.0);
+        orbit.pan(moved.x, moved.y);
     }
     if scroll.delta.y != 0.0 {
         orbit.zoom(match scroll.unit {
@@ -145,11 +174,11 @@ struct Now {
 
 fn glide(
     mut orbit: ResMut<Orbit>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Exposure), With<Camera3d>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Camera3d>>,
     time: Res<Time>,
     mut now: Local<Now>,
 ) {
-    let (mut place, mut lens, mut exposure) = camera.into_inner();
+    let (mut place, mut lens, mut exposure, mut grading) = camera.into_inner();
     let part = if orbit.jump { 1.0 } else { 1.0 - (-9.0 * time.delta_secs()).exp() };
     if orbit.jump {
         orbit.jump = false;
@@ -169,5 +198,11 @@ fn glide(
             ..default()
         });
         exposure.ev100 = Exposure::EV100_BLENDER - orbit.exposure;
+        *grading = ColorGrading {
+            global: ColorGradingGlobal { post_saturation: orbit.vivid, ..default() },
+            // Only what is the same for dark and light parts. Treating them
+            // apart leaves a line in the picture where one ends.
+            ..default()
+        };
     }
 }

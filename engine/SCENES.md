@@ -1,0 +1,127 @@
+# How to write a terrarium scene
+
+A scene is one JSON file that describes everything in the picture. The engine draws it in realistic 3D and redraws
+it whenever the file changes. Nothing is built in: every tank, plant, stone and light comes from the file, so a
+scene can be anything that these parts can make, not only what the examples show.
+
+Unknown field names and impossible values are errors. Check a file with `terrarium-engine --check FILE`.
+
+## Space
+
+- Right-handed: x goes right, y goes up, z comes towards the viewer. 1 unit is about 10 cm.
+- A tank is about 6 units wide, 3.5 high and 3 deep, with its base at y = 0 and its middle at x = 0, z = 0.
+- Rotations are `[x, y, z]` in degrees. Colours are `"#rrggbb"`.
+
+## The file
+
+```
+{
+  "name": "Forest pool",                 short, shown in the scene list
+  "description": "One or two sentences", what it shows, shown under the picture
+  "sky": {...}, "camera": {...}, "lights": [...], "materials": {...}, "objects": [...]
+}
+```
+
+Write the parts in this order, and in `objects` put the surface it stands on first, then the container, the ground,
+the water, and then everything else from large to small. The picture appears while you write.
+
+**sky** is the room around the tank: `top`, `horizon`, `ground` (colours), `brightness` (1), and `panels`, which are
+windows and lights that only show as reflections in glass and water:
+`{"direction": [x, y, z], "size": [width, height in degrees], "color", "brightness"}`. Use one to three panels, or
+glass and water look dull. Keep the sky colours dim and calm, so that the tank stands out.
+
+**camera**: `position`, `target`, `fov` (32 suits a tank), `exposure` (0; +1 doubles the light).
+A tank fills the picture well from `[2.6, 3.0, 9.6]` looking at `[0, 1.35, 0]`.
+
+**lights**, each with `color`, `brightness` (1) and `shadows`:
+
+- `{"type": "sun", "direction": [x, y, z]}`: parallel light, pointing the way it shines. 0.5 to 2.
+- `{"type": "spot", "position", "target", "angle"}`: the usual lamp above a tank. About 3 from 7 units away.
+- `{"type": "lamp", "position"}`: shines all round. 0.3 to 0.8 to soften shadows, less for small glows.
+
+Use one main light with shadows, and one or two weak ones without. For night, use dim blue light rather than none.
+
+**materials** is a list of names, each with:
+
+| Field | Meaning |
+|---|---|
+| `color` | main colour. Natural things are darker and greyer than you expect: soil `#4a3524`, leaf `#4f7d2c` |
+| `roughness` | 0.05 polished, 0.35 waxy leaf, 0.6 wet stone, 0.95 soil |
+| `metallic` | 0, or 1 for metal |
+| `opacity` | below 1 makes a thin clear sheet: glass is 0.03, coloured glass edges 0.55 |
+| `translucency` | light through leaves, petals and jelly: 0.25 to 0.5. Only for thin or soft things |
+| `glow` | shines by itself: 0.05 to 0.5 for glowing mushrooms or crystals, 1 and up for a lamp |
+| `detail` | natural variation: `{"color", "size", "amount", "bump", "stretch"}`. Give it to nearly everything |
+| `cover` | moss or snow on upper sides: `{"color", "amount"}`, amount 0 to 1 |
+
+In `detail`, `color` is what the colour varies towards, `size` is the largest patch in units (bark 0.16, soil 0.22,
+rock 0.5), `amount` is 0 to 1, `bump` is 0 to 1 for surface roughness, and `stretch` lengthens the pattern along each
+axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wooden table.
+
+## Objects
+
+```
+{ "name": "ferns", "shape": {"type": ...}, "material": "fern",
+  "position": [x, y, z], "rotation": [x, y, z], "scale": 1 or [x, y, z],
+  "on": "bank", "scatter": {...}, "roam": {...} }
+```
+
+- **`name`**: give every object its own name. Changes refer to it.
+- **`on`**: the name of a terrain. The height in `position` is then measured from the ground there, so use about -0.03
+  to root a plant, and 0.1 or less for a stone. Without it, the height is from y = 0.
+- **`scatter`**: many random copies around `position`:
+  `{"count", "area": [width, depth], "round", "sizes": [smallest, largest], "tilt": degrees, "heights": [low, high], "seed"}`.
+  `heights` only allows places where the ground is that high, which keeps plants out of water. The area must stay
+  inside the container. Scatter grass, pebbles, ferns and litter: natural scenes have hundreds of small things.
+
+### Shapes
+
+| Type | Fields | Position is |
+|---|---|---|
+| `box` | `size` [x, y, z] | its centre |
+| `sphere` | `radius` | its centre |
+| `cylinder` | `radius`, `top` (radius, for cones), `height` | its centre |
+| `ring` | `radius`, `thickness` | its centre, lying flat |
+| `lathe` | `outline`: [distance from the middle, height] points from bottom to top, `ribs`, `rib_depth` | height 0 of the outline |
+| `tube` | `path`: 3D points, `radius`, `end` (radius), `gnarl` 0 to 1, `seed` | added to the path |
+| `rock` | `size`, `smooth` 0 chiselled to 1 river stone, `seed` | its centre |
+| `terrain` | `size` [width, depth], `round`, `height`, `hills`, `rough`, `seed` | the middle of its base |
+| `tank` | `size`, `thickness` (0.09), `edges` (material for corners and rim) | the middle of its base |
+| `water` | `size`, `round`, `color`, `clear` (how far you can see), `waves` 0 to 1 | the middle of its base |
+| `tree` | `height`, `radius`, `levels` 1 to 4, `branches`, `spread`, `crooked`, `droop`, `leaves`, `leaf` [length, width], `leaf_material`, `seed` | its foot |
+| `plant` | `leaves`, `length`, `width`, `spread`, `bend`, `stem`, `leaflets`, `seed` | its foot |
+| `model` | `file`, `animation` | set by the model |
+
+- **lathe** makes anything round: jars, bowls, pots, mushrooms, cactuses (with `ribs`), bells, shells. For a glass jar
+  give the outline of the outside only, starting at `[0, -0.06]`.
+- **tube** makes driftwood, roots, vines, stems, coral arms and pipes. Give the path at least 4 points, bent unevenly.
+- **terrain** is `height` high where flat. `hills` are `{"at": [x, z], "radius", "height"}`; a negative height makes a
+  hollow. Raise the back and one side, and keep the front low. Make it 0.04 smaller than the inside of a tank.
+- **water** fills up from its base, so use the ground's base height, and a `size` a little smaller than the inside.
+  Ground above its top is a shore. Leave it out for a dry scene. Its colour should be pale; `clear` is 2 to 4.
+- **tree**: 3 levels of 5 or 6 branches with 20 leaves look full. At most 40,000 leaves. Leave out `leaves` for a dead tree.
+  Leaning it with `rotation` a few degrees looks natural.
+- **plant**: grass is 26 leaves of 0.32 x 0.018. A fern has `leaflets` 22, `spread` 70, `bend` 1. A broad plant has 12 leaves
+  of 0.95 x 0.3 with `stem` 0.45. Upright water weed has a small `spread`. A flower is short wide leaves with `spread` 70.
+
+### Things that move
+
+`roam` makes an object, and each scattered copy, travel between random places:
+`{"within": [[lowest corner], [highest corner]], "speed", "turn", "rest", "walk", "clear", "moving", "resting"}`.
+
+- The corners are real positions in the scene, not relative to the object. Keep them 0.2 inside the glass.
+- **Swimmers**: the top corner at least 0.15 below the water surface. Set `on` to the ground, so they keep `clear` of it.
+- **Fliers**: the lowest corner above the plants.
+- **Walkers**: `"walk": true` with `on`. The corner heights then say how high the ground may be where they walk, so
+  start just above the water to keep them dry.
+- `speed` is units each second: snail 0.03, frog 0.25, fish 0.5, butterfly 0.8. `rest` is the longest pause in seconds.
+- `moving` and `resting` name the model's animations. A model that stays put uses `animation` in its shape instead.
+- Glowing dust or fireflies: tiny glowing spheres with `scatter` and `roam`.
+
+## What makes it look real
+
+- One clear subject, off centre, with lower things around it and some empty ground.
+- Three sizes of everything: a few large, some medium, many small.
+- Varied, muted colours from one family, and one small accent.
+- Every natural material has `detail`. Nothing natural is perfectly straight, even or evenly spaced.
+- Things sit in the ground, not on it, and nothing pokes through the glass.

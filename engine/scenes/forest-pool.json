@@ -1,86 +1,75 @@
 {
-  "name": "Forest pool",
-  "description": "A glass tank with a mossy forest bank, a gnarled tree over a clear pool, ferns, pebbles and river stones, lit by a warm lamp from above.",
+  "name": "Rainforest waterfall",
+  "description": "A large glass tank, 120 cm wide, with a two-step waterfall between mossy rocks, a gnarled old tree with orchids and hanging vines, a mossy log over a clear pool with tetras and shrimps, frogs, beetles and a spider on the shore, lamps along the top and fog machines that let mist creep over the ground.",
   "sky": {
-    "top": "#39433f", "horizon": "#55594f", "ground": "#15130f", "brightness": 1.0,
-    "panels": [
-      { "direction": [-1.0, 0.7, 0.5], "size": [50, 70], "color": "#dfe9f2", "brightness": 2.2 },
-      { "direction": [0.2, 1.0, 0.1], "size": [70, 30], "color": "#fff0d8", "brightness": 3.0 }
-    ]
+    "picture": "skies/forest.jpg", "turn": 20, "repeat": 3, "brightness": 1.5,
+    "panels": [{"direction": [-1.0, 0.8, 0.5], "size": [50, 60], "color": "#dfe9f2", "brightness": 1.6}, {"direction": [0.2, 1.0, 0.1], "size": [90, 24], "color": "#fff0d8", "brightness": 3.0}]
   },
-  "camera": { "position": [2.6, 3.0, 9.6], "target": [0.0, 1.35, 0.0], "fov": 32, "exposure": 0.45 },
+  "camera": {"position": [1.6, 3.7, 16.2], "target": [0.0, 2.7, 0.0], "fov": 30, "exposure": 0.75, "vivid": 1.25},
   "lights": [
-    { "type": "spot", "position": [1.2, 7.5, 2.2], "target": [-0.2, 0.6, 0.0], "angle": 72, "color": "#ffe3bd", "brightness": 3.0 },
-    { "type": "lamp", "position": [-5.0, 4.0, 4.5], "color": "#bcd4ea", "brightness": 0.6 }
+    {"type": "spot", "position": [-3.0, 6.6, 1.3], "target": [-2.6, 0.8, -0.2], "angle": 104, "color": "#ffe6c4", "brightness": 2.0},
+    {"type": "spot", "position": [3.2, 6.6, 1.5], "target": [2.8, 0.8, -0.2], "angle": 104, "color": "#fff0dc", "brightness": 2.0}
   ],
   "materials": {
-    "glass": { "color": "#cfe6dc", "opacity": 0.03, "roughness": 0.05 },
-    "glass edge": { "color": "#6fa58d", "opacity": 0.55, "roughness": 0.15 },
-    "soil": {
-      "color": "#4a3524", "roughness": 0.95,
-      "detail": { "color": "#231810", "size": 0.22, "amount": 0.9, "bump": 0.7 },
-      "cover": { "color": "#4f6f22", "amount": 0.45 }
-    },
-    "stone": {
-      "color": "#7b7a72", "roughness": 0.85,
-      "detail": { "color": "#45443f", "size": 0.5, "amount": 0.9, "bump": 0.6 },
-      "cover": { "color": "#55762a", "amount": 0.42 }
-    },
-    "pebble": {
-      "color": "#8d8374", "roughness": 0.6,
-      "detail": { "color": "#4c443b", "size": 0.35, "amount": 1.0, "bump": 0.15 }
-    },
-    "bark": {
-      "color": "#5d4836", "roughness": 0.95,
-      "detail": { "color": "#2a1f17", "size": 0.16, "amount": 1.0, "bump": 0.9, "stretch": [1, 4, 1] },
-      "cover": { "color": "#4d6b24", "amount": 0.5 }
-    },
-    "leaf": { "color": "#4f7d2c", "roughness": 0.5, "translucency": 0.4, "detail": { "color": "#86a344", "size": 0.5, "amount": 0.5 } },
-    "fern": { "color": "#3f7a2a", "roughness": 0.55, "translucency": 0.4, "detail": { "color": "#7fae48", "size": 0.8, "amount": 0.5 } },
-    "broad leaf": { "color": "#2f6a35", "roughness": 0.35, "translucency": 0.25, "detail": { "color": "#5b9446", "size": 0.6, "amount": 0.5 } },
-    "grass": { "color": "#5c8c33", "roughness": 0.55, "translucency": 0.4 },
-    "table": { "color": "#4b3323", "roughness": 0.45, "detail": { "color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.08, "stretch": [9, 1, 1] } }
+    "glass": {"color": "#cfe6dc", "opacity": 0.03, "roughness": 0.05},
+    "glass edge": {"color": "#6fa58d", "opacity": 0.55, "roughness": 0.15},
+    "black": {"color": "#0b0c0d", "roughness": 0.42},
+    "lamp": {"color": "#fff1d6", "glow": 5.0},
+    "soil": {"texture": {"name": "brown_mud_leaves_01", "size": 1.6}, "color": "#d8c4ae", "cover": {"amount": 0.42, "color": "#8fb765", "texture": {"name": "forrest_ground_01", "size": 1.3}}, "steep": {"amount": 0.55, "color": "#b9b2a4", "texture": {"name": "mossy_rock", "size": 1.8}}},
+    "bark": {"texture": {"name": "bark_willow", "size": 0.8}, "color": "#e6d2bd", "cover": {"amount": 0.42, "color": "#86b356", "texture": {"name": "forrest_ground_01", "size": 0.8}}},
+    "leaf": {"color": "#4c8a22", "roughness": 0.45, "translucency": 0.45, "detail": {"color": "#8fbf3a", "size": 0.5, "amount": 0.6}},
+    "table": {"color": "#4b3323", "roughness": 0.35, "detail": {"color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.06, "stretch": [9, 1, 1]}}
   },
   "objects": [
-    { "name": "table", "shape": { "type": "box", "size": [40, 0.4, 14] }, "position": [0, -0.3, 0], "material": "table" },
-    { "name": "tank", "shape": { "type": "tank", "size": [6.4, 3.5, 3.2], "thickness": 0.09, "edges": "glass edge" }, "material": "glass" },
-    {
-      "name": "bank", "material": "soil",
-      "shape": {
-        "type": "terrain", "size": [6.36, 3.16], "height": 0.45, "rough": 0.16, "seed": 4,
-        "hills": [
-          { "at": [-2.6, -0.6], "radius": 2.9, "height": 1.25 },
-          { "at": [-0.6, -1.7], "radius": 1.9, "height": 0.75 },
-          { "at": [3.4, -1.5], "radius": 1.7, "height": 0.85 },
-          { "at": [1.3, 0.5], "radius": 1.6, "height": -0.3 }
-        ]
-      }
-    },
-    { "name": "pool", "shape": { "type": "water", "size": [6.34, 0.88, 3.14], "color": "#7fc4b4", "clear": 2.6, "waves": 0.35 } },
-
-    { "name": "old tree", "on": "bank", "position": [-1.35, -0.1, -0.35], "rotation": [0, 150, -8], "material": "bark",
-      "shape": { "type": "tree", "height": 2.0, "radius": 0.18, "levels": 3, "branches": 6, "spread": 50, "crooked": 0.42, "droop": 0.05,
-                 "leaves": 22, "leaf": [0.15, 0.075], "leaf_material": "leaf", "seed": 11 } },
-    { "name": "driftwood", "material": "bark",
-      "shape": { "type": "tube", "path": [[-1.3, 1.25, 0.45], [-0.4, 1.12, 0.75], [0.5, 0.75, 0.75], [1.3, 0.35, 0.95]], "radius": 0.17, "end": 0.06, "gnarl": 0.8, "seed": 5 } },
-    { "name": "big stone", "on": "bank", "position": [0.35, 0.1, -0.75], "material": "stone", "shape": { "type": "rock", "size": [1.3, 1.0, 0.95], "smooth": 0.25, "seed": 21 } },
-    { "name": "side stone", "on": "bank", "position": [2.45, 0.1, -0.65], "rotation": [0, 60, 0], "material": "stone", "shape": { "type": "rock", "size": [1.1, 1.2, 0.8], "smooth": 0.15, "seed": 8 } },
-    { "name": "front stone", "on": "bank", "position": [-1.05, 0.03, 1.0], "material": "stone", "shape": { "type": "rock", "size": [0.7, 0.45, 0.55], "smooth": 0.4, "seed": 33 } },
-    { "name": "pebbles", "on": "bank", "position": [0.8, 0.0, 0.3], "material": "pebble",
-      "shape": { "type": "rock", "size": [0.16, 0.1, 0.13], "smooth": 1.0, "seed": 40 },
-      "scatter": { "count": 420, "area": [4.6, 2.4], "sizes": [0.4, 1.6], "tilt": 20, "heights": [0.0, 0.95], "seed": 2 } },
-
-    { "name": "ferns", "on": "bank", "position": [-1.2, -0.03, -0.3], "material": "fern",
-      "shape": { "type": "plant", "leaves": 15, "length": 0.75, "width": 0.24, "spread": 72, "bend": 1.0, "stem": 0.15, "leaflets": 22, "seed": 3 },
-      "scatter": { "count": 11, "area": [3.8, 2.4], "sizes": [0.6, 1.25], "tilt": 8, "heights": [1.0, 2.4], "seed": 9 } },
-    { "name": "side ferns", "on": "bank", "position": [2.45, -0.03, -1.05], "material": "fern",
-      "shape": { "type": "plant", "leaves": 13, "length": 0.8, "width": 0.24, "spread": 70, "bend": 1.0, "stem": 0.15, "leaflets": 22, "seed": 13 },
-      "scatter": { "count": 4, "area": [0.6, 0.6], "sizes": [0.8, 1.2], "tilt": 8, "heights": [0.8, 2.4], "seed": 4 } },
-    { "name": "broad plants", "on": "bank", "position": [-0.4, -0.03, -1.2], "material": "broad leaf",
-      "shape": { "type": "plant", "leaves": 12, "length": 0.95, "width": 0.3, "spread": 58, "bend": 0.9, "stem": 0.45, "seed": 5 },
-      "scatter": { "count": 5, "area": [5.0, 0.6], "sizes": [0.7, 1.25], "tilt": 8, "heights": [0.95, 2.4], "seed": 6 } },
-    { "name": "grass", "on": "bank", "position": [-0.6, -0.02, 0.0], "material": "grass",
-      "shape": { "type": "plant", "leaves": 26, "length": 0.32, "width": 0.018, "spread": 48, "bend": 0.7, "seed": 7 },
-      "scatter": { "count": 90, "area": [5.0, 2.5], "sizes": [0.5, 1.3], "tilt": 8, "heights": [0.92, 2.4], "seed": 12 } }
+    {"name": "table", "shape": {"type": "box", "size": [60, 0.4, 22]}, "position": [0, -0.42, 0], "material": "table"},
+    {"name": "tank", "shape": {"type": "tank", "size": [12.0, 5.9, 5.2], "thickness": 0.12, "edges": "glass edge", "frame": "black"}, "material": "glass"},
+    {"name": "lamp housing", "shape": {"type": "box", "size": [11.4, 0.16, 0.7]}, "position": [0, 6.12, 0.9], "material": "black"},
+    {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [-3.7, 6.03, 0.9], "material": "lamp"},
+    {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [0, 6.03, 0.9], "material": "lamp"},
+    {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [3.7, 6.03, 0.9], "material": "lamp"},
+    {"name": "bank", "material": "soil", "shape": {"type": "terrain", "size": [11.96, 5.16], "height": 0.45, "rough": 0.2, "seed": 4,
+      "hills": [{"at": [-5.0, -1.2], "radius": 4.2, "height": 1.9}, {"at": [-1.2, -3.0], "radius": 3.0, "height": 1.35}, {"at": [5.2, -2.2], "radius": 3.6, "height": 1.5}, {"at": [5.8, 1.6], "radius": 1.9, "height": 1.1}, {"at": [0.9, 0.9], "radius": 2.6, "height": -0.4}],
+      "shelves": [{"at": [3.9, -0.75], "size": [2.7, 2.1], "height": 2.05, "turn": -6}, {"at": [4.4, -1.85], "size": [3.1, 1.5], "height": 3.05, "turn": 4}],
+      "streams": [{"path": [[4.7, -2.3], [4.4, -1.6], [4.2, -0.9], [3.8, -0.2], [3.5, 0.5], [3.0, 1.1]], "width": 1.15, "depth": 0.12}]}},
+    {"name": "pool", "shape": {"type": "water", "size": [11.94, 1.28, 5.14], "color": "#7fc4b4", "clear": 3.6, "waves": 0.2, "springs": [{"at": [4.6, -2.15], "flow": 0.13}]}},
+    {"name": "old tree", "on": "bank", "position": [-3.5, -0.02, -1.0], "rotation": [0, -8, 0], "scale": 1.32, "shape": {"type": "model", "file": "library/old-tree.glb", "parts": ["a"]}},
+    {"name": "log bridge", "position": [-0.9, 1.12, 1.0], "rotation": [0, -12, -9], "scale": 1.45, "shape": {"type": "model", "file": "library/trunks.glb", "parts": ["a"]}},
+    {"name": "sunken wood", "on": "bank", "position": [0.7, 0.0, 0.4], "rotation": [0, 70, 0], "scale": 1.35, "shape": {"type": "model", "file": "library/trunks.glb", "parts": ["d"]}},
+    {"name": "stump", "on": "bank", "position": [-5.0, -0.03, 0.5], "rotation": [0, 40, 0], "scale": 0.95, "shape": {"type": "model", "file": "library/trunks.glb", "parts": ["c"]}},
+    {"name": "hollow log", "on": "bank", "position": [-0.6, -0.04, -1.75], "rotation": [0, 25, 0], "scale": 1.2, "shape": {"type": "model", "file": "library/trunks.glb", "parts": ["b"]}},
+    {"name": "upper left rock", "on": "bank", "position": [2.75, -0.25, -1.75], "rotation": [0, 30, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/mossy-rocks.glb", "parts": ["e"]}},
+    {"name": "upper right rock", "on": "bank", "position": [5.55, -0.3, -1.3], "rotation": [0, 75, 0], "scale": 1.6, "shape": {"type": "model", "file": "library/mossy-rocks.glb", "parts": ["g"]}},
+    {"name": "lower left rock", "on": "bank", "position": [2.35, -0.1, 0.1], "rotation": [0, 200, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/mossy-rocks.glb", "parts": ["b"]}},
+    {"name": "lower right rock", "on": "bank", "position": [4.95, -0.15, 0.55], "rotation": [0, 120, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/mossy-rocks.glb", "parts": ["e"]}},
+    {"name": "front stone", "on": "bank", "position": [-2.6, -0.05, 1.8], "rotation": [0, 200, 0], "scale": 1.0, "shape": {"type": "model", "file": "library/mossy-rocks.glb", "parts": ["g"]}},
+    {"name": "ledge", "on": "bank", "position": [2.75, -0.25, 0.55], "rotation": [0, 20, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/ledges.glb", "parts": ["b"]}},
+    {"name": "ledge", "on": "bank", "position": [4.55, -0.12, 1.15], "rotation": [0, -25, 0], "scale": 1.4, "shape": {"type": "model", "file": "library/ledges.glb", "parts": ["d"]}},
+    {"name": "ledge", "on": "bank", "position": [1.9, -0.1, -1.6], "rotation": [0, 50, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/ledges.glb", "parts": ["e"]}},
+    {"name": "ledge", "on": "bank", "position": [5.45, -0.1, 0.1], "rotation": [0, 100, 0], "scale": 1.5, "shape": {"type": "model", "file": "library/ledges.glb", "parts": ["a"]}},
+    {"name": "shore stones", "on": "bank", "position": [0.0, -0.03, 0.2], "scatter": {"count": 22, "area": [11, 4.6], "sizes": [0.25, 0.7], "tilt": 12, "lie": true, "heights": [0.5, 1.6], "seed": 3}, "shape": {"type": "model", "file": "library/mossy-rocks.glb"}},
+    {"name": "pebbles", "on": "bank", "loose": true, "position": [0.6, 0.03, 0.4], "scatter": {"count": 420, "area": [9.4, 4.6], "sizes": [0.4, 1.5], "tilt": 15, "lie": true, "heights": [0.0, 1.35], "seed": 2}, "shape": {"type": "model", "file": "library/river-stones.glb"}},
+    {"name": "ferns", "on": "bank", "position": [0, -0.02, -0.5], "scatter": {"count": 22, "area": [11.4, 4.0], "sizes": [0.9, 1.6], "tilt": 4, "heights": [1.4, 3.4], "seed": 9}, "shape": {"type": "model", "file": "library/fern.glb"}},
+    {"name": "calathea", "on": "bank", "position": [-0.5, -0.02, -1.7], "scatter": {"count": 13, "area": [10.8, 1.5], "sizes": [1.0, 1.7], "tilt": 4, "heights": [1.35, 3.4], "seed": 6}, "shape": {"type": "model", "file": "library/calathea.glb", "parts": ["a", "b", "c"]}},
+    {"name": "anthurium", "on": "bank", "position": [0, -0.02, -0.6], "scatter": {"count": 8, "area": [11, 3.4], "sizes": [0.9, 1.4], "tilt": 4, "heights": [1.4, 3.4], "seed": 23}, "shape": {"type": "model", "file": "library/anthurium.glb"}},
+    {"name": "wildflowers", "on": "bank", "position": [-1.0, -0.02, 0.2], "scatter": {"count": 16, "area": [9.0, 3.6], "sizes": [0.8, 1.3], "tilt": 5, "heights": [1.4, 3.2], "seed": 5}, "shape": {"type": "model", "file": "library/periwinkle.glb"}},
+    {"name": "orchids", "on": "bank", "position": [-2.6, -0.02, 0.35], "scale": 1.15, "rotation": [0, 20, 0], "shape": {"type": "model", "file": "library/orchid.glb", "parts": ["b"]}},
+    {"name": "orchids", "on": "bank", "position": [-4.3, -0.02, 0.2], "scale": 1.1, "rotation": [0, -30, 0], "shape": {"type": "model", "file": "library/orchid.glb", "parts": ["a"]}},
+    {"name": "orchids", "on": "bank", "position": [2.9, -0.02, -1.0], "scale": 1.05, "rotation": [0, 10, 0], "shape": {"type": "model", "file": "library/orchid.glb", "parts": ["c"]}},
+    {"name": "vines", "position": [2.62, 2.12, -0.05], "scale": 0.95, "shape": {"type": "model", "file": "library/vines.glb", "parts": ["b"]}},
+    {"name": "vines", "position": [3.0, 3.1, -1.02], "scale": 0.9, "shape": {"type": "model", "file": "library/vines.glb", "parts": ["c"]}},
+    {"name": "vines", "position": [-1.35, 4.0, -0.75], "scale": 1.0, "shape": {"type": "model", "file": "library/vines.glb", "parts": ["a"]}},
+    {"name": "vines", "position": [-2.3, 4.3, -0.9], "scale": 1.0, "rotation": [0, 140, 0], "shape": {"type": "model", "file": "library/vines.glb", "parts": ["d"]}},
+    {"name": "water plants", "on": "bank", "position": [-0.4, -0.02, -0.4], "scatter": {"count": 26, "area": [6.4, 3.2], "sizes": [0.8, 1.35], "tilt": 4, "heights": [0.0, 0.75], "seed": 17}, "shape": {"type": "model", "file": "library/water-plants.glb"}},
+    {"name": "moss", "on": "bank", "position": [0, -0.02, 0.0], "scatter": {"count": 170, "area": [11.6, 4.8], "sizes": [0.6, 1.6], "lie": true, "heights": [1.33, 3.4], "seed": 12}, "shape": {"type": "model", "file": "library/moss.glb"}},
+    {"name": "clover", "on": "bank", "position": [-0.6, -0.01, 0.0], "scatter": {"count": 110, "area": [11.0, 4.6], "sizes": [0.8, 1.4], "tilt": 6, "heights": [1.36, 3.2], "seed": 14}, "shape": {"type": "model", "file": "library/clover.glb"}},
+    {"name": "grass", "on": "bank", "position": [-0.4, -0.02, 0.1], "scatter": {"count": 46, "area": [11.0, 4.6], "sizes": [0.5, 1.0], "tilt": 6, "heights": [1.33, 2.4], "seed": 15}, "shape": {"type": "model", "file": "library/grass.glb"}},
+    {"name": "fog machine", "on": "bank", "material": "black", "position": [-5.4, 0.0, -2.0], "rotation": [25, 40, 0], "shape": {"type": "mister", "amount": 1.0, "speed": 1.0, "lasts": 13}},
+    {"name": "fog machine", "on": "bank", "material": "black", "position": [1.5, 0.0, -2.2], "rotation": [30, -40, 0], "shape": {"type": "mister", "amount": 0.9, "speed": 1.0, "lasts": 12, "runs": [16, 9]}},
+    {"name": "tetras", "on": "bank", "shape": {"type": "model", "file": "fish.glb"}, "scale": 0.85, "scatter": {"count": 16, "area": [1, 1], "sizes": [0.8, 1.15], "seed": 31}, "roam": {"within": [[-1.6, 0.25, -1.2], [3.2, 1.08, 2.2]], "speed": 0.38, "turn": 110, "rest": 3, "clear": 0.14, "stride": 4.8, "moving": "swim", "resting": "idle"}},
+    {"name": "shrimps", "on": "bank", "scale": 0.8, "scatter": {"count": 4, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 19}, "roam": {"within": [[-1.4, 0.2, 0.2], [3.0, 0.6, 2.2]], "speed": 0.16, "turn": 80, "rest": 8, "clear": 0.07, "moving": "swim", "resting": "idle"}, "shape": {"type": "model", "file": "shrimp.glb"}},
+    {"name": "beetles", "on": "bank", "scale": 1.0, "scatter": {"count": 2, "area": [1, 1], "sizes": [0.9, 1.1], "seed": 21}, "roam": {"within": [[-5.2, 1.35, -0.4], [-1.6, 2.6, 2.0]], "speed": 0.2, "turn": 200, "rest": 6, "walk": true, "stride": 0.41, "moving": "walk", "resting": "idle", "feet": ["meso_tarsus_1.L_5", "meso_tarsus_1.R_15", "meta_tarsus_1.L_25", "meta_tarsus_1.R_35", "pro_tarsus_1.L_85", "pro_tarsus_1.R_95"]}, "shape": {"type": "model", "file": "beetle.glb"}},
+    {"name": "spider", "on": "bank", "scale": 0.95, "scatter": {"count": 1, "area": [1, 1], "seed": 22}, "roam": {"within": [[3.6, 1.35, 0.3], [5.7, 2.6, 2.2]], "speed": 0.4, "turn": 200, "rest": 6, "walk": true, "stride": 0.61, "moving": "walk_fast", "resting": "idle", "feet": ["LegSegmentF.L.001_end_085", "LegSegmentF.L.002_end_086", "LegSegmentF.L.003_end_087", "LegSegmentF.L.004_end_088", "LegSegmentF.R.001_end_092", "LegSegmentF.R.002_end_093", "LegSegmentF.R.003_end_094", "LegSegmentF.R.004_end_095"]}, "shape": {"type": "model", "file": "spider.glb"}},
+    {"name": "frogs", "on": "bank", "shape": {"type": "model", "file": "frog.glb"}, "scale": 0.95, "scatter": {"count": 5, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 8}, "roam": {"within": [[-5.4, 1.1, -0.6], [5.4, 2.3, 2.3]], "speed": 0.5, "turn": 240, "rest": 9, "hop": {"length": 0.95, "height": 0.24, "seconds": 1.0}, "moving": "hop", "resting": "idle", "swimming": "swim", "feet": ["wrist-1", "wrist1", "ankle-1", "ankle1"]}},
+    {"name": "butterflies", "shape": {"type": "model", "file": "butterfly.glb"}, "scale": 0.8, "scatter": {"count": 3, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 4}, "roam": {"within": [[-4.0, 3.0, -1.2], [2.6, 5.0, 2.0]], "speed": 0.9, "turn": 150, "rest": 0.5, "moving": "fly", "resting": "fly"}}
   ]
 }

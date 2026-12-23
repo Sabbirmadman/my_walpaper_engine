@@ -1,23 +1,79 @@
-//! Moves things around by themselves: swimming, walking, crawling or flying
-//! between random places in an area, and playing the animations in their files.
+//! Moves animals around by themselves. Each has a real body: it decides where to
+//! go, and physics decides what happens. So animals never enter stones or each
+//! other, fall when there is nothing under them, and float or swim in water.
+
+use std::time::Duration;
 
 use bevy::{gltf::Gltf, prelude::*, world_serialization::WorldInstanceReady};
+use rapier3d::prelude::RigidBodyHandle;
 
 use crate::{
-    scene::{Roam, Terrain},
-    shapes::{self, Random},
+    legs::Legs,
+    physics::{ANIMAL, Build, FIXED, LOOSE, Physics},
+    scene::{Hop, Roam},
+    shapes::Random,
+    soil::Soil,
+    water::Pool,
 };
 
-/// Moves an object around. The object's own size and shape don't matter here.
+/// Moves an object around. Its transform is the place where it stands, or the
+/// middle of something that swims or flies.
 #[derive(Component)]
 pub struct Roamer {
     roam: Roam,
-    ground: Option<(Terrain, Vec3)>,
+    kind: Kind,
+    pub body: RigidBodyHandle,
+    pub build: Build,
+    /// From nose to tail.
+    length: f32,
+    /// From side to side.
+    wide: f32,
     random: Random,
     goal: Vec3,
+    pub facing: Quat,
     speed: f32,
     /// Seconds left to rest.
     rest: f32,
+    doing: Doing,
+    /// Leaps so far, which tells the animation when to start one.
+    leaps: u32,
+    /// Where it was when it last got on, and how long ago that is.
+    got_to: (Vec3, f32),
+    in_water: bool,
+    /// Seconds since it was last on top of something.
+    aloft: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Walks,
+    Hops(Hop),
+    Swims,
+    Flies,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Doing {
+    Going,
+    /// Pulled along by the arms and legs, in water it can't stand in.
+    Paddling,
+    /// Part of the crouch that has passed, from 0 to 1.
+    Crouching(f32),
+    /// Seconds in the air, and how long it should take.
+    Flying(f32, f32),
+    Landing(f32),
+}
+
+/// The parts of the hopping animation at which the feet leave the ground and
+/// touch it again.
+const TAKE_OFF: f32 = 0.25;
+const LANDING: f32 = 0.75;
+
+/// What an animal can feel and see.
+pub struct Around<'a> {
+    pub physics: &'a mut Physics,
+    pub soil: Option<&'a Soil>,
+    pub pool: &'a mut Pool,
 }
 
 /// The names of the animations to play while moving and while resting.
@@ -26,6 +82,7 @@ pub struct Clips {
     file: Handle<Gltf>,
     moving: Option<String>,
     resting: Option<String>,
+    swimming: Option<String>,
 }
 
 /// On the part of a model that plays, once it has loaded.
@@ -34,157 +91,544 @@ struct Playing {
     owner: Entity,
     moving: AnimationNodeIndex,
     resting: AnimationNodeIndex,
+    swimming: AnimationNodeIndex,
     now: Option<AnimationNodeIndex>,
+    /// Length of the moving animation in seconds.
+    seconds: f32,
+    leaps: u32,
 }
 
 pub struct RoamPlugin;
 
 impl Plugin for RoamPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (travel, animate).chain());
+        app.add_systems(Update, animate.after(crate::nature::live));
     }
 }
 
+fn turned_to(way: Vec3) -> Quat {
+    Transform::default().looking_to(-way, Vec3::Y).rotation
+}
+
 impl Roamer {
-    pub fn new(roam: &Roam, ground: Option<(&Terrain, Vec3)>, seed: u32) -> Self {
+    /// `size` is the model's, as it stands in the scene.
+    pub fn new(roam: &Roam, size: Vec3, around: &mut Around, seed: u32) -> Self {
+        let [low, high] = roam.within;
+        let middle = (low + high) / 2.0;
+        let kind = match roam.hop {
+            Some(hop) => Kind::Hops(hop),
+            None if roam.walk => Kind::Walks,
+            None if around.pool.level(middle.x, middle.z).is_some_and(|level| middle.y < level) => {
+                Kind::Swims
+            }
+            None => Kind::Flies,
+        };
+        let build = Build::new(size);
+        let mut random = Random::new(seed);
+        let facing = Quat::from_rotation_y(random.between(0.0, std::f32::consts::TAU));
+        let rest = random.between(0.0, roam.rest);
+        let body = around.physics.add_animal(build, middle);
         let mut roamer = Self {
             roam: roam.clone(),
-            ground: ground.map(|(terrain, at)| (terrain.clone(), at)),
-            random: Random::new(seed),
-            goal: Vec3::ZERO,
+            kind,
+            body,
+            build,
+            length: size.z.max(0.001),
+            // Some are modelled with their legs stretched far out.
+            wide: size.x.min(size.z * 1.2),
+            random,
+            goal: middle,
+            facing,
             speed: 0.0,
-            rest: 0.0,
+            rest,
+            doing: Doing::Going,
+            leaps: 0,
+            got_to: (middle, 0.0),
+            in_water: kind == Kind::Swims,
+            aloft: 0.0,
         };
-        roamer.rest = roamer.random.between(0.0, roam.rest);
-        roamer.goal = roamer.somewhere();
+        let start = roamer.somewhere(around, None);
+        let body = around.physics.body_mut(body);
+        body.set_translation(start, true);
+        body.set_rotation(facing, true);
+        roamer.goal = start;
         roamer
     }
 
-    pub fn start(&mut self) -> Transform {
-        let at = self.somewhere();
-        let around = self.random.between(0.0, std::f32::consts::TAU);
-        Transform::from_translation(at).with_rotation(Quat::from_rotation_y(around))
+    fn on_foot(&self) -> bool {
+        matches!(self.kind, Kind::Walks | Kind::Hops(_))
     }
 
-    fn height(&self, x: f32, z: f32) -> Option<f32> {
-        self.ground.as_ref().map(|(terrain, at)| at.y + shapes::ground_height(terrain, x - at.x, z - at.z))
+    /// From the middle of the body down to where the model stands.
+    fn foot(&self) -> f32 {
+        if self.on_foot() { self.build.radius } else { 0.0 }
     }
 
-    /// A random place that is allowed: on the ground for walkers, and clear of
-    /// it for everything else.
-    fn somewhere(&mut self) -> Vec3 {
+    /// Whether deep water makes it swim. What lives in both just walks on.
+    fn floats(&self, level: f32) -> bool {
+        matches!(self.kind, Kind::Hops(_)) || self.kind == Kind::Walks && self.roam.within[0].y > level
+    }
+
+    /// A free place to go, as the middle of the body. With `from`, one that it
+    /// can go to in a straight line.
+    fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
         let [low, high] = self.roam.within;
-        let mut best = (low + high) / 2.0;
+        let mut best = from;
         for _ in 0..40 {
-            let at = Vec3::new(
+            let mut at = Vec3::new(
                 self.random.between(low.x, high.x),
                 self.random.between(low.y, high.y),
                 self.random.between(low.z, high.z),
             );
-            match self.height(at.x, at.z) {
-                Some(ground) if self.roam.walk => {
-                    best = at.with_y(ground);
-                    if (low.y..=high.y).contains(&ground) {
-                        break;
+            if self.on_foot() {
+                let reach = high.y - low.y + 1.0;
+                let Some(ground) = around.physics.below(at.with_y(high.y + 0.4), reach, FIXED) else {
+                    continue;
+                };
+                let soil = around.soil.map_or(ground.height, |soil| soil.height(at.x, at.z));
+                // Stones will do, but nothing up in a tree.
+                if ground.up.y < 0.7
+                    || ground.height < low.y
+                    || ground.height > high.y
+                    || ground.height - soil > 0.45
+                {
+                    continue;
+                }
+                at.y = ground.height + self.build.radius * 1.15 / ground.up.y;
+            } else {
+                let floor = around.physics.below(at.with_y(high.y), high.y - low.y + 3.0, FIXED);
+                if floor.is_some_and(|floor| at.y < floor.height + self.build.radius + self.roam.clear) {
+                    continue;
+                }
+                if self.kind == Kind::Swims {
+                    let level = around.pool.level(at.x, at.z);
+                    if level.is_none_or(|level| at.y > level - self.build.radius * 1.4) {
+                        continue;
                     }
                 }
-                Some(ground) if at.y < ground + self.roam.clear => {}
-                _ => return at,
+            }
+            if !around.physics.fits(self.build, at, self.facing, Some(self.body)) {
+                continue;
+            }
+            best = Some(at);
+            let Some(from) = from else { break };
+            if self.on_foot() {
+                break;
+            }
+            // Stops short of what is in the way.
+            let clear = around.physics.clear_way(self.build, from, at);
+            let near = from.lerp(at, (clear - 0.05).max(0.0));
+            if near.distance(from) > self.build.radius * 4.0 {
+                best = Some(near);
+                break;
             }
         }
-        best
+        best.unwrap_or((low + high) / 2.0)
+    }
+
+    fn turn_to(&mut self, way: Vec3, seconds: f32) {
+        if let Some(way) = way.try_normalize() {
+            let most = self.roam.turn.to_radians() * seconds;
+            self.facing = self.facing.rotate_towards(turned_to(way), most);
+        }
+    }
+
+    fn next_goal(&mut self, around: &Around, at: Vec3) {
+        self.goal = self.somewhere(around, Some(at));
+        self.got_to = (at, 0.0);
+    }
+
+    /// Whether it has been held up for a while.
+    fn held_up(&mut self, at: Vec3, seconds: f32) -> bool {
+        let (from, waited) = self.got_to;
+        if at.distance(from) > self.build.radius * 1.5 {
+            self.got_to = (at, 0.0);
+            return false;
+        }
+        self.got_to.1 = waited + seconds;
+        self.got_to.1 > 1.2
+    }
+
+    /// Decides what to do for one step, and gives the body that speed.
+    pub fn act(&mut self, around: &mut Around, seconds: f32) {
+        let body = around.physics.body(self.body);
+        let (at, speed) = (body.translation(), body.linvel());
+        let [low, high] = self.roam.within;
+        let lost = !at.is_finite() || at.y < low.y - 3.0 || at.y > high.y + 6.0;
+        if lost || (at.xz() - at.xz().clamp(low.xz() - 1.0, high.xz() + 1.0)).length() > 0.5 {
+            let start = self.somewhere(around, None);
+            let body = around.physics.body_mut(self.body);
+            body.set_translation(start, true);
+            body.set_linvel(Vec3::ZERO, true);
+            return;
+        }
+        let level = around.pool.level(at.x, at.z);
+        let under = level.map_or(-1.0, |level| level - (at.y - self.build.radius));
+        self.touch_water(around, at, speed, under);
+
+        let (wanted, weight, quick) = match self.kind {
+            Kind::Swims if level.is_none_or(|level| at.y > level + self.build.radius * 0.4) => {
+                // Out of the water: all a fish can do is flap.
+                self.rest -= seconds;
+                let below = around.physics.below(at, self.build.radius * 1.6, FIXED);
+                if self.rest < 0.0 && below.is_some() {
+                    self.rest = self.random.between(0.3, 1.2);
+                    let way = self.random.between(0.0, std::f32::consts::TAU);
+                    let push = Vec3::new(way.cos() * 0.5, 1.6, way.sin() * 0.5);
+                    around.physics.body_mut(self.body).set_linvel(push, true);
+                }
+                (None, 1.0, 0.0)
+            }
+            Kind::Swims | Kind::Flies => (Some(self.glide(around, at, level, seconds)), 0.0, 7.0),
+            Kind::Walks | Kind::Hops(_) => {
+                let deep = level.is_some_and(|level| self.floats(level)) && under > self.build.radius * 1.5;
+                let rising = matches!(self.doing, Doing::Flying(..)) && speed.y > 0.0;
+                if deep && !rising {
+                    self.paddle(around, at, speed, level.unwrap_or(at.y), seconds)
+                } else {
+                    if self.doing == Doing::Paddling {
+                        self.doing = Doing::Going;
+                        self.rest = self.rest.min(0.3);
+                    }
+                    match self.kind {
+                        Kind::Hops(hop) => self.hop(hop, around, at, seconds),
+                        _ => self.walk(around, at, seconds),
+                    }
+                }
+            }
+        };
+        let off = around.physics.standing_on_animal(self.body);
+        let still = wanted.is_none_or(|wanted| wanted.length() < 0.01) && off.is_none();
+        around.physics.grip(self.body, if still && self.on_foot() { 1.2 } else { 0.0 });
+        let facing = self.facing;
+        let body = around.physics.body_mut(self.body);
+        body.set_gravity_scale(weight, true);
+        body.set_rotation(facing, true);
+        if let Some(wanted) = wanted {
+            // On foot, gravity looks after up and down.
+            let wanted = if weight > 0.0 { wanted.with_y(speed.y) } else { wanted };
+            body.set_linvel(speed.lerp(wanted, 1.0 - (-quick * seconds).exp()), true);
+        }
+        if let Some(off) = off {
+            // Nobody stays sitting on somebody else.
+            body.set_linvel(off * 0.7 + Vec3::Y * speed.y, true);
+        }
+    }
+
+    fn touch_water(&mut self, around: &mut Around, at: Vec3, speed: Vec3, under: f32) {
+        let radius = self.build.radius;
+        let inside = under > radius * 0.7;
+        if inside != self.in_water && (under > 0.0 || self.in_water) {
+            self.in_water = inside;
+            let strength = (speed.length() * 0.012).min(0.05) * (radius / 0.08).min(1.5);
+            around.pool.splash(at.x, at.z, radius * 1.3, strength);
+        }
+        // What moves just below the surface leaves a wake.
+        let near = under > 0.0 && under < radius * 3.0;
+        if near && speed.xz().length() > 0.1 {
+            let ahead = at.xz() + speed.xz().normalize_or_zero() * radius;
+            around.pool.splash(
+                ahead.x,
+                ahead.y,
+                radius,
+                0.0011 * speed.xz().length().min(2.0) * radius / 0.08,
+            );
+        }
+    }
+
+    /// Swimming and flying.
+    fn glide(&mut self, around: &Around, at: Vec3, level: Option<f32>, seconds: f32) -> Vec3 {
+        if self.rest > 0.0 {
+            self.rest -= seconds;
+            self.speed *= (-3.0 * seconds).exp();
+            if self.rest <= 0.0 {
+                self.next_goal(around, at);
+            }
+        } else {
+            self.speed += (self.roam.speed - self.speed) * (1.0 - (-2.0 * seconds).exp());
+        }
+        let to = self.goal - at;
+        if self.moving() {
+            // Slow turners circle a goal they can't reach, so near is enough.
+            if to.length() < (self.roam.speed * 0.6).max(0.08) {
+                self.rest = self.random.between(0.0, self.roam.rest).max(0.001);
+            } else if self.held_up(at, seconds) {
+                self.next_goal(around, at);
+            }
+            // It turns towards the goal, keeping mostly level.
+            let level = to.xz().length() * 0.6;
+            self.turn_to(to.with_y(to.y.clamp(-level, level)), seconds);
+        }
+        let mut wanted = self.facing * Vec3::Z * self.speed;
+        if self.moving() {
+            // What is left of the climb once the body has pitched as far as it will.
+            wanted.y += (to.y - wanted.y).clamp(-0.25, 0.25) * self.speed;
+        }
+        let ground = around.physics.below(at, self.roam.clear + self.build.radius, FIXED);
+        if let Some(ground) = ground {
+            wanted.y += (ground.height + self.build.radius + self.roam.clear - at.y).max(0.0) * 4.0;
+        }
+        match (self.kind, level) {
+            (Kind::Swims, Some(level)) => {
+                wanted.y = wanted.y.min((level - self.build.radius * 1.2 - at.y) * 4.0);
+                let flow = around.pool.flow(at.x, at.z) * 0.5;
+                wanted += Vec3::new(flow.x, 0.0, flow.y);
+            }
+            (_, Some(level)) => wanted.y = wanted.y.max((level + self.build.radius * 2.0 - at.y) * 4.0),
+            _ => {}
+        }
+        wanted
+    }
+
+    fn walk(&mut self, around: &Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
+        if self.rest > 0.0 {
+            self.rest -= seconds;
+            self.speed *= (-6.0 * seconds).exp();
+            if self.rest <= 0.0 {
+                self.next_goal(around, at);
+            }
+            return (Some(Vec3::ZERO), 1.0, 20.0);
+        }
+        let low = self.roam.within[0].y;
+        let reach = self.build.radius + self.build.half + 0.05;
+        let ground = |way: Vec3| {
+            let from = at + way * reach + Vec3::Y * self.build.radius;
+            around.physics.below(from, 1.5, FIXED).map_or(f32::MIN, |ground| ground.height)
+        };
+        let mut to = (self.goal - at).with_y(0.0);
+        // Pushed down where it doesn't belong, it climbs back up first.
+        let astray = ground(Vec3::ZERO) < low - 0.02;
+        if astray {
+            let ways = (0..8).map(|i| Quat::from_rotation_y(i as f32 * 0.785) * Vec3::Z);
+            to = ways.max_by(|&a, &b| ground(a).total_cmp(&ground(b))).unwrap_or(to);
+        }
+        let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+        // It stops at the edge of where it may go, such as a shore, and turns.
+        let edge = !astray && ground(ahead) < low;
+        if astray {
+        } else if to.length() < (self.roam.speed * 0.5).max(self.build.radius) {
+            self.rest = self.random.between(0.0, self.roam.rest).max(0.001);
+        } else if edge && ahead.dot(to.normalize_or_zero()) > 0.95
+            || self.held_up(at, seconds / (1.0 + 0.1 / self.roam.speed))
+        {
+            self.next_goal(around, at);
+        }
+        self.turn_to(to, seconds);
+        if edge {
+            self.speed = 0.0;
+        } else {
+            self.speed += (self.roam.speed - self.speed) * (1.0 - (-3.0 * seconds).exp());
+        }
+        // Its feet hold on, so a slope neither slows it nor makes it slide.
+        match around.physics.below(at, self.build.stands(), FIXED) {
+            Some(ground) if ground.up.y > 0.5 => {
+                let along = ahead.reject_from_normalized(ground.up).normalize_or(ahead);
+                (Some(along * self.speed - ground.up * 0.2), 0.0, 20.0)
+            }
+            _ => (Some(ahead * self.speed), 1.0, 20.0),
+        }
+    }
+
+    /// One moment of an animal that travels in leaps.
+    fn hop(&mut self, hop: Hop, around: &mut Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
+        let stay = (Some(Vec3::ZERO), 1.0, 20.0);
+        let ground = around.physics.below(at, self.build.stands(), FIXED | LOOSE | ANIMAL);
+        self.aloft = if ground.is_some() { 0.0 } else { self.aloft + seconds };
+        let to = (self.goal - at).with_y(0.0);
+        match self.doing {
+            Doing::Going | Doing::Paddling => {
+                self.rest -= seconds;
+                if self.rest <= 0.0 {
+                    if to.length() < hop.length * 0.6 {
+                        self.goal = self.somewhere(around, Some(at));
+                    }
+                    self.doing = Doing::Crouching(0.0);
+                    self.leaps += 1;
+                }
+                stay
+            }
+            Doing::Crouching(part) => {
+                // It turns while it crouches.
+                self.turn_to(to, seconds);
+                let part = part + seconds / (hop.seconds * TAKE_OFF);
+                if part < 1.0 {
+                    self.doing = Doing::Crouching(part);
+                    return stay;
+                }
+                let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+                let wanted =
+                    to.length().max(hop.length * 0.4).min(hop.length) * self.random.between(0.8, 1.0);
+                let Some(land) = self.landing(around, at, ahead * wanted) else {
+                    self.goal = self.somewhere(around, Some(at));
+                    self.doing = Doing::Landing(0.9);
+                    return stay;
+                };
+                // The push that gravity turns into just this arc.
+                let gravity = around.physics.gravity();
+                let far = (land - at).xz().length() / hop.length;
+                let climb = land.y - at.y;
+                let top = (hop.height * far.clamp(0.4, 1.0)).max(climb + 0.08);
+                let up = (2.0 * gravity * top).sqrt();
+                let time = (up + (up * up - 2.0 * gravity * climb).max(0.0).sqrt()) / gravity;
+                let speed = ((land - at) / time).with_y(up);
+                around.physics.body_mut(self.body).set_linvel(speed, true);
+                self.doing = Doing::Flying(0.0, time);
+                (None, 1.0, 0.0)
+            }
+            Doing::Flying(gone, time) => {
+                let gone = gone + seconds;
+                let falling = around.physics.body(self.body).linvel().y <= 0.05;
+                let down =
+                    falling && ground.is_some_and(|ground| at.y - ground.height < self.build.stands() * 0.8);
+                // On an edge there may be nothing right below the middle.
+                self.doing = if down || gone > time * 1.6 + 0.4 {
+                    Doing::Landing(0.0)
+                } else {
+                    Doing::Flying(gone, time)
+                };
+                (None, 1.0, 0.0)
+            }
+            Doing::Landing(part) => {
+                let part = part + seconds / (hop.seconds * (1.0 - LANDING));
+                self.doing = Doing::Landing(part);
+                if part >= 1.0 {
+                    self.doing = Doing::Going;
+                    // Usually a few leaps in a row, and then a longer wait.
+                    let long = self.random.unit() < 0.35;
+                    self.rest = self.random.between(0.05, if long { self.roam.rest.max(0.1) } else { 0.6 });
+                }
+                stay
+            }
+        }
+    }
+
+    /// Where a leap ends: nearer if something is in the way.
+    fn landing(&self, around: &Around, from: Vec3, leap: Vec3) -> Option<Vec3> {
+        let [low, high] = self.roam.within;
+        let inside = |height: f32| (low.y..=high.y).contains(&height);
+        [1.0, 0.75, 0.5, 0.3].into_iter().find_map(|part| {
+            let at = from + leap * part;
+            if at.xz().clamp(low.xz(), high.xz()) != at.xz() {
+                return None;
+            }
+            let ground = around.physics.below(at + Vec3::Y * 0.4, 1.4, FIXED)?;
+            let allowed = inside(ground.height) || !inside(from.y - self.build.radius);
+            let land = at.with_y(ground.height + self.build.radius * 1.2 / ground.up.y.max(0.5));
+            let free = around.physics.fits(self.build, land, self.facing, Some(self.body));
+            // The arc has to pass over what is between.
+            let over = from.lerp(land, 0.5) + Vec3::Y * self.roam.hop.map_or(0.0, |hop| hop.height * 0.8);
+            let clear = around.physics.clear_way(self.build, over, land + Vec3::Y * self.build.radius) > 0.95;
+            (allowed && free && clear && ground.up.y > 0.6).then_some(land)
+        })
+    }
+
+    /// Swimming at the surface to the nearest way out.
+    fn paddle(
+        &mut self,
+        around: &Around,
+        at: Vec3,
+        speed: Vec3,
+        level: f32,
+        seconds: f32,
+    ) -> (Option<Vec3>, f32, f32) {
+        if self.doing != Doing::Paddling {
+            self.doing = Doing::Paddling;
+            self.goal = self.somewhere(around, Some(at));
+        }
+        let to = (self.goal - at).with_y(0.0);
+        if to.length() < self.build.radius * 2.0 || self.held_up(at, seconds * 0.5) {
+            self.next_goal(around, at);
+        }
+        self.turn_to(to, seconds * 0.5);
+        let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+        // The body hangs in the water with the eyes above it.
+        let rise = (level - self.build.radius * 0.15 - at.y) * 9.0;
+        let flow = around.pool.flow(at.x, at.z) * 0.7;
+        let wanted = ahead * self.roam.speed * 0.8 + Vec3::new(flow.x, rise, flow.y);
+        (Some(wanted.with_y(speed.y.lerp(rise, 0.3))), 0.0, 5.0)
     }
 
     fn moving(&self) -> bool {
         self.rest <= 0.0
     }
 
-    /// One step of `seconds`. Returns the new place.
-    fn step(&mut self, mut place: Transform, seconds: f32) -> Transform {
-        if self.rest > 0.0 {
-            self.rest -= seconds;
-            self.speed *= (-3.0 * seconds).exp();
-            if self.rest <= 0.0 {
-                self.goal = self.somewhere();
-            }
-        } else {
-            self.speed += (self.roam.speed - self.speed) * (1.0 - (-2.0 * seconds).exp());
-        }
-        let mut to = self.goal - place.translation;
-        if self.roam.walk {
-            to.y = 0.0;
-        }
-        // Slow turners circle a goal they can't reach, so near is enough.
-        if self.moving() && to.length() < (self.roam.speed * 0.6).max(0.08) {
-            self.rest = self.random.between(0.0, self.roam.rest).max(0.001);
-        }
-
-        // Models face +Z. Turn towards the goal, keeping mostly level.
-        let ahead = place.rotation * Vec3::Z;
-        if self.moving() {
-            let level = Vec3::new(to.x, 0.0, to.z);
-            let climb = to.y.clamp(-level.length() * 0.6, level.length() * 0.6);
-            if let Some(wanted) = (level + Vec3::Y * climb).try_normalize() {
-                let facing = Transform::default().looking_to(-wanted, Vec3::Y).rotation;
-                place.rotation = place.rotation.rotate_towards(facing, self.roam.turn.to_radians() * seconds);
-            }
-        }
-        let mut forward = ahead * self.speed * seconds;
-        // What is left of the climb once the body has pitched as far as it will.
-        if self.moving() && !self.roam.walk {
-            forward.y += (to.y - forward.y).clamp(-0.25, 0.25) * self.speed * seconds;
-        }
-        let [low, high] = self.roam.within;
-        let next = (place.translation + forward).clamp(low, high);
-        match self.height(next.x, next.z) {
-            Some(ground) if self.roam.walk => {
-                // Walkers stop at the edge of where they may go, such as a shore.
-                if (low.y..=high.y).contains(&ground) || !(low.y..=high.y).contains(&place.translation.y) {
-                    place.translation = next.with_y(ground);
-                    place.rotation = self.lie_on_ground(place, seconds);
-                } else {
-                    self.goal = self.somewhere();
-                }
-            }
-            Some(ground) => {
-                // Over deep enough ground, or as near the top as allowed.
-                place.translation = next.with_y(next.y.max(ground + self.roam.clear).min(high.y));
-                if ground + self.roam.clear > high.y {
-                    self.goal = self.somewhere();
-                }
-            }
-            None => place.translation = next,
-        }
-        place
+    /// How fast the moving animation plays, so that it keeps pace.
+    fn pace(&self, seconds: f32) -> f32 {
+        let Some(stride) = self.roam.stride else { return 1.0 };
+        (self.speed * seconds / (stride * self.length).max(0.001)).clamp(0.35, 2.5)
     }
 
-    /// Leans with the slope underfoot.
-    fn lie_on_ground(&self, place: Transform, seconds: f32) -> Quat {
-        let at = place.translation;
-        let height = |x: f32, z: f32| self.height(at.x + x, at.z + z).unwrap_or(at.y);
-        let step = 0.12;
-        let up = Vec3::new(
-            height(-step, 0.0) - height(step, 0.0),
-            2.0 * step,
-            height(0.0, -step) - height(0.0, step),
-        )
-        .normalize();
-        let ahead = (place.rotation * Vec3::Z).reject_from_normalized(up).normalize_or(Vec3::Z);
+    /// How much of the hopping animation has passed, while it leaps.
+    fn leap(&self) -> Option<f32> {
+        match self.doing {
+            Doing::Crouching(part) => Some(part * TAKE_OFF),
+            Doing::Flying(gone, time) => Some(TAKE_OFF + (gone / time).min(1.0) * (LANDING - TAKE_OFF)),
+            Doing::Landing(part) => Some(LANDING + part.min(1.0) * (1.0 - LANDING)),
+            Doing::Going | Doing::Paddling => None,
+        }
+    }
+
+    /// Half the room it takes, the way it faces now.
+    pub fn half(&self) -> Vec3 {
+        let ahead = self.facing * Vec3::Z;
+        let (x, z) = (ahead.x.abs(), ahead.z.abs());
+        Vec3::new(x * self.length + z * self.wide, 0.0, z * self.length + x * self.wide) * 0.5
+    }
+
+    /// Names of the joints at the end of its legs.
+    pub fn feet(&self) -> &[String] {
+        &self.roam.feet
+    }
+
+    /// Whether its feet carry it now.
+    pub fn stands(&self) -> bool {
+        let on_ground = matches!(self.doing, Doing::Going | Doing::Crouching(_) | Doing::Landing(_));
+        self.on_foot() && on_ground && self.aloft < 0.15
+    }
+
+    /// Where the model goes, leaning with what is underfoot.
+    pub fn shown(&self, physics: &Physics, now: Transform, seconds: f32) -> Transform {
+        let at = physics.body(self.body).translation();
+        let mut place = now.with_translation(at - Vec3::Y * self.foot());
+        let quick = 1.0 - (-10.0 * seconds).exp();
+        if !self.on_foot() {
+            place.rotation = self.facing;
+            return place;
+        }
+        let lies = matches!(self.doing, Doing::Going | Doing::Crouching(_) | Doing::Landing(_));
+        let mut up = Vec3::Y;
+        if lies {
+            let step = (self.build.half + self.build.radius) * 0.8;
+            let feet = [Vec3::Z * step, Vec3::X * step, Vec3::NEG_Z * step, Vec3::NEG_X * step].map(|to| {
+                let near = at + self.facing * to + Vec3::Y * self.build.radius;
+                let ground = physics.below(near, self.build.radius * 4.0, FIXED);
+                ground.map_or(near.with_y(place.translation.y), |ground| near.with_y(ground.height))
+            });
+            up = (feet[0] - feet[2]).cross(feet[1] - feet[3]).normalize_or(Vec3::Y);
+            // A long body lies higher on a slope than its feet stand.
+            let stood = feet.iter().map(|foot| foot.y).sum::<f32>() / 4.0;
+            if at.y - stood < self.build.stands() {
+                place.translation.y =
+                    now.translation.y.lerp(stood, if now.translation == Vec3::ZERO { 1.0 } else { quick });
+            }
+        }
+        let ahead = self.facing * Vec3::Z;
+        let ahead = ahead.reject_from_normalized(up).normalize_or(Vec3::Z);
         let wanted = Quat::from_mat3(&Mat3::from_cols(up.cross(ahead), up, ahead));
-        place.rotation.slerp(wanted, 1.0 - (-8.0 * seconds).exp())
-    }
-}
-
-fn travel(mut roamers: Query<(&mut Transform, &mut Roamer)>, time: Res<Time>) {
-    for (mut place, mut roamer) in &mut roamers {
-        *place = roamer.step(*place, time.delta_secs().min(0.1));
+        place.rotation = now.rotation.slerp(wanted, quick);
+        place
     }
 }
 
 impl Clips {
     /// Plays `moving` and `resting`, or the first animation if neither is named.
-    pub fn new(file: Handle<Gltf>, moving: Option<String>, resting: Option<String>) -> Self {
-        Self { file, moving, resting }
+    pub fn new(
+        file: Handle<Gltf>,
+        moving: Option<String>,
+        resting: Option<String>,
+        swimming: Option<String>,
+    ) -> Self {
+        Self { file, moving, resting, swimming }
     }
 }
 
@@ -198,6 +642,8 @@ pub fn connect(
     parents: Query<&ChildOf>,
     players: Query<(), With<AnimationPlayer>>,
     files: Res<Assets<Gltf>>,
+    lengths: Res<Assets<AnimationClip>>,
+    (roamers, names, places): (Query<&Roamer>, Query<&Name>, Query<&Transform>),
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
     let Ok(clips) = clips.get(ready.entity) else { return };
@@ -216,16 +662,45 @@ pub fn connect(
         found
     };
     let Some(moving) = find(&clips.moving) else { return };
+    let seconds = lengths.get(&moving).map_or(1.0, AnimationClip::duration);
     let resting = if clips.resting.is_some() { find(&clips.resting) } else { None };
-    let (graph, nodes) = AnimationGraph::from_clips([moving.clone(), resting.unwrap_or(moving)]);
+    let resting = resting.unwrap_or(moving.clone());
+    let swimming = if clips.swimming.is_some() { find(&clips.swimming) } else { None };
+    let (graph, nodes) = AnimationGraph::from_clips([moving, resting.clone(), swimming.unwrap_or(resting)]);
     let graph = graphs.add(graph);
     let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
+    if let Ok(roamer) = roamers.get(owner)
+        && !roamer.feet().is_empty()
+        && let Ok(&place) = places.get(ready.entity)
+    {
+        let joint = |wanted: &String| {
+            let found = children
+                .iter_descendants(ready.entity)
+                .find(|&child| names.get(child).is_ok_and(|name| name.as_str() == wanted));
+            if found.is_none() {
+                eprintln!(
+                    "@problem There is no joint \"{wanted}\" in the model, so that foot can't find the ground."
+                );
+            }
+            found
+        };
+        let feet = roamer.feet().iter().filter_map(joint);
+        commands.entity(owner).insert(Legs::new(ready.entity, place, feet, &parents));
+    }
     for child in children.iter_descendants(ready.entity) {
         if players.contains(child) {
             commands.entity(child).insert((
                 AnimationGraphHandle(graph.clone()),
                 AnimationTransitions::new(),
-                Playing { owner, moving: nodes[0], resting: nodes[1], now: None },
+                Playing {
+                    owner,
+                    moving: nodes[0],
+                    resting: nodes[1],
+                    swimming: nodes[2],
+                    now: None,
+                    seconds,
+                    leaps: 0,
+                },
             ));
         }
     }
@@ -236,16 +711,41 @@ fn animate(
     roamers: Query<&Roamer>,
 ) {
     for (entity, mut player, mut transitions, mut playing) in &mut players {
-        let moving = roamers.get(playing.owner).is_ok_and(|roamer| roamer.moving());
-        let wanted = if moving { playing.moving } else { playing.resting };
+        let roamer = roamers.get(playing.owner).ok();
+        if let Some(part) = roamer.and_then(Roamer::leap) {
+            // Each leap plays once, in step with the way through the air.
+            let leaps = roamer.map_or(0, |roamer| roamer.leaps);
+            if playing.leaps != leaps || playing.now != Some(playing.moving) {
+                playing.leaps = leaps;
+                playing.now = Some(playing.moving);
+                transitions.play(&mut player, playing.moving, Duration::from_millis(100)).set_speed(0.0);
+            }
+            let at = part * playing.seconds;
+            if let Some(clip) = player.animation_mut(playing.moving) {
+                clip.seek_to(at);
+            }
+            continue;
+        }
+        let wanted = match roamer {
+            Some(roamer) if roamer.doing == Doing::Paddling => playing.swimming,
+            Some(roamer) if roamer.moving() && !matches!(roamer.kind, Kind::Hops(_)) => playing.moving,
+            _ => playing.resting,
+        };
         if playing.now != Some(wanted) {
             // Copies start at different moments, so they don't move in step.
             let start = entity.to_bits() as f32 * 0.618 % 3.0;
             transitions
-                .play(&mut player, wanted, std::time::Duration::from_millis(300))
+                .play(&mut player, wanted, Duration::from_millis(300))
+                .set_speed(1.0)
                 .repeat()
                 .seek_to(start);
             playing.now = Some(wanted);
+        }
+        if let Some(roamer) = roamer
+            && wanted == playing.moving
+            && let Some(clip) = player.animation_mut(wanted)
+        {
+            clip.set_speed(roamer.pace(playing.seconds));
         }
     }
 }
@@ -253,60 +753,130 @@ fn animate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::Hill;
+    use crate::{
+        scene::{Hill, Terrain},
+        water::Basin,
+    };
 
-    fn ground() -> Terrain {
+    /// A hill beside a pool, with a stone on its side.
+    fn world() -> (Physics, Soil, Pool) {
         let hills = vec![Hill { at: [-2.0, 0.0], radius: 2.0, height: 1.2 }];
-        Terrain { size: [6.0, 3.0], round: false, height: 0.3, hills, rough: 0.1, seed: 1 }
+        let terrain = Terrain {
+            size: [6.0, 3.0],
+            round: false,
+            height: 0.3,
+            hills,
+            streams: vec![],
+            shelves: vec![],
+            rough: 0.1,
+            seed: 1,
+        };
+        let soil = Soil::new("ground", &terrain, Vec3::ZERO);
+        let mut physics = Physics::new(30.0);
+        physics.follow(&soil);
+        let corners: Vec<_> = (0..8)
+            .map(|i| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32) * 0.8 - 0.4)
+            .map(|at| at + Vec3::new(-0.8, 0.8, 0.2))
+            .collect();
+        physics.add_lump(&corners);
+        for side in [Vec3::X * 3.1, Vec3::NEG_X * 3.1, Vec3::Z * 1.6, Vec3::NEG_Z * 1.6] {
+            let half = if side.x != 0.0 { Vec3::new(0.1, 3.0, 2.0) } else { Vec3::new(4.0, 3.0, 0.1) };
+            physics.add_box(Transform::from_translation(side), half);
+        }
+        physics.step(1.0 / 60.0);
+        let size = Vec3::new(5.98, 0.6, 2.98);
+        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], gravity: 30.0 };
+        let pool = Pool::new(&basin, Some(&soil), |_| None);
+        (physics, soil, pool)
     }
 
-    /// Runs an hour and checks every step.
-    fn follow(roam: Roam, check: impl Fn(Vec3, f32)) {
-        let ground = ground();
-        for seed in 0..4 {
-            let mut roamer = Roamer::new(&roam, Some((&ground, Vec3::ZERO)), seed);
-            let mut place = roamer.start();
-            let (mut travelled, start) = (0.0, place.translation);
-            for _ in 0..60 * 60 * 30 {
-                let next = roamer.step(place, 1.0 / 30.0);
-                assert!(next.translation.is_finite() && next.rotation.is_normalized());
-                let moved = next.translation.distance(place.translation);
-                assert!(moved < roam.speed / 30.0 * 4.0 + 0.02, "jumped {moved} from {}", place.translation);
-                travelled += moved;
-                place = next;
-                check(
-                    place.translation,
-                    shapes::ground_height(&ground, place.translation.x, place.translation.z),
-                );
+    fn area(low: Vec3, high: Vec3) -> Roam {
+        Roam { within: [low, high], speed: 0.4, turn: 180.0, rest: 2.0, clear: 0.05, ..default() }
+    }
+
+    /// Runs four of them together for some minutes and checks every step.
+    fn follow(roam: Roam, size: Vec3, check: impl Fn(&Roamer, Vec3, &Soil, &Pool)) {
+        let (mut physics, soil, mut pool) = world();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animals: Vec<_> = (0..4)
+            .map(|seed| {
+                let animal = Roamer::new(&roam, size, &mut around, seed);
+                around.physics.step(1.0 / 60.0);
+                animal
+            })
+            .collect();
+        let mut travelled = vec![0.0; animals.len()];
+        for frame in 0..60 * 150 {
+            let before: Vec<_> = animals.iter().map(|a| around.physics.body(a.body).translation()).collect();
+            for animal in &mut animals {
+                animal.act(&mut around, 1.0 / 60.0);
             }
-            assert!(travelled > 30.0 * roam.speed, "stuck near {start}");
+            around.physics.step(1.0 / 60.0);
+            if frame % 2 == 0 {
+                around.pool.step(1.0 / 30.0, Some(&soil));
+            }
+            let places: Vec<_> = animals.iter().map(|a| around.physics.body(a.body).translation()).collect();
+            for (i, animal) in animals.iter().enumerate() {
+                let (at, radius) = (places[i], animal.build.radius);
+                travelled[i] += at.distance(before[i]);
+                assert!(at.is_finite());
+                let stone = (at - Vec3::new(-0.8, 0.8, 0.2)).abs().max_element();
+                assert!(stone > 0.4 + radius * 0.6, "animal {i} is inside the stone at {at}, frame {frame}");
+                assert!(at.y > soil.height(at.x, at.z) + radius * 0.3, "animal {i} is in the ground at {at}");
+                for (j, other) in places.iter().enumerate().take(i) {
+                    let apart = at.distance(*other);
+                    assert!(apart > radius * 1.5, "animals {i} and {j} overlap at {at}, frame {frame}");
+                }
+                check(animal, at, &soil, around.pool);
+            }
         }
-    }
-
-    fn area(low: Vec3, high: Vec3, walk: bool) -> Roam {
-        Roam {
-            within: [low, high],
-            speed: 0.4,
-            turn: 120.0,
-            rest: 4.0,
-            walk,
-            clear: 0.1,
-            moving: None,
-            resting: None,
+        for (i, far) in travelled.iter().enumerate() {
+            assert!(*far > 6.0, "animal {i} only went {far}");
         }
     }
 
     #[test]
-    fn fish_stay_in_the_water_and_off_the_ground() {
-        follow(area(Vec3::new(-2.8, 0.1, -1.3), Vec3::new(2.8, 0.8, 1.3), false), |at, ground| {
-            assert!(at.y <= 0.8 && at.y >= (ground + 0.099).min(0.799), "at {at}, ground {ground}");
+    fn fish_stay_in_the_water() {
+        let roam = area(Vec3::new(0.3, 0.1, -1.3), Vec3::new(2.8, 0.6, 1.3));
+        follow(roam, Vec3::new(0.06, 0.1, 0.25), |animal, at, _, pool| {
+            assert_eq!(animal.kind, Kind::Swims);
+            let level = pool.level(at.x, at.z).unwrap_or(0.6);
+            assert!(at.y < level + 0.03, "a fish is out of the water at {at}");
         });
     }
 
     #[test]
-    fn walkers_stay_on_the_ground_and_out_of_the_water() {
-        follow(area(Vec3::new(-2.8, 0.6, -1.3), Vec3::new(2.8, 3.0, 1.3), true), |at, ground| {
-            assert!((at.y - ground).abs() < 0.001 && ground >= 0.6, "at {at}, ground {ground}");
+    fn frogs_leap_and_never_sit_in_each_other() {
+        let hop = Hop { length: 0.5, height: 0.3, seconds: 0.7 };
+        let low = Vec3::new(-2.8, 0.5, -1.3);
+        let roam = Roam { hop: Some(hop), ..area(low, Vec3::new(2.8, 3.0, 1.3)) };
+        follow(roam, Vec3::new(0.2, 0.18, 0.3), |_, _, _, _| {});
+    }
+
+    #[test]
+    fn walkers_stay_out_of_the_water() {
+        let low = Vec3::new(-2.8, 0.66, -1.3);
+        let roam = Roam { walk: true, ..area(low, Vec3::new(2.8, 3.0, 1.3)) };
+        follow(roam, Vec3::new(0.15, 0.12, 0.3), |animal, at, soil, _| {
+            let above = at.y - soil.height(at.x, at.z);
+            assert!(above < animal.build.radius * 3.0 + 0.85, "{above} above the ground");
+            assert!(at.y > 0.55, "a walker is in the water at {at}");
         });
+    }
+
+    #[test]
+    fn a_fish_falls_when_the_water_is_gone() {
+        let (mut physics, soil, mut pool) = world();
+        let roam = area(Vec3::new(0.3, 0.1, -1.3), Vec3::new(2.8, 0.6, 1.3));
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut fish = Roamer::new(&roam, Vec3::new(0.06, 0.1, 0.25), &mut around, 1);
+        let mut dry = Pool::default();
+        let mut around = Around { physics: around.physics, soil: Some(&soil), pool: &mut dry };
+        for _ in 0..240 {
+            fish.act(&mut around, 1.0 / 60.0);
+            around.physics.step(1.0 / 60.0);
+        }
+        let at = around.physics.body(fish.body).translation();
+        assert!(at.y < soil.height(at.x, at.z) + 0.25, "it still floats at {at}");
     }
 }

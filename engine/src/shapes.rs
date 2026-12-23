@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::{asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology};
 
-use crate::scene::{Plant, Terrain, Tree};
+use crate::scene::{Plant, Shelf, Stream, Terrain, Tree};
 
 /// Repeatable random numbers, so a scene always looks the same.
 pub struct Random(u32);
@@ -138,7 +138,11 @@ impl Builder {
     }
 
     /// A round length through `path`, with a radius for each point.
-    fn tube(&mut self, path: &[Vec3], radii: &[f32], sides: u32, gnarl: f32, seed: u32) {
+    /// Its picture repeats every `grain` along it, and a whole number of times around.
+    #[expect(clippy::too_many_arguments, reason = "a tube really has this many measurements")]
+    fn tube(&mut self, path: &[Vec3], radii: &[f32], sides: u32, gnarl: f32, seed: u32, grain: f32) {
+        let widest = radii.iter().copied().fold(0.0, f32::max);
+        let around = (TAU * widest / grain).round().max(1.0);
         let (first, first_triangle) = (self.points.len(), self.triangles.len());
         let mut across = (path[1] - path[0]).any_orthogonal_vector().normalize_or(Vec3::X);
         let mut along = 0.0;
@@ -157,7 +161,7 @@ impl Builder {
                 let out = across * angle.cos() + other * angle.sin();
                 let lumps =
                     1.0 + gnarl * layered_noise((at + out * radius) * (0.7 / radii[0].max(0.01)), seed);
-                let uv = Vec2::new(side as f32 / sides as f32, along);
+                let uv = Vec2::new(side as f32 / sides as f32 * around, along / grain);
                 self.point(at + out * radius * lumps, out, uv);
             }
         }
@@ -250,6 +254,26 @@ pub fn tank(size: Vec3, thickness: f32) -> [Mesh; 2] {
     [sheets.mesh(), edges.mesh()]
 }
 
+/// A solid frame around the base and the rim of a tank.
+pub fn frame(size: Vec3, thickness: f32) -> Mesh {
+    let mut builder = Builder::default();
+    let half = Vec3::new(size.x / 2.0, size.y, size.z / 2.0);
+    let (out, bar) = (thickness * 1.5, size.y * 0.035);
+    for (low, high) in [(-thickness - 0.02, bar * 0.8), (half.y - bar * 0.7, half.y + bar * 0.5)] {
+        let inner = Vec2::new(half.x, half.z);
+        for side in [-1.0_f32, 1.0] {
+            let (near, far) = ((side * inner.y), side * (inner.y + out));
+            builder.block(
+                Vec3::new(-inner.x - out, low, near.min(far)),
+                Vec3::new(inner.x + out, high, near.max(far)),
+            );
+            let (near, far) = ((side * inner.x), side * (inner.x + out));
+            builder.block(Vec3::new(near.min(far), low, -inner.y), Vec3::new(near.max(far), high, inner.y));
+        }
+    }
+    builder.mesh()
+}
+
 /// A closed box or oval column standing on its base.
 pub fn water(size: Vec3, round: bool) -> Mesh {
     let mut builder = Builder::default();
@@ -330,7 +354,7 @@ fn rounded(path: &[Vec3], steps: usize) -> Vec<Vec3> {
     curve
 }
 
-pub fn tube(path: &[Vec3], radius: f32, end: f32, gnarl: f32, seed: u32) -> Mesh {
+pub fn tube(path: &[Vec3], radius: f32, end: f32, gnarl: f32, seed: u32, grain: f32) -> Mesh {
     let path = rounded(path, 14);
     let last = (path.len() - 1) as f32;
     let mut radii: Vec<f32> = (0..path.len()).map(|i| radius.lerp(end, i as f32 / last)).collect();
@@ -348,7 +372,7 @@ pub fn tube(path: &[Vec3], radius: f32, end: f32, gnarl: f32, seed: u32) -> Mesh
         radii.reverse();
     }
     let mut builder = Builder::default();
-    builder.tube(&path, &radii, 28, gnarl, seed);
+    builder.tube(&path, &radii, 28, gnarl, seed, grain);
     builder.mesh()
 }
 
@@ -382,6 +406,59 @@ pub fn rock(size: Vec3, smooth: f32, seed: u32, detail: u32) -> Mesh {
 
 /// Height of the ground above its base, at a distance from its middle.
 pub fn ground_height(terrain: &Terrain, x: f32, z: f32) -> f32 {
+    let mut height = ground_without_streams(terrain, x, z);
+    for stream in &terrain.streams {
+        let Some((away, bed)) = stream_near(terrain, stream, x, z) else { continue };
+        let half = stream.width.max(0.01) / 2.0;
+        // A flat bed with banks as wide again as half of it.
+        let part = ((1.5 * half - away) / half).clamp(0.0, 1.0);
+        let part = part * part * (3.0 - 2.0 * part);
+        height = height.min(height + (bed - height) * part);
+    }
+    height.max(0.02)
+}
+
+/// Whether a stream runs here, so that nothing should grow.
+pub fn in_stream(terrain: &Terrain, x: f32, z: f32) -> bool {
+    terrain
+        .streams
+        .iter()
+        .any(|stream| stream_near(terrain, stream, x, z).is_some_and(|(away, _)| away < stream.width * 0.6))
+}
+
+/// How far the middle of a stream is, if it is near, and the height of its bed.
+fn stream_near(terrain: &Terrain, stream: &Stream, x: f32, z: f32) -> Option<(f32, f32)> {
+    let at = Vec2::new(x, z);
+    let reach = stream.width * 0.75;
+    let points = || stream.path.iter().map(|&point| Vec2::from(point));
+    let low = points().fold(Vec2::INFINITY, Vec2::min) - reach;
+    let high = points().fold(Vec2::NEG_INFINITY, Vec2::max) + reach;
+    if at.cmplt(low).any() || at.cmpgt(high).any() {
+        return None;
+    }
+    let mut nearest = (f32::MAX, 0.0);
+    let mut above = f32::MAX;
+    for (from, to) in points().zip(points().skip(1)) {
+        let line = to - from;
+        let steps = (line.length() / 0.12).ceil().max(1.0) as u32;
+        for i in 0..steps {
+            let (a, b) =
+                (from + line * (i as f32 / steps as f32), from + line * ((i + 1) as f32 / steps as f32));
+            // Water can't climb, so the bed never does.
+            let start = above.min(ground_without_streams(terrain, a.x, a.y) - stream.depth);
+            let end = start.min(ground_without_streams(terrain, b.x, b.y) - stream.depth);
+            above = start;
+            let part = ((at - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let away = at.distance(a.lerp(b, part));
+            if away < nearest.0 {
+                nearest = (away, start + (end - start) * part);
+            }
+        }
+    }
+    (nearest.0 < reach).then_some(nearest)
+}
+
+fn ground_without_streams(terrain: &Terrain, x: f32, z: f32) -> f32 {
     let mut height = terrain.height;
     for hill in &terrain.hills {
         let away = Vec2::new(x - hill.at[0], z - hill.at[1]).length() / hill.radius.max(0.01);
@@ -389,11 +466,31 @@ pub fn ground_height(terrain: &Terrain, x: f32, z: f32) -> f32 {
         height += hill.height * near * near * (3.0 - 2.0 * near);
     }
     height += terrain.rough * layered_noise(Vec3::new(x, 0.0, z) * 1.6, terrain.seed);
-    height.max(0.02)
+    for shelf in &terrain.shelves {
+        height = on_shelf(shelf, x, z, height, terrain.seed);
+    }
+    height
+}
+
+/// The ground where a shelf stands on it. Its edge is broken, not straight.
+fn on_shelf(shelf: &Shelf, x: f32, z: f32, height: f32, seed: u32) -> f32 {
+    const EDGE: f32 = 0.09;
+    let half = Vec2::from(shelf.size) / 2.0;
+    let from = Vec2::new(x - shelf.at[0], z - shelf.at[1]);
+    let from = Vec2::from_angle(shelf.turn.to_radians()).rotate(from);
+    let out = from.abs() - half;
+    let away = out.max(Vec2::ZERO).length() + out.max_element().min(0.0);
+    if away > EDGE * 2.0 {
+        return height;
+    }
+    let broken = away + 0.16 * layered_noise(Vec3::new(x, shelf.height, z) * 3.1, seed);
+    let part = (0.5 - broken / EDGE).clamp(0.0, 1.0);
+    let top = shelf.height + 0.05 * layered_noise(Vec3::new(x, 9.0, z) * 2.3, seed);
+    height.max(height + (top - height) * part * part * (3.0 - 2.0 * part))
 }
 
 pub fn terrain(terrain: &Terrain) -> Mesh {
-    let cells = 128u32;
+    let cells = 192u32;
     let (half_x, half_z) = (terrain.size[0] / 2.0, terrain.size[1] / 2.0);
     let place = |i: u32, j: u32| {
         let (u, v) = (i as f32 / cells as f32 * 2.0 - 1.0, j as f32 / cells as f32 * 2.0 - 1.0);
@@ -434,14 +531,48 @@ pub fn terrain(terrain: &Terrain) -> Mesh {
     builder.mesh()
 }
 
-/// The wood, and separately the leaves.
-pub fn tree(tree: &Tree) -> [Mesh; 2] {
+/// The wood, and separately the leaves. `ground` moves a point beside the tree
+/// down to the ground, for the roots to follow.
+pub fn tree(tree: &Tree, grain: f32, ground: Option<impl Fn(Vec3) -> Vec3>) -> [Mesh; 2] {
     let mut parts = [Builder::default(), Builder::default()];
     let mut random = Random::new(tree.seed);
     let trunk =
         Branch { from: Vec3::ZERO, direction: Vec3::Y, length: tree.height, radius: tree.radius, level: 0 };
-    grow(tree, trunk, &mut random, &mut parts);
+    grow(tree, trunk, &mut random, &mut parts, grain);
+    if let Some(ground) = ground {
+        roots(tree, &mut random, &mut parts[0], grain, ground);
+    }
     parts.map(Builder::mesh)
+}
+
+/// Roots that leave the trunk like buttresses, then run over the ground and
+/// sink into it.
+fn roots(tree: &Tree, random: &mut Random, wood: &mut Builder, grain: f32, ground: impl Fn(Vec3) -> Vec3) {
+    let thick = tree.radius;
+    for i in 0..tree.roots {
+        let mut around = (i as f32 + random.between(-0.3, 0.3)) / tree.roots as f32 * TAU;
+        let reach = random.between(4.5, 8.5) * thick;
+        let way = |around: f32| Vec3::new(around.cos(), 0.0, around.sin());
+        let mut path = vec![way(around) * thick * 0.3 + Vec3::Y * thick * 2.6];
+        path.push(way(around) * thick * 1.0 + Vec3::Y * thick * 1.2);
+        for step in 1..=5 {
+            let t = step as f32 / 5.0;
+            around += random.between(-0.22, 0.22) * tree.crooked.max(0.2) * 2.0;
+            let at = ground(way(around) * thick.lerp(reach, t) * 1.5_f32.min(1.0 + t));
+            path.push(at + Vec3::Y * thick * (0.3 - 0.75 * t * t));
+        }
+        let path = rounded(&path, 5);
+        let last = (path.len() - 1) as f32;
+        let radii: Vec<f32> = (0..path.len())
+            .map(|i| {
+                let t = i as f32 / last;
+                // It swells out of the trunk rather than starting beside it.
+                let swell = (t / 0.22).min(1.0);
+                thick * (0.62 * (1.0 - t).powf(0.8) + 0.07) * (0.2 + 0.8 * swell * (2.0 - swell))
+            })
+            .collect();
+        wood.tube(&path, &radii, 14, 0.3, tree.seed + i, grain);
+    }
 }
 
 struct Branch {
@@ -452,7 +583,7 @@ struct Branch {
     level: u32,
 }
 
-fn grow(tree: &Tree, branch: Branch, random: &mut Random, parts: &mut [Builder; 2]) {
+fn grow(tree: &Tree, branch: Branch, random: &mut Random, parts: &mut [Builder; 2], grain: f32) {
     let last = branch.level == tree.levels;
     let steps = [22, 12, 8, 6, 5][branch.level as usize];
     let (mut at, mut direction) = (branch.from, branch.direction);
@@ -472,7 +603,7 @@ fn grow(tree: &Tree, branch: Branch, random: &mut Random, parts: &mut [Builder; 
     radii.push(branch.radius * 0.22);
     let sides = [28, 14, 8, 6, 5][branch.level as usize];
     let gnarl = if branch.level < 2 { 0.35 * tree.crooked + 0.1 } else { 0.0 };
-    parts[0].tube(&path, &radii, sides, gnarl, tree.seed);
+    parts[0].tube(&path, &radii, sides, gnarl, tree.seed, grain);
 
     let along = |t: f32| {
         let step = (t * steps as f32).min(steps as f32 - 0.001);
@@ -508,7 +639,7 @@ fn grow(tree: &Tree, branch: Branch, random: &mut Random, parts: &mut [Builder; 
             radius: radius * random.between(0.5, 0.68),
             level: branch.level + 1,
         };
-        grow(tree, next, random, parts);
+        grow(tree, next, random, parts, grain);
     }
 }
 
@@ -553,7 +684,7 @@ pub fn plant(plant: &Plant) -> Mesh {
         let thick = plant.width * 0.018;
         let radii: Vec<f32> =
             (0..path.len()).map(|i| thick * (1.0 - 0.8 * i as f32 / path.len() as f32)).collect();
-        builder.tube(&path, &radii, 5, 0.0, 0);
+        builder.tube(&path, &radii, 5, 0.0, 0, 1.0);
     }
     builder.mesh()
 }
@@ -584,7 +715,16 @@ mod tests {
 
     fn ground(round: bool) -> Terrain {
         let hills = vec![Hill { at: [1.0, 0.0], radius: 1.0, height: 0.5 }];
-        Terrain { size: [4.0, 3.0], round, height: 1.0, hills, rough: 0.1, seed: 3 }
+        Terrain {
+            size: [4.0, 3.0],
+            round,
+            height: 1.0,
+            hills,
+            streams: vec![],
+            shelves: vec![],
+            rough: 0.1,
+            seed: 3,
+        }
     }
 
     #[test]
@@ -598,7 +738,7 @@ mod tests {
             ("round water", water(Vec3::ONE, true)),
             ("lathe", lathe(&[[0.0, 0.0], [1.0, 0.5], [0.0, 1.0]], 0, 0.0)),
             ("ribbed lathe", lathe(&[[0.0, 0.0], [1.0, 0.5], [0.0, 1.0]], 12, 0.3)),
-            ("tube", tube(&path, 0.2, 0.1, 0.5, 1)),
+            ("tube", tube(&path, 0.2, 0.1, 0.5, 1, 0.5)),
             ("rock", rock(Vec3::ONE, 0.2, 7, 12)),
         ] {
             check(name, &mesh);
@@ -638,9 +778,12 @@ mod tests {
             leaves: 12,
             leaf: [0.2, 0.1],
             leaf_material: None,
+            roots: 5,
             seed: 5,
         };
-        for (name, mesh) in ["wood", "leaves"].into_iter().zip(tree(&oak)) {
+        for (name, mesh) in
+            ["wood", "leaves"].into_iter().zip(tree(&oak, 0.5, Some(|at: Vec3| at.with_y(0.0))))
+        {
             check(name, &mesh);
         }
     }

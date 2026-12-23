@@ -1,0 +1,12 @@
+Changed versions of free models: new single skin, colours, size, facing, triangles and movements for this project (24 December 2026).
+Show these credits in the app if it is published. The originals and their full licence notes are in ../<animal>/.
+
+ant     "Game-Ready Worker ant Model" by Msassasa, CC-BY 4.0, https://sketchfab.com/3d-models/b48893d316cc4b2f98ec1d1e37027e6a (changed)
+        Origin not proven: the same uploader also posts models that look taken from games. Ask before publishing.
+beetle  "Figeater Beetle (Cotinis mutabilis) - Rigged" by Animal Animator, CC-BY 4.0, https://sketchfab.com/3d-models/a171973067f84514b260d82b439c108f (changed)
+fly     "Housefly" by schmoldt.art, CC-BY 4.0, https://sketchfab.com/3d-models/5fe7cbd25f9a446d8bae005893d010dd (changed)
+spider  "Wolf Spider (Rigged) - (Rabidosa rabida)" by Dreaming In Alternation 27, CC-BY 4.0, https://sketchfab.com/3d-models/6392e4cfb64d407182fdad2cea9e0abe (changed)
+worm    "Food Worm" by kep, CC-BY 4.0, https://sketchfab.com/3d-models/fbb94d18056846a0a6c1a0cd6d142383 (changed)
+shrimp  "Flat-tailed Freshwater Shrimp" by ffish.asia / floraZia.com, CC0, https://sketchfab.com/3d-models/097bfa2ffe1c4bc59bdab22c4203991b (credit not required)
+
+CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/

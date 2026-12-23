@@ -1,0 +1,33 @@
+{
+  "plan_sha256": "2816684b5e3f05b599b0801446236838aa6ed269aacecc0057ca79705fc5b220",
+  "backend": "codex",
+  "completed": {
+    "butterflies": {
+      "path": "butterflies.png",
+      "label": "Butterfly cutouts",
+      "sha256": "c6b52c790bf12ce245f4d7cfe7dd7fbdeff9fbca715f74b26a93546e705153d8",
+      "image_model": "managed by Codex; not reported",
+      "review": "pending"
+    },
+    "fish": {
+      "path": "fish.png",
+      "label": "Fish cutouts",
+      "sha256": "54c5eb5eb7a84e4c4b20e7aa535c59ec35ed3626cc74eea4009956382a0aecbf",
+      "image_model": "managed by Codex; not reported",
+      "review": "pending"
+    },
+    "scene": {
+      "path": "scene.png",
+      "label": "Tank without animals",
+      "sha256": "35baeb9d8c99643d77547136be6d31e83a17e79128dcda6ec6f68837f4e2565f",
+      "image_model": "managed by Codex; not reported",
+      "review": "pending"
+    }
+  },
+  "status": "complete",
+  "total": 3,
+  "pid": 29104,
+  "updated_at": 1798043053.137375,
+  "errors": {},
+  "running": []
+}
