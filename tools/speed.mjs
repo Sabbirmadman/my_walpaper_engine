@@ -8,7 +8,7 @@
 //   node tools/speed.mjs --engine FILE      another version of the engine
 //   node tools/speed.mjs --fast             only as fast as it can
 //
-// TERRARIUM_WITHOUT=ssao,contact,bloom,smoothing leaves effects out, which says
+// TERRARIUM_WITHOUT=ssao,contact,bloom,upscaling leaves effects out, which says
 // what they cost.
 //
 // Each scene runs twice: as fast as it can, which says how much one picture

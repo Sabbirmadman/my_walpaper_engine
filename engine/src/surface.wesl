@@ -3,7 +3,7 @@
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -158,6 +158,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let at = in.world_position.xyz;
     let dx = dpdx(at);
     let dy = dpdy(at);
+    // The full picture is put together from smaller ones, so it can show finer
+    // scans than each of them.
+    let finer = exp2(view.mip_bias + 1.0);
+    let fine_x = dx * finer;
+    let fine_y = dy * finer;
     let facing = input.N;
     if surface.state.z > 0.5 {
         // Bevy has the slope of whatever is behind see-through things.
@@ -172,9 +177,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var shades: vec3<f32>;
         if surface.scan.z > 0.5 {
 @if(VERTEX_UVS_A) {
-            color *= textureSample(scan_color, scan_sampler, in.uv).rgb;
-            shades = textureSample(scan_rough, scan_sampler, in.uv).rgb;
-            let slope = textureSample(scan_normal, scan_sampler, in.uv).xy * 2.0 - 1.0;
+            color *= textureSampleBias(scan_color, scan_sampler, in.uv, view.mip_bias + 1.0).rgb;
+            shades = textureSampleBias(scan_rough, scan_sampler, in.uv, view.mip_bias + 1.0).rgb;
+            let slope = textureSampleBias(scan_normal, scan_sampler, in.uv, view.mip_bias + 1.0).xy * 2.0 - 1.0;
             let ux = dpdx(in.uv);
             let uy = dpdy(in.uv);
             let across = cross(dy, facing) * ux.x + cross(facing, dx) * uy.x;
@@ -184,9 +189,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
         } else {
             let on = at * size;
-            color *= laid_on(scan_color, scan_sampler, on, part, dx * size, dy * size);
-            shades = laid_on(scan_rough, scan_sampler, on, part, dx * size, dy * size);
-            input.N = normalize(facing + laid_on_slope(scan_normal, scan_sampler, on, part, dx * size, dy * size));
+            color *= laid_on(scan_color, scan_sampler, on, part, fine_x * size, fine_y * size);
+            shades = laid_on(scan_rough, scan_sampler, on, part, fine_x * size, fine_y * size);
+            input.N = normalize(facing + laid_on_slope(scan_normal, scan_sampler, on, part, fine_x * size, fine_y * size));
         }
         input.diffuse_occlusion *= shades.r;
         input.material.perceptual_roughness = clamp(shades.g, 0.08, 1.0);
@@ -223,8 +228,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             var leaning = noise(at * vec3<f32>(3.0, 9.0, 3.0)).yzw * vec3<f32>(0.25, 0.5, 0.25);
             if surface.steep_scan.y > 0.5 {
                 let size = surface.steep_scan.x;
-                stone *= laid_on(steep_color, scan_sampler, at * size, part, dx * size, dy * size);
-                leaning += laid_on_slope(steep_normal, scan_sampler, at * size, part, dx * size, dy * size) * 1.4;
+                stone *= laid_on(steep_color, scan_sampler, at * size, part, fine_x * size, fine_y * size);
+                leaning += laid_on_slope(steep_normal, scan_sampler, at * size, part, fine_x * size, fine_y * size) * 1.4;
             }
             // Layers of rock, darker in the joints.
             stone *= 0.75 + 0.5 * smoothstep(-0.5, 0.4, noise(at * vec3<f32>(1.4, 6.0, 1.4)).x);
@@ -249,8 +254,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             var leaning = vec3<f32>(0.0);
             if surface.cover_scan.y > 0.5 {
                 let size = surface.cover_scan.x;
-                growth *= laid_on(cover_color, cover_sampler, at * size, part, dx * size, dy * size);
-                leaning = laid_on_slope(cover_normal, cover_sampler, at * size, part, dx * size, dy * size);
+                growth *= laid_on(cover_color, cover_sampler, at * size, part, fine_x * size, fine_y * size);
+                leaning = laid_on_slope(cover_normal, cover_sampler, at * size, part, fine_x * size, fine_y * size);
                 growth *= 1.0 + 0.35 * noise(at * 1.3 + 7.0).x;
             } else {
                 growth *= 0.75 + 0.45 * noise(at * 42.0).x;
