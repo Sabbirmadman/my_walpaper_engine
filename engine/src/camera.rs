@@ -15,7 +15,7 @@ use bevy::{
     render::view::{ColorGrading, ColorGradingGlobal},
 };
 
-use crate::{materials::WaterMaterial, nature::Drawn, scene, water::Pool};
+use crate::{materials::WaterMaterial, nature::Drawn, pace::Pace, scene, times::without, water::Pool};
 
 /// Where the camera should be. It glides there rather than jumping.
 #[derive(Resource)]
@@ -108,8 +108,9 @@ pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Orbit>()
-            // Spot lights use the first one too.
-            .insert_resource(DirectionalLightShadowMap { size: 3072 })
+            // Spot lights use the first one too. Bevy rounds it up to a power of two,
+            // and twice as much takes four times the room.
+            .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .insert_resource(PointLightShadowMap { size: 1024 })
             .add_systems(Startup, spawn)
             .add_systems(
@@ -120,7 +121,7 @@ impl Plugin for CameraPlugin {
 }
 
 fn spawn(mut commands: Commands) {
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         Hdr,
         ShadowLodOrigin,
@@ -145,6 +146,18 @@ fn spawn(mut commands: Commands) {
         // Smoothing over time softens fine detail a little; this brings it back.
         ContrastAdaptiveSharpening { sharpening_strength: 0.45, ..default() },
     ));
+    if without("ssao") {
+        camera.remove::<ScreenSpaceAmbientOcclusion>();
+    }
+    if without("contact") {
+        camera.remove::<ContactShadows>();
+    }
+    if without("bloom") {
+        camera.remove::<Bloom>();
+    }
+    if without("smoothing") {
+        camera.remove::<TemporalAntiAliasing>();
+    }
 }
 
 /// What water does to light on its way: `tint` is what is left of each colour
@@ -217,6 +230,7 @@ struct Now {
 
 fn glide(
     mut orbit: ResMut<Orbit>,
+    mut pace: ResMut<Pace>,
     camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Camera3d>>,
     time: Res<Time>,
     mut now: Local<Now>,
@@ -226,14 +240,26 @@ fn glide(
     if orbit.jump {
         orbit.jump = false;
     }
+    let left = (orbit.target - now.target).length()
+        + (orbit.turn - now.turn).abs()
+        + (orbit.tilt - now.tilt).abs()
+        + (orbit.distance - now.distance).abs();
+    // Too little to be seen, so it has arrived.
+    let part = if left < 0.0005 { 1.0 } else { part };
+    if left > 0.0005 {
+        pace.touch();
+    }
     now.target = now.target.lerp(orbit.target, part);
     now.turn = now.turn.lerp(orbit.turn, part);
     now.tilt = now.tilt.lerp(orbit.tilt, part);
     now.distance = now.distance.lerp(orbit.distance, part);
 
     let around = Quat::from_euler(EulerRot::YXZ, now.turn, -now.tilt, 0.0);
-    *place = Transform::from_translation(now.target + around * Vec3::Z * now.distance)
-        .looking_at(now.target, Vec3::Y);
+    // Written only if it is new, because a view that stands still needs no pictures.
+    place.set_if_neq(
+        Transform::from_translation(now.target + around * Vec3::Z * now.distance)
+            .looking_at(now.target, Vec3::Y),
+    );
     if orbit.is_changed() {
         *lens = Projection::Perspective(PerspectiveProjection {
             fov: orbit.fov.to_radians(),
