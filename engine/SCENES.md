@@ -25,12 +25,17 @@ Unknown field names and impossible values are errors. Check a file with `terrari
 Write the parts in this order, and in `objects` put the surface it stands on first, then the container, the ground,
 the water, and then everything else from large to small. The picture appears while you write.
 
-**sky** is the room around the tank: `top`, `horizon`, `ground` (colours), `brightness` (1), and `panels`, which are
-windows and lights that only show as reflections in glass and water:
+**sky** is the room around the tank. Unless the person wants another place, use the living room of a house, with
+`"picture": "skies/house-evening.jpg"` (lamps lit, dusk outside; suits most) or `"skies/house-sunset.jpg"` (low sun
+from a window on the left; then let the main light be a sun with direction about `[0.86, -0.42, -0.46]`). In both
+rooms the tank stands on a table against the end wall, so make that table: a top of 17.6 by 8.4 with its back edge at
+z -4.4, just under the tank, with legs down to y -7.7. Look at it from the front, from about `[1.6, 3.7, 16]` with
+`fov` 37. For another place, leave out `picture` and give `top`, `horizon` and `ground` (colours).
+`brightness` is 1 at first, and `panels` are windows and lights that only show as reflections in glass and water:
 `{"direction": [x, y, z], "size": [width, height in degrees], "color", "brightness"}`. Use one to three panels, or
 glass and water look dull. Keep the sky colours dim and calm, so that the tank stands out.
 
-**camera**: `position`, `target`, `fov` (32 suits a tank), `exposure` (0; +1 doubles the light).
+**camera**: `position`, `target`, `fov` (32 to 37 suits a tank), `exposure` (0; +1 doubles the light).
 A tank fills the picture well from `[2.6, 3.0, 9.6]` looking at `[0, 1.35, 0]`.
 
 **lights**, each with `color`, `brightness` (1) and `shadows`:

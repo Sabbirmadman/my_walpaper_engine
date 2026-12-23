@@ -2,10 +2,10 @@
   "name": "Rainforest waterfall",
   "description": "A large glass tank, 120 cm wide, with a two-step waterfall between mossy rocks, a gnarled old tree with orchids and hanging vines, a mossy log over a clear pool with tetras and shrimps, frogs, beetles and a spider on the shore, lamps along the top and fog machines that let mist creep over the ground.",
   "sky": {
-    "picture": "skies/forest.jpg", "turn": 20, "repeat": 3, "brightness": 1.05,
+    "picture": "skies/house-evening.jpg", "brightness": 1.05,
     "panels": [{"direction": [-1.0, 0.8, 0.5], "size": [50, 60], "color": "#dfe9f2", "brightness": 1.6}, {"direction": [0.2, 1.0, 0.1], "size": [90, 24], "color": "#fff0d8", "brightness": 3.0}]
   },
-  "camera": {"position": [1.6, 3.7, 16.2], "target": [0.0, 2.7, 0.0], "fov": 30, "exposure": 1.2, "vivid": 1.35},
+  "camera": {"position": [1.6, 3.7, 16.2], "target": [0.0, 2.7, 0.0], "fov": 37, "exposure": 1.2, "vivid": 1.35},
   "lights": [
     {"type": "spot", "position": [-3.0, 6.6, 1.3], "target": [-2.6, 0.8, -0.2], "angle": 104, "color": "#ffe6c4", "brightness": 2.9},
     {"type": "spot", "position": [3.2, 6.6, 1.5], "target": [2.8, 0.8, -0.2], "angle": 104, "color": "#fff0dc", "brightness": 2.9},
@@ -22,7 +22,12 @@
     "table": {"color": "#4b3323", "roughness": 0.35, "detail": {"color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.06, "stretch": [9, 1, 1]}}
   },
   "objects": [
-    {"name": "table", "shape": {"type": "box", "size": [60, 0.4, 22]}, "position": [0, -0.42, 0], "material": "table"},
+    { "name": "table", "shape": { "type": "box", "size": [17.6, 0.5, 8.4] }, "position": [0, -0.47, -0.2], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [16.4, 1.5, 0.25] }, "position": [0, -1.47, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.22, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.22, -3.8], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.22, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.22, -3.8], "material": "table" },
     {"name": "tank", "shape": {"type": "tank", "size": [12.0, 5.9, 5.2], "thickness": 0.08, "edges": "glass edge", "frame": "black"}, "material": "glass"},
     {"name": "lamp housing", "shape": {"type": "box", "size": [11.4, 0.16, 0.7]}, "position": [0, 6.12, 0.9], "material": "black"},
     {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [-3.7, 6.03, 0.9], "material": "lamp"},
