@@ -6,7 +6,7 @@
 //   node tools/live.mjs 2d     the earlier flat version
 
 import { spawn, execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, watch } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, watch } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -480,11 +480,31 @@ if (existsSync(copies)) {
   }
 }
 
+// Windows also reports files that were only read, so look whether one changed.
+function lastChange() {
+  const files = watched.flatMap((place) => {
+    const whole = path.join(root, place);
+    if (!statSync(whole).isDirectory()) return [whole];
+    return readdirSync(whole, { recursive: true }).map((name) => path.join(whole, name));
+  });
+  return files.map((file) => {
+    const about = statSync(file, { throwIfNoEntry: false });
+    return about?.isFile() ? `${file} ${about.mtimeMs} ${about.size}` : "";
+  }).join("\n");
+}
+
 let waiting;
+let built = lastChange();
+function buildIfChanged() {
+  const now = lastChange();
+  if (now === built) return;
+  built = now;
+  build();
+}
 for (const place of watched) {
   watch(path.join(root, place), { recursive: place !== "Cargo.toml" }, () => {
     clearTimeout(waiting);
-    waiting = setTimeout(build, 300);
+    waiting = setTimeout(buildIfChanged, 300);
   });
 }
 build();
