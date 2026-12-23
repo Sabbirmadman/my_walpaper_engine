@@ -994,7 +994,7 @@ impl<'a> Builder<'a> {
             Vec4::new(1.0 / texture.size.max(0.01), 1.0, if along { 1.0 } else { 0.0 }, 0.0)
         };
         let picture = |texture: &Texture, kind: &str, color: bool| {
-            let file = format!("textures/{}/{kind}.jpg", texture.name);
+            let file = format!("packed://textures/{}/{kind}.jpg.packed", texture.name);
             let load = store.server.load_builder();
             load.with_settings(move |settings: &mut ImageLoaderSettings| settings.is_srgb = color).load(file)
         };

@@ -25,6 +25,7 @@ mod scene;
 mod shapes;
 mod soil;
 mod solids;
+mod sources;
 mod tide;
 mod times;
 mod usage;
@@ -92,6 +93,7 @@ fn main() -> AppExit {
             ..default()
         });
     let mut app = App::new();
+    sources::register(&mut app, &assets);
     if preview {
         let no_window =
             WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() };
