@@ -27,7 +27,9 @@ const WHOLE = `Answer with the whole scene file as one JSON object, and nothing 
 export function findPrograms() {
   const { APPDATA = "", LOCALAPPDATA = "", USERPROFILE = "", HOME = "", PATH = "" } = process.env;
   const first = (files) => files.find((file) => existsSync(file));
-  const onPath = (name) => PATH.split(path.delimiter).map((folder) => path.join(folder, windows ? `${name}.exe` : name));
+  // An app that was opened by a click doesn't know the folders a terminal does.
+  const folders = [...PATH.split(path.delimiter), ...(windows ? [] : ["/opt/homebrew/bin", "/usr/local/bin"])];
+  const onPath = (name) => folders.map((folder) => path.join(folder, windows ? `${name}.exe` : name));
 
   const claude = first([
     path.join(APPDATA, "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
@@ -42,20 +44,26 @@ export function findPrograms() {
         .filter((file) => existsSync(file))
         .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
     : [];
-  const chatgpt = first([...inApp, ...onPath("codex")]);
+  const onMac = ["/Applications/ChatGPT.app", "/Applications/Codex.app"].flatMap((app) =>
+    ["codex-cli/bin/codex", "codex"].map((name) => path.join(app, "Contents/Resources", name)),
+  );
+  const chatgpt = first([...inApp, ...onPath("codex"), ...(process.platform === "darwin" ? onMac : [])]);
   return { claude, chatgpt };
 }
 
 /**
  * `engine()` is the program that checks and draws scenes, `show(file)` puts a
  * file on screen, `current()` is the open scene file, `view()` its latest
- * picture, and `tell(work)` reports progress.
+ * picture, and `tell(work)` reports progress. `made(file, ai, words)` hears of
+ * a new scene, `history` keeps earlier versions, and `hidden()` names what the
+ * person has switched off.
  */
-export function createDescriber({ root, engine, show, current, view, tell }) {
-  const programs = findPrograms();
+export function createDescriber({ root, engine, show, current, view, tell, made, history = inMemory(), hidden }) {
+  let programs = {};
+  // "ready", "found" (not known whether it is signed in), "signed out" or "missing".
+  let connections = {};
   const folder = path.join(root, "target", "live");
   const scenes = path.join(root, "scenes");
-  const earlier = new Map();
   let job = null;
   let work = { busy: false, step: "", note: "", error: "" };
 
@@ -65,10 +73,23 @@ export function createDescriber({ root, engine, show, current, view, tell }) {
   };
   const state = () => ({
     ...work,
-    claude: Boolean(programs.claude),
-    chatgpt: Boolean(programs.chatgpt),
-    undo: Boolean(earlier.get(current())?.length),
+    ...connections,
+    undo: history.has(current()),
   });
+
+  /** Looks again which programs are there. Claude's has no quick way to ask if it is signed in. */
+  function connect() {
+    programs = findPrograms();
+    const known = (name) => (programs[name] ? "found" : "missing");
+    connections = { claude: known("claude"), chatgpt: known("chatgpt") };
+    if (programs.chatgpt) {
+      execFile(programs.chatgpt, ["login", "status"], { timeout: 15_000, windowsHide: true }, (error) => {
+        connections = { ...connections, chatgpt: error ? "signed out" : "ready" };
+        tell();
+      });
+    }
+  }
+  connect();
 
   async function run({ ai, fresh, words }) {
     if (job) throw new Error("It is still working on the last one.");
@@ -112,6 +133,7 @@ export function createDescriber({ root, engine, show, current, view, tell }) {
     const [scene, note] = await untilRight(request, null, null, grow);
     const file = path.join(scenes, `${freeName(scene.name)}.json`);
     writeFileSync(file, pretty(scene));
+    made?.(file, job.ai, words);
     show(file);
 
     // It can't see what it made until now.
@@ -143,8 +165,9 @@ ${CHANGES}`;
   async function change(who, words) {
     const file = current();
     const scene = named(JSON.parse(readFileSync(file, "utf8")));
+    const off = hidden?.() ?? [];
     const request = `Change this scene. The picture shows it as the person sees it now; they may have turned the camera.
-
+${off.length ? `They have hidden these for now, so the picture lacks them: ${off.join(", ")}. Keep them in the file.\n` : ""}
 What they want: ${words}
 
 The scene file:
@@ -156,8 +179,7 @@ ${CHANGES}`;
     // The file may have been edited by hand in the meantime.
     const before = readFileSync(file, "utf8");
     const after = pretty(applied(named(JSON.parse(before)), changes));
-    if (!earlier.has(file)) earlier.set(file, []);
-    earlier.get(file).push(before);
+    history.push(file, before, words, job.ai);
     writeFileSync(file, after);
     return note;
   }
@@ -352,14 +374,24 @@ ${readFileSync(path.join(scenes, "forest-pool.json"), "utf8")}`;
   }
 
   function undo() {
+    if (job) return;
     const file = current();
-    const before = earlier.get(file)?.pop();
-    if (before === undefined || job) return;
+    const before = history.pop(file);
+    if (before === undefined) return;
     writeFileSync(file, before);
     report({ note: "The last change is undone.", error: "" });
   }
 
-  return { run, stop, undo, state };
+  return { run, stop, undo, connect, state };
+}
+
+function inMemory() {
+  const earlier = new Map();
+  return {
+    has: (file) => Boolean(earlier.get(file)?.length),
+    push: (file, scene) => earlier.set(file, [...(earlier.get(file) ?? []), scene]),
+    pop: (file) => earlier.get(file)?.pop(),
+  };
 }
 
 /** Ends a program that was started here, with everything it started. */

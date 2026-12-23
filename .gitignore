@@ -11,3 +11,6 @@ __pycache__/
 
 # Half-finished work of the modelling scripts; what is finished lies beside it
 /art/creatures/work/
+
+# The app's database, when it runs from this folder
+/engine/wallpapers.db*
