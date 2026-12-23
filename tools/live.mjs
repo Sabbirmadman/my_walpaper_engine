@@ -366,9 +366,10 @@ const page = `<!doctype html>
     const size = (mb) => (mb >= 1000 ? (mb / 1024).toFixed(1) + " GB" : Math.round(mb) + " MB");
     const rows = [
       ["CPU", usage.cpu.toFixed(1) + "%"],
-      ["RAM", size(usage.memory)],
-      ["GPU", usage.gpu.toFixed(1) + "%"],
-      ["GPU memory", size(usage.video)],
+      // A Mac has one memory for everything, so it says nothing about the GPU's.
+      [usage.video === undefined ? "Memory" : "RAM", size(usage.memory)],
+      ...(usage.gpu === undefined ? [] : [["GPU", usage.gpu.toFixed(1) + "%"]]),
+      ...(usage.video === undefined ? [] : [["GPU memory", size(usage.video)]]),
       ["Pictures", usage.fps + " a second"],
     ];
     usageBox.replaceChildren(...rows.flatMap(([name, value]) => {

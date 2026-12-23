@@ -3,11 +3,130 @@
 //! Every second and a half it writes a line such as
 //! `@usage {"cpu":2.1,"memory":310,"gpu":14.5,"video":820}` to standard error:
 //! percent of the whole processor, megabytes, percent of the graphics card and
-//! megabytes on it. Windows only for now.
+//! megabytes on it. A Mac has only one memory for both, so it says no `video`.
+//! Not on Linux yet.
 
 pub fn report() {
     #[cfg(windows)]
     std::thread::spawn(windows::watch);
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(mac::watch);
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::{
+        ffi::c_void,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Clock {
+        seconds: i64,
+        nanoseconds: i64,
+    }
+
+    /// `rusage_info_v0`, the first version of what the system knows of a program.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Used {
+        id: [u8; 16],
+        before: [u64; 7],
+        /// What the Activity Monitor shows as its memory.
+        memory: u64,
+        after: [u64; 2],
+    }
+
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, time: *mut Clock) -> i32;
+        fn proc_pid_rusage(process: i32, version: i32, used: *mut c_void) -> i32;
+    }
+
+    /// The clock that runs while any part of this program works.
+    const OWN_WORK: i32 = 12;
+
+    fn processor_time() -> f64 {
+        let mut time = Clock::default();
+        // SAFETY: `time` receives the answer.
+        unsafe { clock_gettime(OWN_WORK, &mut time) };
+        time.seconds as f64 + time.nanoseconds as f64 / 1e9
+    }
+
+    fn memory() -> u64 {
+        let mut used = Used::default();
+        // SAFETY: `used` has the layout and size of version 0.
+        let failed = unsafe { proc_pid_rusage(std::process::id() as i32, 0, (&raw mut used).cast()) };
+        if failed == 0 { used.memory } else { 0 }
+    }
+
+    /// Seconds that the graphics card has worked for this program. Only the
+    /// list of the system's devices tells, which Apple's own tool reads.
+    fn graphics_time() -> Option<f64> {
+        let list = Command::new("/usr/sbin/ioreg")
+            .args(["-w", "0", "-r", "-c", "AGXDeviceUserClient"])
+            .output()
+            .ok()?;
+        time_of(&String::from_utf8_lossy(&list.stdout), std::process::id())
+    }
+
+    /// Adds up what the list says about one program.
+    pub fn time_of(list: &str, process: u32) -> Option<f64> {
+        let own = format!("\"pid {process}, ");
+        let mut sum = None;
+        for user in list.split("+-o ").filter(|user| user.contains(&own)) {
+            for time in user.split("\"accumulatedGPUTime\"=").skip(1) {
+                let end = time.find(|c: char| !c.is_ascii_digit()).unwrap_or(time.len());
+                *sum.get_or_insert(0.0) += time[..end].parse::<f64>().ok()? / 1e9;
+            }
+        }
+        sum
+    }
+
+    pub fn watch() {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
+        let (mut worked, mut drawn, mut since) = (processor_time(), graphics_time(), Instant::now());
+        loop {
+            std::thread::sleep(Duration::from_millis(1500));
+            let (work, drawing, now) = (processor_time(), graphics_time(), Instant::now());
+            let seconds = now.duration_since(since).as_secs_f64();
+            let gpu = drawing.zip(drawn).map(|(now, before)| (now - before) / seconds * 100.0);
+            eprintln!(
+                "@usage {{\"cpu\":{:.1},\"memory\":{:.0}{}}}",
+                (work - worked) / seconds / cores * 100.0,
+                memory() as f64 / 1048576.0,
+                gpu.map(|gpu| format!(",\"gpu\":{:.1}", gpu.clamp(0.0, 100.0))).unwrap_or_default()
+            );
+            (worked, drawn, since) = (work, drawing, now);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_the_own_time_on_the_graphics_card_counts() {
+            let list = r#"+-o AGXDeviceUserClient  <class AGXDeviceUserClient>
+    { "AppUsage" = ({"API"="Metal","accumulatedGPUTime"=1500000000},{"accumulatedGPUTime"=500000000})
+      "IOUserClientCreator" = "pid 42, terrarium" }
++-o AGXDeviceUserClient  <class AGXDeviceUserClient>
+    { "AppUsage" = ({"API"="Metal","accumulatedGPUTime"=9000000000})
+      "IOUserClientCreator" = "pid 421, other" }"#;
+            assert_eq!(time_of(list, 42), Some(2.0));
+            assert_eq!(time_of(list, 4), None);
+        }
+
+        #[test]
+        fn it_knows_its_own_memory_and_work() {
+            let before = processor_time();
+            let block = std::hint::black_box(vec![1u8; 64 << 20]);
+            assert!(memory() > 64 << 20 && memory() < 64 << 30);
+            assert!(block.iter().map(|&byte| byte as u64).sum::<u64>() == 64 << 20);
+            assert!(processor_time() > before);
+        }
+    }
 }
 
 #[cfg(windows)]
