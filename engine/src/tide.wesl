@@ -32,6 +32,9 @@ struct Kept {
     lip: f32,
     // The current without its quick changes.
     steady: vec2<f32>,
+    // Bubbles that lie on top, from 0 to 1, and how many there will be next.
+    foam: f32,
+    next_foam: f32,
 }
 
 // Matches `Drawn` in water.wesl.
@@ -39,7 +42,8 @@ struct Drawn {
     height: f32,
     ground: f32,
     air: f32,
-    // Whether the surface is really there, or only closes the shape.
+    // Below 0 where the surface only closes the shape, and 1 where it is really
+    // there. The foam on it is added.
     real: f32,
     flow: vec2<f32>,
     // The normal, along x and z.
@@ -235,6 +239,7 @@ fn settle(@builtin(global_invocation_id) id: vec3<u32>) {
     var flow = speed(id.xy);
     let is_wet = wet(i);
     var air = 0.0;
+    var foam = 0.0;
     if is_wet && all(id.xy > vec2<u32>(0u)) && all(id.xy + 1u < orders.wide) {
         let origin = clamp(vec2<f32>(id.xy) - flow * orders.seconds / orders.cell, vec2<f32>(0.0), vec2<f32>(orders.wide - 2u));
         let c = index(vec2<u32>(floor(origin)));
@@ -242,8 +247,22 @@ fn settle(@builtin(global_invocation_id) id: vec3<u32>) {
         let came = mix(mix(kept[c].air, kept[c + 1u].air, part.x), mix(kept[c + wide].air, kept[c + wide + 1u].air, part.x), part.y);
         let around = (kept[i - 1u].air + kept[i + 1u].air + kept[i - wide].air + kept[i + wide].air) / 4.0;
         air = min(mix(came, around, min(orders.seconds * 4.0, 0.5)) * exp(-1.1 * orders.seconds), 1.0);
+
+        // What comes up stays for a while, drifts and thins out.
+        // The top runs ahead of the rest, and where much foam lies it pushes itself
+        // apart.
+        let push = vec2<f32>(kept[i - 1u].foam - kept[i + 1u].foam, kept[i - wide].foam - kept[i + wide].foam);
+        let drift = kept[i].steady * 1.5 + push * 0.8;
+        let start = clamp(vec2<f32>(id.xy) - drift * orders.seconds / orders.cell, vec2<f32>(0.0), vec2<f32>(orders.wide - 2u));
+        let s = index(vec2<u32>(floor(start)));
+        let rest = fract(start);
+        let brought = mix(mix(kept[s].foam, kept[s + 1u].foam, rest.x), mix(kept[s + wide].foam, kept[s + wide + 1u].foam, rest.x), rest.y);
+        let beside = (kept[i - 1u].foam + kept[i + 1u].foam + kept[i - wide].foam + kept[i + wide].foam) / 4.0;
+        foam = mix(brought, beside, min(orders.seconds * 1.5, 0.5)) * exp(-0.12 * orders.seconds);
+        foam = min(foam + air * orders.seconds * 0.22, 1.0);
     }
     kept[i].next_air = air;
+    kept[i].next_foam = foam;
 
     let part = 1.0 - exp(-3.0 * orders.seconds);
     if !is_wet {
@@ -274,6 +293,7 @@ fn show(@builtin(global_invocation_id) id: vec3<u32>) {
     let wide = orders.wide.x;
     let inner = all(id.xy > vec2<u32>(0u)) && all(id.xy + 1u < orders.wide);
     kept[i].air = kept[i].next_air;
+    kept[i].foam = kept[i].next_foam;
     var out: Drawn;
     out.ground = ground[i].x;
     out.air = kept[i].air;
@@ -323,6 +343,8 @@ fn show(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+    // Far below, so that nothing next to it counts as there.
+    out.real = select(-100.0, 1.0 + kept[i].foam, out.real > 0.5);
     drawn[i] = out;
 
     let to = 8u + i * 3u;
