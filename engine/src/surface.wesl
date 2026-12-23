@@ -18,7 +18,7 @@ struct Surface {
     pattern: vec4<f32>,
     // Colour and amount of the cover.
     cover: vec4<f32>,
-    // Water: middle and top of it, then half its width and depth.
+    // Water: middle and top of it, then half its size.
     // The last number is 1 if there is any.
     water_top: vec4<f32>,
     water_half: vec4<f32>,
@@ -212,8 +212,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     let offset = abs(at.xz - surface.water_top.xz) - surface.water_half.xz;
-    let inside = surface.water_top.w * step(max(offset.x, offset.y), 0.05);
     let below = surface.water_top.y - at.y;
+    // What the tank stands on is below the water too, but not in it.
+    let above_floor = step(below, surface.water_half.y * 2.0 + 0.05);
+    let inside = surface.water_top.w * step(max(offset.x, offset.y), 0.05) * above_floor;
 
     // Not where the ground is cut off by the glass, only on real slopes.
     if surface.steep.a > 0.0 && max(offset.x, offset.y) < -0.03 {

@@ -22,7 +22,7 @@
     "table": {"color": "#4b3323", "roughness": 0.35, "detail": {"color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.06, "stretch": [9, 1, 1]}}
   },
   "objects": [
-    {"name": "table", "shape": {"type": "box", "size": [60, 0.4, 22]}, "position": [0, -0.42, 0], "material": "table"},
+    {"name": "table", "shape": {"type": "box", "size": [60, 0.4, 22]}, "position": [0, -0.3, 0], "material": "table"},
     {"name": "tank", "shape": {"type": "tank", "size": [12.0, 5.9, 5.2], "thickness": 0.08, "edges": "glass edge", "frame": "black"}, "material": "glass"},
     {"name": "lamp housing", "shape": {"type": "box", "size": [11.4, 0.16, 0.7]}, "position": [0, 6.12, 0.9], "material": "black"},
     {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [-3.7, 6.03, 0.9], "material": "lamp"},

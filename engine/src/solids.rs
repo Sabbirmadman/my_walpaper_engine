@@ -35,8 +35,10 @@ impl Inside {
         })
     }
 
+    /// Whether something is in the tank. What the tank stands on is not.
     pub fn holds(&self, at: Vec3) -> bool {
-        at.cmpge(self.low - 0.3).all() && at.cmple(self.high + Vec3::new(0.3, 0.0, 0.3)).all()
+        at.cmpge(self.low - Vec3::new(0.3, 0.1, 0.3)).all()
+            && at.cmple(self.high + Vec3::new(0.3, 0.0, 0.3)).all()
     }
 
     /// How far something has to move sideways to be clear of the glass, and how
@@ -152,6 +154,13 @@ mod tests {
         assert!((deep - 0.2).abs() < 0.01 && way.x > 0.99 && name == "cube", "{deep} {way}");
         other.shift(way * deep * 1.01);
         assert!(solids.overlap(&other).is_none());
+    }
+
+    #[test]
+    fn what_a_tank_stands_on_is_not_in_it() {
+        let inside = Inside { low: Vec3::new(-1.0, 0.0, -1.0), high: Vec3::ONE };
+        assert!(inside.holds(Vec3::Y * -0.05));
+        assert!(!inside.holds(Vec3::Y * -0.3));
     }
 
     #[test]
