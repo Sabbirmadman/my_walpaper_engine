@@ -11,7 +11,7 @@ of the computer it takes while someone only looks at it.
    folder. It takes about two minutes and says `TOO MUCH` if a scene goes over
    its limit in `speed-limits.json`.
 3. If it does, run it again with `--parts` to see which part of drawing grew.
-   `TERRARIUM_WITHOUT=ssao,contact,bloom,smoothing` leaves effects out, which
+   `TERRARIUM_WITHOUT=ssao,contact,bloom,upscaling` leaves effects out, which
    says what each one costs.
 4. Compare a picture from before with one from after. Lighter must not mean
    uglier.
@@ -33,7 +33,85 @@ card named in the file; on another one, compare before and after instead.
   their shadows. Each lamp with shadows draws the whole tank again, so use as
   few as the scene needs.
 - **Do nothing for what is not there.** A dry tank has no water to work out.
+- **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
+  each side, so less than half of the points, and puts several pictures together
+  into a sharp one, in the way of AMD's FSR 2. It is made for every graphics
+  card, but not tried on Apple's yet. `SMALLER` in `camera.rs` says how much
+  smaller.
+- **Draw see-through skin as solid points with gaps,** as `fin.wesl` does for fins
+  and wings. Bevy draws blended things after the water, so they would vanish
+  behind it, and every layer would cost again.
+- **Make many things from few models.** Copies of one model share its mesh and its
+  material, and the card draws them together. In the forest, 22 shore stones come
+  from 7 models and 420 pebbles from 5, each with its own size and turn. Before
+  adding a model, try scaling, turning or sinking one that is there.
 - **Use no more detail than can be seen.** `library.rs` picks the simplest
   version of a model that looks the same at its distance.
 - **Move heavy work to the graphics card,** and keep the processor for the
   animals and the physics.
+
+## How the light works
+
+There is no ray tracing. The sun, lamps and spotlights of a scene are ordinary
+lights with shadow maps: a picture of the tank from each lamp says what it
+reaches. One picture of the sky lights everything softly and shows in shiny
+things. Dark corners (SSAO), contact shadows and reflections in the water are
+worked out from the finished depth of the picture.
+
+Other engines do the same in more ways. Unity bakes the light of things that
+never move, and mixes it with live lights. Godot offers baked light as its
+fastest way, and live bounced light as its dearest. Unreal's Lumen works bounced
+light out live by tracing rays, and is made for much stronger computers than a
+wallpaper may use.
+
+## What was measured
+
+At 1920x1080 on a Radeon RX 7600, in the forest, in ms of the card for a picture.
+Compare only within a row, because other tanks were open too.
+
+| Change | Before | After |
+|---|---|---|
+| Smaller shadow maps, lamps taking turns, simpler models | 20.3 | 17.2 |
+| Two thirds of each side, scaled up | 29.4 | 21.4 |
+
+On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
+is far more than here. Whatever is done for speed has to be tried on both.
+
+## What is hidden
+
+- Things outside the picture are skipped.
+- A first quick pass notes only how far away everything is. After it, a point
+  that is hidden behind another, like a trunk's foot inside a rock, is not
+  coloured, and colouring is the dear part.
+- Its triangles are still gone through, once for the picture and once for every
+  lamp. That is not saved yet. Things that never move could lose the triangles
+  that lie inside others when a scene opens; `shell.rs` can already tell which
+  ones do.
+- Bevy can also skip whole things that are hidden (`OcclusionCulling`). It is
+  not on, and not tried. In a glass tank, little is hidden as a whole.
+
+## Why not AMD's own FSR
+
+Since version 2.4 of its kit (October 2026) FSR also works with Vulkan, which we
+draw with here, and on this card. But it needs AMD's own finished files and a new
+driver, works on AMD's newer cards only, and not on a Mac. So our own scaling is
+what every computer gets. AMD's could be offered on top of it later, where it
+runs.
+
+## What comes next
+
+Measured parts say what is worth doing, so measure before starting one.
+
+1. Make the contact shadows and the ground shader cheaper. Drawing solid things
+   is the largest part of the forest, and contact shadows are the largest part
+   on a Mac.
+2. Take work off the processor: physics, and the number of drawing steps.
+3. Join models into new ones, such as two or three rocks into one boulder. A
+   scene can already put them into each other; joining them once when the scene
+   loads, without the faces hidden inside, would save those faces.
+4. Bake what never changes: the light of fixed lamps on fixed things. It saves
+   part of the shadow work and of the lamps in the shaders. Animals, moving
+   plants and water would still need live light, and a scene would take longer to
+   load, or need more memory.
+5. Make pictures in between (frame generation), once 24 a second is not the limit
+   any more.
