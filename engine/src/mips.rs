@@ -13,7 +13,7 @@ use std::{
 };
 
 use bevy::{
-    asset::AssetEventSystems,
+    asset::{AssetEventSystems, RenderAssetUsages},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
@@ -108,6 +108,8 @@ fn add_mips(
     for job in done.into_inner().unwrap_or_default() {
         let Some(mut image) = images.get_mut(job.id) else { continue };
         image.data = Some(job.data);
+        // The graphics card gets its own copy, so this one may go after that.
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         image.texture_descriptor.mip_level_count = job.levels;
         if job.packed {
             image.texture_descriptor.format =
