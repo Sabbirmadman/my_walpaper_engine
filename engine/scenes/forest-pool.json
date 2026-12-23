@@ -1,0 +1,86 @@
+{
+  "name": "Forest pool",
+  "description": "A glass tank with a mossy forest bank, a gnarled tree over a clear pool, ferns, pebbles and river stones, lit by a warm lamp from above.",
+  "sky": {
+    "top": "#39433f", "horizon": "#55594f", "ground": "#15130f", "brightness": 1.0,
+    "panels": [
+      { "direction": [-1.0, 0.7, 0.5], "size": [50, 70], "color": "#dfe9f2", "brightness": 2.2 },
+      { "direction": [0.2, 1.0, 0.1], "size": [70, 30], "color": "#fff0d8", "brightness": 3.0 }
+    ]
+  },
+  "camera": { "position": [2.6, 3.0, 9.6], "target": [0.0, 1.35, 0.0], "fov": 32, "exposure": 0.45 },
+  "lights": [
+    { "type": "spot", "position": [1.2, 7.5, 2.2], "target": [-0.2, 0.6, 0.0], "angle": 72, "color": "#ffe3bd", "brightness": 3.0 },
+    { "type": "lamp", "position": [-5.0, 4.0, 4.5], "color": "#bcd4ea", "brightness": 0.6 }
+  ],
+  "materials": {
+    "glass": { "color": "#cfe6dc", "opacity": 0.03, "roughness": 0.05 },
+    "glass edge": { "color": "#6fa58d", "opacity": 0.55, "roughness": 0.15 },
+    "soil": {
+      "color": "#4a3524", "roughness": 0.95,
+      "detail": { "color": "#231810", "size": 0.22, "amount": 0.9, "bump": 0.7 },
+      "cover": { "color": "#4f6f22", "amount": 0.45 }
+    },
+    "stone": {
+      "color": "#7b7a72", "roughness": 0.85,
+      "detail": { "color": "#45443f", "size": 0.5, "amount": 0.9, "bump": 0.6 },
+      "cover": { "color": "#55762a", "amount": 0.42 }
+    },
+    "pebble": {
+      "color": "#8d8374", "roughness": 0.6,
+      "detail": { "color": "#4c443b", "size": 0.35, "amount": 1.0, "bump": 0.15 }
+    },
+    "bark": {
+      "color": "#5d4836", "roughness": 0.95,
+      "detail": { "color": "#2a1f17", "size": 0.16, "amount": 1.0, "bump": 0.9, "stretch": [1, 4, 1] },
+      "cover": { "color": "#4d6b24", "amount": 0.5 }
+    },
+    "leaf": { "color": "#4f7d2c", "roughness": 0.5, "translucency": 0.4, "detail": { "color": "#86a344", "size": 0.5, "amount": 0.5 } },
+    "fern": { "color": "#3f7a2a", "roughness": 0.55, "translucency": 0.4, "detail": { "color": "#7fae48", "size": 0.8, "amount": 0.5 } },
+    "broad leaf": { "color": "#2f6a35", "roughness": 0.35, "translucency": 0.25, "detail": { "color": "#5b9446", "size": 0.6, "amount": 0.5 } },
+    "grass": { "color": "#5c8c33", "roughness": 0.55, "translucency": 0.4 },
+    "table": { "color": "#4b3323", "roughness": 0.45, "detail": { "color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.08, "stretch": [9, 1, 1] } }
+  },
+  "objects": [
+    { "name": "table", "shape": { "type": "box", "size": [40, 0.4, 14] }, "position": [0, -0.3, 0], "material": "table" },
+    { "name": "tank", "shape": { "type": "tank", "size": [6.4, 3.5, 3.2], "thickness": 0.09, "edges": "glass edge" }, "material": "glass" },
+    {
+      "name": "bank", "material": "soil",
+      "shape": {
+        "type": "terrain", "size": [6.36, 3.16], "height": 0.45, "rough": 0.16, "seed": 4,
+        "hills": [
+          { "at": [-2.6, -0.6], "radius": 2.9, "height": 1.25 },
+          { "at": [-0.6, -1.7], "radius": 1.9, "height": 0.75 },
+          { "at": [3.4, -1.5], "radius": 1.7, "height": 0.85 },
+          { "at": [1.3, 0.5], "radius": 1.6, "height": -0.3 }
+        ]
+      }
+    },
+    { "name": "pool", "shape": { "type": "water", "size": [6.34, 0.88, 3.14], "color": "#7fc4b4", "clear": 2.6, "waves": 0.35 } },
+
+    { "name": "old tree", "on": "bank", "position": [-1.35, -0.1, -0.35], "rotation": [0, 150, -8], "material": "bark",
+      "shape": { "type": "tree", "height": 2.0, "radius": 0.18, "levels": 3, "branches": 6, "spread": 50, "crooked": 0.42, "droop": 0.05,
+                 "leaves": 22, "leaf": [0.15, 0.075], "leaf_material": "leaf", "seed": 11 } },
+    { "name": "driftwood", "material": "bark",
+      "shape": { "type": "tube", "path": [[-1.3, 1.25, 0.45], [-0.4, 1.12, 0.75], [0.5, 0.75, 0.75], [1.3, 0.35, 0.95]], "radius": 0.17, "end": 0.06, "gnarl": 0.8, "seed": 5 } },
+    { "name": "big stone", "on": "bank", "position": [0.35, 0.1, -0.75], "material": "stone", "shape": { "type": "rock", "size": [1.3, 1.0, 0.95], "smooth": 0.25, "seed": 21 } },
+    { "name": "side stone", "on": "bank", "position": [2.45, 0.1, -0.65], "rotation": [0, 60, 0], "material": "stone", "shape": { "type": "rock", "size": [1.1, 1.2, 0.8], "smooth": 0.15, "seed": 8 } },
+    { "name": "front stone", "on": "bank", "position": [-1.05, 0.03, 1.0], "material": "stone", "shape": { "type": "rock", "size": [0.7, 0.45, 0.55], "smooth": 0.4, "seed": 33 } },
+    { "name": "pebbles", "on": "bank", "position": [0.8, 0.0, 0.3], "material": "pebble",
+      "shape": { "type": "rock", "size": [0.16, 0.1, 0.13], "smooth": 1.0, "seed": 40 },
+      "scatter": { "count": 420, "area": [4.6, 2.4], "sizes": [0.4, 1.6], "tilt": 20, "heights": [0.0, 0.95], "seed": 2 } },
+
+    { "name": "ferns", "on": "bank", "position": [-1.2, -0.03, -0.3], "material": "fern",
+      "shape": { "type": "plant", "leaves": 15, "length": 0.75, "width": 0.24, "spread": 72, "bend": 1.0, "stem": 0.15, "leaflets": 22, "seed": 3 },
+      "scatter": { "count": 11, "area": [3.8, 2.4], "sizes": [0.6, 1.25], "tilt": 8, "heights": [1.0, 2.4], "seed": 9 } },
+    { "name": "side ferns", "on": "bank", "position": [2.45, -0.03, -1.05], "material": "fern",
+      "shape": { "type": "plant", "leaves": 13, "length": 0.8, "width": 0.24, "spread": 70, "bend": 1.0, "stem": 0.15, "leaflets": 22, "seed": 13 },
+      "scatter": { "count": 4, "area": [0.6, 0.6], "sizes": [0.8, 1.2], "tilt": 8, "heights": [0.8, 2.4], "seed": 4 } },
+    { "name": "broad plants", "on": "bank", "position": [-0.4, -0.03, -1.2], "material": "broad leaf",
+      "shape": { "type": "plant", "leaves": 12, "length": 0.95, "width": 0.3, "spread": 58, "bend": 0.9, "stem": 0.45, "seed": 5 },
+      "scatter": { "count": 5, "area": [5.0, 0.6], "sizes": [0.7, 1.25], "tilt": 8, "heights": [0.95, 2.4], "seed": 6 } },
+    { "name": "grass", "on": "bank", "position": [-0.6, -0.02, 0.0], "material": "grass",
+      "shape": { "type": "plant", "leaves": 26, "length": 0.32, "width": 0.018, "spread": 48, "bend": 0.7, "seed": 7 },
+      "scatter": { "count": 90, "area": [5.0, 2.5], "sizes": [0.5, 1.3], "tilt": 8, "heights": [0.92, 2.4], "seed": 12 } }
+  ]
+}
