@@ -71,7 +71,9 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
             .insert_resource(GlobalAmbientLight::NONE)
-            .add_systems(Update, reload);
+            // Before everything else in a frame. A system that ran beside it would
+            // still see the old scene, and add to what is just being removed.
+            .add_systems(PreUpdate, reload);
     }
 }
 
