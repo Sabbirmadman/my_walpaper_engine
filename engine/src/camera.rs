@@ -132,12 +132,14 @@ impl Plugin for CameraPlugin {
 const SMALLER: f32 = 1.5;
 /// The same for whoever wants a lighter picture.
 const LIGHT: f32 = 2.0;
+/// From 0 to 1. More than this shows the steps in the edges of moving things.
+const SHARPNESS: f32 = 0.3;
 
 /// What makes the full picture from a smaller one, in light quality or the
 /// normal one. The camera can get the other one at any time.
 pub fn quality(light: bool) -> (MipBias, Upscale) {
     let smaller = if light { LIGHT } else { SMALLER };
-    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { smaller }, 0.5);
+    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { smaller }, SHARPNESS);
     (upscale.finer(), upscale)
 }
 
