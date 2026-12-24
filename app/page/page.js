@@ -10,11 +10,10 @@ const paint = canvas.getContext("2d", { alpha: false });
 let state = {}; // The latest from the server.
 let mode = "view";
 let list = []; // Every wallpaper, for the gallery and the arrows.
-let assets = [];
-let skills = [];
+let assets = null; // Until they are known.
+let skills = null;
 let shelf = "wallpapers"; // What the gallery shows.
 let filter = "all";
-let turned = false; // Whether the person has moved the view since it was opened.
 
 /** Tells the server to do something. Says so on the page if it can't. */
 async function tell(what, about = {}) {
@@ -120,28 +119,6 @@ function showPoster() {
   }
 }
 
-/** Takes the gallery's picture, once the wallpaper has settled. */
-let taking = null;
-let takingFor = "";
-function takePicture() {
-  const { wallpaper, opening, status, problem, tools, build } = state;
-  const clean = !picked && !build && !state.changing && !(mode === "edit" && (tools.grid || tools.outline));
-  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && !state.inside && status === "running" && stream;
-  const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
-  if (which === takingFor) return;
-  takingFor = which;
-  clearTimeout(taking);
-  if (!wanted) return;
-  taking = setTimeout(() => {
-    const small = make("canvas", { width: 960, height: 540 });
-    const brush = small.getContext("2d");
-    brush.imageSmoothingQuality = "high";
-    brush.drawImage(canvas, 0, 0, 960, 540);
-    const { file } = wallpaper;
-    small.toBlob((blob) => fetch(`/picture?file=${encodeURIComponent(file)}`, { method: "POST", body: blob }), "image/jpeg", 0.88);
-  }, 5000);
-}
-
 // --- Looking around ---
 
 let moved = [0, 0];
@@ -161,7 +138,6 @@ async function send() {
     moved = [0, 0];
     slid = [0, 0];
     closer = 0;
-    turned = true;
     await tell("/input", { lines });
   }
   sending = false;
@@ -201,8 +177,7 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 byId("reset").onclick = () => {
   tell("/input", { lines: ["pick", "reset"] });
-  turned = picked = false;
-  takePicture();
+  picked = false;
 };
 
 // --- Modes ---
@@ -544,12 +519,13 @@ byId("replay").onclick = () => tell("/replay");
 // --- Gallery ---
 
 const get = async (what) => (await fetch(what)).json();
-async function refresh() {
+/** Asks again for what the gallery shows, or for one shelf of it before it is opened. */
+async function refresh(which = byId("gallery").hidden ? "wallpapers" : shelf) {
+  // The arrows and the heart need the wallpapers too.
   list = await get("/wallpapers");
-  if (byId("gallery").hidden) return;
-  if (shelf === "assets") assets = await get("/assets");
-  if (shelf === "skills") skills = await get("/skills");
-  showGallery();
+  if (which === "assets") assets = await get("/assets");
+  if (which === "skills") skills = await get("/skills");
+  if (!byId("gallery").hidden) showGallery();
 }
 
 function open(wallpaper) {
@@ -557,12 +533,20 @@ function open(wallpaper) {
   if (wallpaper.file !== state.wallpaper?.file) tell("/open", { file: wallpaper.file });
 }
 
+/** Shows a change at once. The server's answer follows, and is right if it differs. */
+function showNow(wallpaper, about) {
+  list = list.map((one) => (one.file === wallpaper.file ? { ...one, ...about } : one));
+  if (!byId("gallery").hidden) showGallery();
+}
+
 async function favourite(wallpaper) {
+  showNow(wallpaper, { favourite: !wallpaper.favourite });
   await tell("/favourite", { file: wallpaper.file, on: !wallpaper.favourite });
   refresh();
 }
 
 async function remove(wallpaper, on) {
+  showNow(wallpaper, { removed: on });
   await tell("/remove", { file: wallpaper.file, on });
   refresh();
   if (on) toast(`${wallpaper.name} is out of the gallery.`, () => remove(wallpaper, false));
@@ -577,8 +561,11 @@ function originOf({ maker, made }) {
 function card(wallpaper) {
   const { file, name, description } = wallpaper;
   const frame = make("span", { className: "frame" });
-  if (wallpaper.hasPicture) frame.append(make("img", { src: pictureOf(wallpaper), alt: "", loading: "lazy" }));
-  else frame.style.background = skyOf(wallpaper);
+  if (wallpaper.hasPicture) frame.append(make("img", { src: pictureOf(wallpaper), alt: "" }));
+  else {
+    frame.style.background = skyOf(wallpaper);
+    frame.append(make("span", { className: "none" }, "Its picture is on its way"));
+  }
   const pick = make("button", { type: "button", className: "open" }, frame, make("h2", {}, name), make("p", {}, description));
   pick.onclick = () => open(wallpaper);
 
@@ -608,6 +595,7 @@ function card(wallpaper) {
   return item;
 }
 
+let another = null;
 function newCard() {
   const frame = make("span", { className: "frame" }, icon("plus"));
   const start = make("button", { type: "button", className: "open" }, frame, make("h2", {}, "Make a new one"), make("p", {}, "Describe it to Claude or ChatGPT, and watch it being built here."));
@@ -635,6 +623,32 @@ function skillCard({ name, description, text }) {
   return make("li", { className: "skill" }, make("details", {}, make("summary", {}, icon("right"), title), make("pre", {}, text)));
 }
 
+// Cards stay as they are until something about them changes, so that nothing
+// flickers and the keyboard stays where it is.
+const cards = new Map();
+function cardsOf(some, build) {
+  return some.map((one) => {
+    const id = `${shelf} ${one.file ?? one.name}`;
+    const about = JSON.stringify([one, one.file === state.wallpaper?.file]);
+    const before = cards.get(id);
+    if (before?.about === about) return before;
+    const now = { about, item: build(one), old: before?.item };
+    cards.set(id, now);
+    return now;
+  });
+}
+
+/** Puts them in, and leaves the keyboard on the same button of a card that was made anew. */
+function lay(place, some) {
+  const at = document.activeElement;
+  const from = some.find((one) => one.old?.contains(at));
+  const which = from ? [...from.old.querySelectorAll("button, summary")].indexOf(at) : -1;
+  const items = some.map((one) => one.item);
+  if (items.length !== place.children.length || items.some((item, i) => item !== place.children[i])) place.replaceChildren(...items);
+  if (from) (from.item.querySelectorAll("button, summary")[which] ?? from.item.querySelector("button, summary")).focus();
+  for (const one of some) delete one.old;
+}
+
 /** What each shelf holds, its filters, how one looks, and what to say if there is none. */
 const SHELVES = {
   wallpapers: {
@@ -647,7 +661,7 @@ const SHELVES = {
   },
   assets: {
     all: () => assets,
-    filters: () => [["all", "All"], ...new Set(assets.map((one) => one.kind))].map((kind) => (Array.isArray(kind) ? kind : [kind, kind])),
+    filters: () => [["all", "All"], ...new Set((assets ?? []).map((one) => one.kind))].map((kind) => (Array.isArray(kind) ? kind : [kind, kind])),
     fits: (one) => filter === "all" || one.kind === filter,
     words: (one) => `${one.name} ${one.kind} ${one.what} ${one.file}`,
     card: assetCard,
@@ -668,7 +682,6 @@ function showGallery() {
   const { all, filters, fits, words, card, none } = SHELVES[shelf];
   const choices = filters();
   if (!choices.some(([name]) => name === filter)) filter = "all";
-  const open = new Set([...byId("cards").querySelectorAll("details[open] h2")].map((title) => title.textContent));
   for (const tab of byId("shelves").children) {
     tab.setAttribute("aria-selected", tab.dataset.shelf === shelf);
     tab.tabIndex = tab.dataset.shelf === shelf ? 0 : -1;
@@ -680,12 +693,11 @@ function showGallery() {
     button.setAttribute("aria-pressed", name === filter);
     return button;
   }));
-  const cards = all().filter((one) => fits(one) && words(one).toLowerCase().includes(wanted)).map(card);
-  if (shelf === "wallpapers" && filter === "all" && !wanted) cards.push(newCard());
+  const some = cardsOf((all() ?? []).filter((one) => fits(one) && words(one).toLowerCase().includes(wanted)), card);
+  if (shelf === "wallpapers" && filter === "all" && !wanted) some.push({ item: (another ??= newCard()) });
   byId("cards").className = shelf;
-  byId("cards").replaceChildren(...cards);
-  for (const fold of byId("cards").querySelectorAll("details")) fold.open = open.has(fold.querySelector("h2").textContent);
-  byId("empty").hidden = cards.length > 0;
+  lay(byId("cards"), some);
+  byId("empty").hidden = some.length > 0 || !all(); // Not before it is known.
   byId("empty").textContent = wanted ? `Nothing here matches “${byId("search").value.trim()}”.` : none;
   byId("show-credits").parentElement.hidden = shelf === "skills";
 }
@@ -740,10 +752,13 @@ function openGallery() {
   setShelf("wallpapers");
   byId("close-gallery").focus({ focusVisible: false });
   watch();
+  // So that the other shelves are there at once.
+  for (const which of ["assets", "skills"]) refresh(which);
 }
 function closeGallery() {
   if (byId("gallery").hidden) return;
   byId("gallery").hidden = true;
+  tell("/gallery", { shelf: "" });
   byId("app").inert = false;
   cameFrom?.focus({ focusVisible: false });
   watch();
@@ -756,6 +771,7 @@ function setShelf(next) {
   byId("gallery").scrollTop = 0;
   showGallery();
   refresh();
+  tell("/gallery", { shelf });
 }
 byId("shelves").onclick = ({ target }) => target.dataset.shelf && setShelf(target.dataset.shelf);
 byId("shelves").onkeydown = (event) => {
@@ -917,7 +933,6 @@ function showState() {
   showLife();
   showPoster();
   showWork();
-  takePicture();
   if (!wallpaper) return;
   document.documentElement.style.setProperty("--lamp", bright(wallpaper.lamp));
   byId("name").textContent = wallpaper.name;
@@ -936,7 +951,7 @@ events.onmessage = (event) => {
   const last = newest(state);
   state = JSON.parse(event.data);
   const { wallpaper } = state;
-  if (before?.file !== wallpaper?.file) turned = picked = false;
+  if (before?.file !== wallpaper?.file) picked = false;
   const key = (one) => one && `${one.file} ${one.changed} ${one.pictured}`;
   if (key(before) !== key(wallpaper) || newest(state) !== last) refresh();
   showState();

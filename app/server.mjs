@@ -19,11 +19,13 @@ import { createStudio } from "./studio.mjs";
 import { recounted } from "./scenefile.mjs";
 import { shared, thingsIn, without } from "./things.mjs";
 import { TOOLS } from "./tools.mjs";
+import { createPictures } from "./pictures.mjs";
 import { openWallpapers } from "./wallpapers.mjs";
 import { createWork } from "./work.mjs";
 
 const FIRST = "forest-pool.json";
-const LARGEST_PICTURE = 2_000_000;
+/** For pictures of the gallery, whose address changes with them. */
+const KEPT = "private, max-age=31536000, immutable";
 const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 /** Pictures of the last scene that can still be on their way when it changes. */
 const LATE = 8;
@@ -80,7 +82,10 @@ export function createApp({ root, port = 0, developing = false }) {
   const starters = path.join(import.meta.dirname, "starters");
   mkdirSync(folder, { recursive: true });
   const db = new DatabaseSync(path.join(root, "wallpapers.db"));
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  // Everything waits while the disk confirms a change, which takes seconds when
+  // it is busy. So it is only asked after 40 MB. A power cut may undo the last
+  // changes then, but breaks nothing.
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 10000; PRAGMA foreign_keys = ON;");
   const files = createFiles({ root });
   const wallpapers = openWallpapers({ db, scenes, starters });
   wallpapers.sync();
@@ -189,7 +194,7 @@ export function createApp({ root, port = 0, developing = false }) {
       }
       groupsOf = now;
     }
-    return { ...row, groups, needsPicture: row.pictured < row.changed };
+    return { ...row, groups };
   }
 
   // --- The open wallpaper ---
@@ -326,6 +331,10 @@ export function createApp({ root, port = 0, developing = false }) {
     current: () => file,
     view: () => (settled && viewers.size && !state.build && !(editing && (tools.grid || tools.outline)) ? lastPicture : null),
   });
+  const pictures = createPictures({
+    root, wallpapers, assets, studio, engine: engine.binary, changed: drew,
+    scene: (name) => JSON.stringify(without(JSON.parse(readFileSync(path.join(scenes, name), "utf8")), wallpapers.one(name)?.hidden)),
+  });
   const readScenes = () => wallpapers.all().flatMap(({ file, name }) => {
     try {
       return [{ name, scene: JSON.parse(readFileSync(path.join(scenes, file), "utf8")) }];
@@ -371,6 +380,8 @@ export function createApp({ root, port = 0, developing = false }) {
     "/open": ({ file: name }) => open(known(name)),
     "/favourite": ({ file: name, on }) => wallpapers.favourite(known(name), on === true),
     "/remove": ({ file: name, on }) => wallpapers.remove(known(name), on === true),
+    // The shelf of the gallery that somebody looks at. They needn't wait for its pictures.
+    "/gallery": ({ shelf }) => void pictures.show(["wallpapers", "assets"].includes(shelf) ? shelf : "").catch((error) => console.log(error)),
     "/things": ({ names, shown: on }) => {
       if (!Array.isArray(names) || !file) throw new Error("Nothing to switch.");
       const there = free().filter((thing) => names.includes(thing.name) && thing.shown !== (on === true));
@@ -430,10 +441,7 @@ export function createApp({ root, port = 0, developing = false }) {
       wallpapers.sync();
       return wallpapers.all();
     },
-    "/assets": () => {
-      assets.drawMissing();
-      return assets.all(readScenes());
-    },
+    "/assets": () => assets.all(readScenes()),
     "/skills": () => listSkills(root).map((skill) => ({ ...skill, text: readSkill(files.read(`skills/${skill.name}/SKILL.md`).text).text })),
     "/credits": credits,
   };
@@ -460,7 +468,7 @@ export function createApp({ root, port = 0, developing = false }) {
     const origin = request.headers.origin?.replace(/^https?:\/\//, "");
     const host = request.headers.host ?? "";
     if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (origin && origin !== host)) return response.writeHead(403).end();
-    const answer = (code, type, data) => response.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store" }).end(data);
+    const answer = (code, type, data, keep = "no-store") => response.writeHead(code, { "Content-Type": type, "Cache-Control": keep }).end(data);
     const json = (data) => answer(200, "application/json", JSON.stringify(data));
     const url = new URL(request.url, "http://localhost");
     const post = request.method === "POST";
@@ -482,16 +490,8 @@ export function createApp({ root, port = 0, developing = false }) {
         response.writeHead(204).end();
         if (url.pathname !== "/input") tell();
       } else if (url.pathname === "/picture") {
-        const name = known(url.searchParams.get("file"));
-        if (post) {
-          const picture = await body(request, LARGEST_PICTURE);
-          if (picture.readUInt16BE(0) !== 0xffd8) throw new Error("That is not a picture.");
-          wallpapers.savePicture(name, picture);
-          response.writeHead(204).end();
-          return tell();
-        }
-        const picture = wallpapers.picture(name);
-        if (picture) answer(200, "image/jpeg", picture);
+        const picture = wallpapers.picture(known(url.searchParams.get("file")));
+        if (picture) answer(200, "image/jpeg", picture, KEPT);
         else response.writeHead(404).end();
       } else if (post) {
         response.writeHead(404).end();
@@ -538,6 +538,7 @@ export function createApp({ root, port = 0, developing = false }) {
     watcher.close();
     clearTimeout(waiting);
     clearTimeout(making);
+    pictures.close();
     studio.close();
     desktop.close();
     engine.close();
@@ -553,6 +554,7 @@ export function createApp({ root, port = 0, developing = false }) {
       const url = `http://localhost:${server.address().port}`;
       rmSync(place, { force: true });
       writeFileSync(place, JSON.stringify({ url, token, pid: process.pid }), { mode: 0o600 });
+      assets.prepare().catch((error) => console.log(`Not all assets can be read: ${error.message}`));
       resolve({
         start(...program) {
           state = { ...state, renewing: "", detail: "" };

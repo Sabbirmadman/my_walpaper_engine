@@ -21,7 +21,8 @@ const TABLES = `
     changed     INTEGER NOT NULL,
     opened      INTEGER NOT NULL DEFAULT 0,
     picture     BLOB,
-    pictured    INTEGER NOT NULL DEFAULT 0
+    pictured    INTEGER NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL DEFAULT ''    -- what the picture was made from, see pictures.mjs
   ) STRICT;
   CREATE TABLE IF NOT EXISTS versions (
     id    INTEGER PRIMARY KEY,
@@ -41,6 +42,9 @@ const color = (value) => (/^#[0-9a-f]{6}$/i.test(value ?? "") ? value : "");
 
 export function openWallpapers({ db, scenes, starters }) {
   db.exec(TABLES);
+  // Older databases don't have this one yet.
+  const has = db.prepare("SELECT 1 FROM pragma_table_info('wallpapers') WHERE name = 'source'").get();
+  if (!has) db.exec("ALTER TABLE wallpapers ADD COLUMN source TEXT NOT NULL DEFAULT ''");
   const statements = new Map();
   const sql = (text) => statements.get(text) ?? statements.set(text, db.prepare(text)).get(text);
 
@@ -85,7 +89,7 @@ export function openWallpapers({ db, scenes, starters }) {
     removed: Boolean(row.removed),
     hasPicture: Boolean(row.hasPicture),
   });
-  const ABOUT = "file, name, description, maker, words, lamp, sky, hidden, favourite, removed, made, changed, opened, pictured, picture IS NOT NULL AS hasPicture";
+  const ABOUT = "file, name, description, maker, words, lamp, sky, hidden, favourite, removed, made, changed, opened, pictured, source, picture IS NOT NULL AS hasPicture";
 
   /** Those whose file is there, the latest first. */
   function all() {
@@ -98,8 +102,8 @@ export function openWallpapers({ db, scenes, starters }) {
     return row && plain(row);
   }
 
-  function savePicture(file, picture) {
-    sql("UPDATE wallpapers SET picture = ?, pictured = ? WHERE file = ?").run(picture, Date.now(), file);
+  function savePicture(file, picture, source = "") {
+    sql("UPDATE wallpapers SET picture = ?, pictured = ?, source = ? WHERE file = ?").run(picture, Date.now(), source, file);
   }
 
   return {
@@ -112,8 +116,7 @@ export function openWallpapers({ db, scenes, starters }) {
     opened: (file) => sql("UPDATE wallpapers SET opened = ? WHERE file = ?").run(Date.now(), file),
     favourite: (file, on) => sql("UPDATE wallpapers SET favourite = ? WHERE file = ?").run(on ? 1 : 0, file),
     remove: (file, on) => sql("UPDATE wallpapers SET removed = ? WHERE file = ?").run(on ? 1 : 0, file),
-    /** It looks different then, so its picture is to be taken again. */
-    hide: (file, names) => sql("UPDATE wallpapers SET hidden = ?, pictured = 0 WHERE file = ?").run(JSON.stringify(names), file),
+    hide: (file, names) => sql("UPDATE wallpapers SET hidden = ? WHERE file = ?").run(JSON.stringify(names), file),
     made(file, maker, words) {
       sync();
       sql("UPDATE wallpapers SET maker = ?, words = ? WHERE file = ?").run(maker, words, file);
