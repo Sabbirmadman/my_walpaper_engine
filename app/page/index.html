@@ -19,6 +19,7 @@
   <symbol id="bin" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7"/></symbol>
   <symbol id="pen" viewBox="0 0 24 24"><path d="M4.5 19.5 5.6 15 15.8 4.8a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L9 18.4Z"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="less" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
 </svg>
 
 <div id="app">
@@ -35,6 +36,7 @@
     <div id="stage">
       <canvas id="picture" width="1920" height="1080" role="img" aria-label="The live wallpaper"></canvas>
       <img id="poster" alt="" hidden>
+      <div id="busy" role="status" hidden><i></i><span></span></div>
       <div id="notice" role="status" hidden><strong></strong><pre></pre></div>
     </div>
     <div class="under">

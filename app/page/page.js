@@ -125,7 +125,7 @@ let taking = null;
 let takingFor = "";
 function takePicture() {
   const { wallpaper, opening, status, problem, tools, build } = state;
-  const clean = !picked && !build && !(mode === "edit" && (tools.grid || tools.outline));
+  const clean = !picked && !build && !state.changing && !(mode === "edit" && (tools.grid || tools.outline));
   const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && status === "running" && stream;
   const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
   if (which === takingFor) return;
@@ -317,19 +317,75 @@ function lightSwitch(names, on, label) {
   button.setAttribute("aria-checked", on);
   button.setAttribute("aria-label", label);
   button.dataset.key = label;
-  button.onclick = () => tell("/things", { names, shown: on !== true });
+  button.onclick = () => change("/things", { names, shown: on !== true });
   return button;
+}
+
+/** Changes asked for that the server has not answered yet. */
+let asked = 0;
+/** Says at once that something happens, before the server does. */
+async function change(what, about) {
+  asked++;
+  state.changing ||= "Changing the scene";
+  showBusy();
+  const done = await tell(what, about);
+  asked--;
+  // One that was refused changes nothing.
+  if (!done) state.changing = "";
+  showBusy();
+  return done;
+}
+
+/** Numbers that were chosen, until the server has them too. */
+const chosen = new Map();
+let choosing;
+
+/** The next number up or down. Large ones go in larger steps. */
+function next(number, up, most) {
+  const step = [[200, 20], [60, 10], [20, 5]].find(([from]) => (up ? number >= from : number > from))?.[1] ?? 1;
+  return Math.max(0, Math.min(most, up ? (Math.floor(number / step) + 1) * step : (Math.ceil(number / step) - 1) * step));
+}
+
+/** Less and more, with the number between them. */
+function counter({ name, most }, number) {
+  const button = (up) => {
+    const label = `${up ? "More" : "Fewer"}: ${name}`;
+    const one = make("button", { type: "button", title: up ? "More" : "Fewer", disabled: number === (up ? most : 0) }, icon(up ? "plus" : "less"));
+    one.setAttribute("aria-label", label);
+    one.dataset.key = label;
+    one.onclick = () => {
+      chosen.set(name, next(number, up, most));
+      showThings();
+      clearTimeout(choosing);
+      // Several presses are one change.
+      choosing = setTimeout(sendNumbers, 300);
+    };
+    return one;
+  };
+  return make("span", { className: "counter" }, button(false), make("output", {}, String(number)), button(true));
+}
+
+async function sendNumbers() {
+  for (const [name, number] of [...chosen]) {
+    if (await change("/number", { name, number })) continue;
+    chosen.delete(name);
+    showThings();
+  }
 }
 
 function showThings() {
   const { groups } = state.wallpaper;
-  const now = JSON.stringify(groups);
+  const numberOf = ({ name, count, shown }) => chosen.get(name) ?? (shown ? count : 0);
+  for (const thing of groups.flatMap((group) => group.things)) {
+    if (chosen.get(thing.name) === (thing.shown ? thing.count : 0)) chosen.delete(thing.name);
+  }
+  const now = JSON.stringify([groups, [...chosen]]);
   if (now === drawnThings) return;
   drawnThings = now;
   const focused = document.activeElement?.dataset?.key;
   const free = groups.flatMap((group) => group.things).filter((thing) => !thing.needed);
   byId("show-all").hidden = free.every((thing) => thing.shown);
-  byId("show-all").onclick = () => tell("/things", { names: free.map((thing) => thing.name), shown: true });
+  byId("show-all").onclick = () => change("/things", { names: free.map((thing) => thing.name), shown: true });
   byId("groups").replaceChildren(...groups.map(({ name, things }) => {
     const others = things.filter((thing) => !thing.needed);
     const on = others.filter((thing) => thing.shown).length;
@@ -337,7 +393,8 @@ function showThings() {
     if (on < others.length) summary.append(make("small", {}, `${on + things.length - others.length} of ${things.length}`));
     const rows = things.map((thing) => {
       const row = make("li", { className: thing.shown ? "" : "off" }, capital(thing.name));
-      if (thing.count > 1) row.append(make("small", {}, String(thing.count)));
+      if (thing.most && !thing.needed) row.append(counter(thing, numberOf(thing)));
+      else if (thing.count > 1) row.append(make("small", {}, String(thing.count)));
       // What others stand on has no switch.
       row.append(thing.needed ? make("small", {}, "Always there") : lightSwitch([thing.name], thing.shown, capital(thing.name)));
       return row;
@@ -665,6 +722,14 @@ function showUsage({ usage }) {
   byId("usage").replaceChildren(...rows.map(([name, value]) => make("div", {}, make("dt", {}, name), make("dd", {}, value))));
 }
 
+/** A small sign on the picture while something is put in, taken out or opened. */
+function showBusy() {
+  const { changing, opening, status } = state;
+  const busy = status === "running" && byId("notice").hidden && (changing || (opening && "Opening") || (asked && "Changing the scene"));
+  byId("busy").hidden = !busy;
+  if (busy) byId("busy").lastElementChild.textContent = busy;
+}
+
 function notice(title, detail = "") {
   const box = byId("notice");
   box.hidden = !title;
@@ -680,6 +745,7 @@ function showState() {
   else if (problem) notice("This wallpaper has a mistake in it", problem);
   else if (waiting && (mode === "edit" || state.developing)) notice(waiting);
   else notice("");
+  showBusy();
   document.body.classList.toggle("developing", state.developing);
   showUsage(state);
   showPoster();

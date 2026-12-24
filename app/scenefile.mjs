@@ -65,3 +65,55 @@ export function pretty(value) {
   };
   return `${write(value, "", true)}\n`;
 }
+
+/** Where a value that starts at `at` ends. */
+function endOf(text, at) {
+  if (!/["[{]/.test(text[at])) return at + /^[^\s,\]}]*/.exec(text.slice(at, at + 400))[0].length;
+  const token = /"(?:[^"\\]|\\.)*"|[[\]{}]/g;
+  token.lastIndex = at;
+  let deep = 0;
+  do {
+    const [found] = token.exec(text) ?? [];
+    if (!found) throw new Error("The scene file ends too early.");
+    if (found === "[" || found === "{") deep++;
+    else if (found === "]" || found === "}") deep--;
+  } while (deep);
+  return token.lastIndex;
+}
+
+/** The parts of the list or object that starts at `at`: `[{ key, start, from, to }]`, `start` being before the key. */
+function partsOf(text, at) {
+  const parts = [];
+  const skip = (i) => i + /^[\s,:]*/.exec(text.slice(i))[0].length;
+  for (let i = skip(at + 1); !/[\]}]/.test(text[i]); ) {
+    const start = i;
+    let key = parts.length;
+    if (text[at] === "{") {
+      const end = endOf(text, i);
+      key = JSON.parse(text.slice(i, end));
+      i = skip(end);
+    }
+    const to = endOf(text, i);
+    parts.push({ key, start, from: i, to });
+    i = skip(to);
+  }
+  return parts;
+}
+
+/**
+ * The text of a scene with other numbers of some objects, and everything else as
+ * it was written. `counts` is a map from an object's place in the list.
+ */
+export function recounted(text, counts) {
+  const find = (at, key) => partsOf(text, at).find((part) => part.key === key);
+  const objects = partsOf(text, find(text.indexOf("{"), "objects").from);
+  const changes = [...counts].map(([i, count]) => {
+    const { from } = objects[i];
+    const scatter = find(from, "scatter");
+    // An animal of its own becomes the first of many. It finds its place itself.
+    if (!scatter) return { from: find(from, "roam").start, to: find(from, "roam").start, put: `"scatter": {"count": ${count}, "area": [1, 1]}, ` };
+    return { ...find(scatter.from, "count"), put: String(count) };
+  });
+  for (const { from, to, put } of changes.sort((a, b) => b.from - a.from)) text = text.slice(0, from) + put + text.slice(to);
+  return text;
+}

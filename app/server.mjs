@@ -14,7 +14,8 @@ import { createFiles } from "./files.mjs";
 import { addressFile } from "./home.mjs";
 import { listSkills, readSkill } from "./skills.mjs";
 import { createStudio } from "./studio.mjs";
-import { thingsIn, without } from "./things.mjs";
+import { recounted } from "./scenefile.mjs";
+import { shared, thingsIn, without } from "./things.mjs";
 import { TOOLS } from "./tools.mjs";
 import { openWallpapers } from "./wallpapers.mjs";
 import { createWork } from "./work.mjs";
@@ -81,8 +82,9 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const viewers = new Set();
   const listeners = new Set();
-  // `opening` lasts until the first picture of the wallpaper that was picked.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, build: null, check: null, drawn: 0 };
+  // `opening` lasts until the first picture of the wallpaper that was picked, and
+  // `changing` says what is being done until the picture shows it.
+  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0 };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
@@ -106,6 +108,8 @@ export function createApp({ root, port = 0, developing = false }) {
   let file = [wallpapers.setting("open"), FIRST, wallpapers.all()[0]?.file].find((name) => name && wallpapers.has(name));
   let text = "";
   let scene = {};
+  let groups = [];
+  let groupsOf = "";
 
   // --- What the page is told ---
 
@@ -144,13 +148,16 @@ export function createApp({ root, port = 0, developing = false }) {
   function about() {
     const row = file && wallpapers.one(file);
     if (!row) return null;
-    return { ...row, groups: thingsIn(scene, row.hidden), needsPicture: row.pictured < row.changed };
+    // Sizes come from the model files, and this is asked several times a second.
+    const now = `${file} ${text.length} ${row.changed} ${row.hidden}`;
+    if (now !== groupsOf) [groupsOf, groups] = [now, thingsIn(scene, row.hidden, assets.sizeOf)];
+    return { ...row, groups, needsPicture: row.pictured < row.changed };
   }
 
   // --- The open wallpaper ---
 
-  /** Writes what the engine is to draw. It notices by itself. */
-  function present() {
+  /** Writes what the engine is to draw, which notices by itself. `changing` says on the page what is done. */
+  function present(changing = "Changing the scene") {
     text = readFileSync(path.join(scenes, file), "utf8");
     let drawn = text;
     try {
@@ -163,7 +170,8 @@ export function createApp({ root, port = 0, developing = false }) {
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
     settled = false;
-    state = { ...state, build: null, check: null };
+    late = 0;
+    state = { ...state, changing, build: null, check: null };
   }
 
   function open(name) {
@@ -172,8 +180,7 @@ export function createApp({ root, port = 0, developing = false }) {
     wallpapers.opened(file);
     wallpapers.set("open", file);
     state = { ...state, problem: "", opening: true };
-    late = 0;
-    present();
+    present("Opening");
     command(`open ${shown}`);
     watched();
     tell();
@@ -228,8 +235,8 @@ export function createApp({ root, port = 0, developing = false }) {
       for (const viewer of viewers) if (!viewer.writableNeedDrain) viewer.write(frame);
       if (!late || --late > 0) return;
       settled = true;
-      if (!state.opening) return;
-      state = { ...state, opening: false };
+      if (!state.opening && !state.changing) return;
+      state = { ...state, opening: false, changing: "" };
       watched();
       tell();
     },
@@ -238,7 +245,7 @@ export function createApp({ root, port = 0, developing = false }) {
   const watched = () => engine.watch(viewers.size > 0 || !lastPicture || Boolean(state.opening));
 
   function start(binary, done) {
-    if (file) present();
+    if (file) present("");
     engine.start(binary, done);
   }
 
@@ -292,6 +299,9 @@ export function createApp({ root, port = 0, developing = false }) {
 
   // --- The page and its requests ---
 
+  /** The things that can be switched. */
+  const free = () => (about()?.groups ?? []).flatMap((group) => group.things).filter((thing) => !thing.needed);
+
   /** Requests that change something: what they send, and what they do with it. */
   const actions = {
     "/open": ({ file: name }) => open(known(name)),
@@ -299,11 +309,27 @@ export function createApp({ root, port = 0, developing = false }) {
     "/remove": ({ file: name, on }) => wallpapers.remove(known(name), on === true),
     "/things": ({ names, shown: on }) => {
       if (!Array.isArray(names) || !file) throw new Error("Nothing to switch.");
-      const there = thingsIn(scene).flatMap((group) => group.things).filter((thing) => !thing.needed);
+      const there = free().filter((thing) => names.includes(thing.name) && thing.shown !== (on === true));
+      if (!there.length) return;
       const hidden = new Set(wallpapers.one(file).hidden);
-      for (const { name } of there) if (names.includes(name)) on === true ? hidden.delete(name) : hidden.add(name);
+      for (const { name } of there) on === true ? hidden.delete(name) : hidden.add(name);
       wallpapers.hide(file, [...hidden]);
-      present();
+      const what = there.length === 1 ? there[0].name : `${there.length} kinds of things`;
+      present(`${on === true ? "Putting in" : "Taking out"} ${what}`);
+    },
+    // Another number of one kind of thing, which is kept in the scene. With 0 it
+    // is only switched off, so that its number is still known.
+    "/number": ({ name, number }) => {
+      look();
+      const thing = free().find((one) => one.name === name);
+      if (!thing || !Number.isInteger(number) || number < 0 || number > thing.most) throw new Error("There can't be that many.");
+      const before = thing.shown ? thing.count : 0;
+      if (number === before) return;
+      const hidden = wallpapers.one(file).hidden.filter((other) => other !== name);
+      if (number && number !== thing.count) files.write(`scenes/${file}`, recounted(text, shared(scene, name, number)));
+      wallpapers.sync();
+      wallpapers.hide(file, number ? hidden : [...hidden, name]);
+      present(`${number > before ? "Putting in" : "Taking out"} ${name}`);
     },
     "/undo": () => {
       const before = file && wallpapers.history.pop(file);

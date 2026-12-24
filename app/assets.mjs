@@ -167,6 +167,33 @@ export function openAssets({ db, root, starters, studio, changed }) {
     };
   }
 
+  const sizes = new Map();
+  /** The pieces of a model and how long it is, read again only once a file has changed. */
+  function sizeIn(file) {
+    const when = (name) => statSync(path.join(folder, name), { throwIfNoEntry: false })?.mtimeMs;
+    const now = `${when(file)} ${when(WORDS)}`;
+    if (sizes.get(file)?.now === now) return sizes.get(file);
+    const { pieces = [], low, high } = files().includes(file) ? JSON.parse(measure(file).measured) : {};
+    // Its legs may be spread wide in the file, so the words know better.
+    const length = words().find((entry) => entry.file === file)?.length ?? (low && high[2] - low[2]);
+    sizes.set(file, { now, pieces, length });
+    return sizes.get(file);
+  }
+
+  /** How much room an object of a scene takes, in the engine's units. */
+  function sizeOf({ shape = {}, scale = 1, scatter }) {
+    const [x, , z] = Array.isArray(scale) ? scale : [scale, scale, scale];
+    const [small, large] = scatter?.sizes ?? [1, 1];
+    const by = (small + large) / 2;
+    let [wide, deep] = [shape.size?.[0] ?? 2 * (shape.radius ?? 0), shape.size?.[2] ?? 2 * (shape.radius ?? 0)];
+    const { pieces, length } = shape.file ? sizeIn(shape.file) : { pieces: [] };
+    const used = pieces.filter((piece) => !shape.parts?.length || shape.parts.includes(piece.name));
+    const middle = (axis) => used.reduce((sum, piece) => sum + piece.high[axis] - piece.low[axis], 0) / used.length;
+    if (used.length) [wide, deep] = [middle(0), middle(2)];
+    const least = (value) => Math.max(value || shape.length || 0.5, 0.05);
+    return { wide: least(wide) * x * by, deep: least(deep) * z * by, length: least(length ?? deep) * z * by };
+  }
+
   const isPicture = (file) => file.startsWith("textures/") || /\.(jpe?g|png)$/i.test(file);
   /** A picture of the asset, or of one piece of it. */
   async function look(file, part) {
@@ -204,6 +231,7 @@ export function openAssets({ db, root, starters, studio, changed }) {
     look,
     drawMissing,
     usedBy,
+    sizeOf,
     has: (file) => files().includes(file),
     /** For the gallery. */
     picture(file) {
