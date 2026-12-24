@@ -61,11 +61,26 @@ Three things matter most for the engine:
 | `ant` | Not named. Its colour and slim shape suggest a weaver ant, *Oecophylla* | Low | walk, idle, grab, bite, dig, eat, drink, jump, carry |
 | `fly` | House fly, *Musca domestica* | High: sold as "Housefly", but its belly was recoloured orange | idle, walk, groom, fly |
 | `worm` | Not an earthworm. A beetle grub, most like a mealworm, *Tenebrio molitor* | Medium: its maker calls it "Food Worm" | crawl, idle |
-| fireflies | No model | | |
+| `firefly` | Genji firefly, *Nipponoluciola cruciata* (*Luciola cruciata* until 2022), a male | Certain, made here from formulas | idle, walk, fly, takeoff, land, die |
 
-**Sizes.** Frog, tetra, fly, beetle and snail are close to life size. The dragonfly and the butterfly are drawn with wings
-about 3.2 cm across, while a real emperor measures [about 10.4 cm][emperor-wiki] and a monarch [8.6 to 12.4 cm][monarch-adw]:
-a third of life size. The gecko is 7.5 cm long at scale 1, and a real one [10 to 13 cm][golddust].
+**Sizes.** Every animal is shown at its true size: 1 unit is 10 cm. Measured on 24 December 2026, without legs and feelers unless it says so.
+`scale` is what a scene has to give so that the model comes out right.
+
+| Model | At scale 1 | Real | Right `scale` |
+|---|---|---|---|
+| `fish` | 35 mm with tail | [about 4 cm][tetra-wiki] with tail | 1.0 |
+| `frog` | 38 mm, nose to rump | [males 32 to 43, females 40 to 50 mm][frog-size]† | 0.95 to 1.2 |
+| `butterfly` | wings 40 mm across | [86 to 124 mm][monarch-adw] | **2.3** (91 mm) |
+| `dragonfly` | wings 40 mm across, 31 mm long | [104 mm across][emperor-wiki], [78 mm long][bds-emperor]† | **2.6** (103 mm) |
+| `beetle` | 22 mm | [17 to 34 mm][cotinis-key]† | 0.9 to 1.5 |
+| `spider` | 22 mm | [female 16 to 21 mm, male 11 to 12 mm][rabidosa]† | 0.75 to 0.95 |
+| `fly` | 9.4 mm | [4 to 8 mm][fly-size]† | 0.45 to 0.85 |
+| `shrimp` | 30 mm | [about 92 mm][prawn-size]†, surely a large one | **1.6** (48 mm, a guess at a middling one) |
+| `gecko` | 75 mm with tail | [10 to 13 cm][golddust] with tail | 1.5 |
+| `ant` | 11 mm | [5 to 10 mm][oecophylla], if it is a weaver ant | 0.6 to 0.75 |
+| `worm` | 25 mm | [5 cm][bohart] as a full-grown figeater grub | 2.0 |
+| `snail` | 30 mm stretched out | body length not found; [shell 18 to 25 mm wide][snail-size]† | not settled |
+| `firefly` | 14 mm | [male 10.5 to 16.5 mm][genji] | 0.85 to 1.1 |
 
 ---
 
@@ -406,7 +421,7 @@ rest][bohart]. The model is thinner than that, but the story fits: beetle lays e
 
 A real earthworm would be a good extra: it [eats dead plants][litter] and pulls leaves into the soil.
 
-## Fireflies (no model yet)
+## Genji firefly (`firefly`)
 
 **What they are.** Beetles, whose light is made mainly [to find a mate][firefly-wiki].
 
@@ -418,8 +433,12 @@ A real earthworm would be a good extra: it [eats dead plants][litter] and pulls 
 - *Pteroptyx*, the fireflies of Asia that [flash together in trees][pteroptyx], [belong to that same group][pteroptyx], though the
   study did not name them. "Without this poison" is not proof of "good to eat".
 
-**Choice:** make ours a *Luciola* or *Pteroptyx* kind, and frogs and geckos may eat it. Geckos are asleep when fireflies fly, so in practice the
-hunters are the **frog and the wolf spider**. For more drama, add one poisonous kind that a frog spits out.
+**Ours is a Genji firefly**, which was called *Luciola cruciata* until 2022. So frogs and geckos may eat it. Geckos are asleep when fireflies fly,
+so in practice the hunters are the **frog and the wolf spider**. For more drama, add one poisonous kind that a frog spits out.
+It suits this tank well: its larva [lives in the water and eats water snails][genji].
+
+**Looks.** Males are [10.5 to 16.5 mm long, with a reddish pink neck shield with a dark mark, and black wing covers][genji]. That source puts the
+light on the sixth plate of the belly. The model has it on the sixth and seventh, as males of this group usually have (general knowledge, not checked).
 
 **Place.** [Marshes and wet woods][firefly-wiki]: low air above the shore at dusk, resting under leaves by day.
 
@@ -429,12 +448,14 @@ eat little: [many do not feed at all][nps], and others take [nectar and pollen][
 **Life.** [Eggs 3 to 4 weeks, pupa 1 to 2.5 weeks, adults a few weeks][firefly-wiki]. As a larva [one to two years][nps].
 
 **Light.** One well-known American species gives [five to eight flashes, then eight seconds of darkness][nps], and neighbours fall into step.
-Rates for *Pteroptyx* are not found.
+Genji males flash [every two seconds in western Japan and every four in the north][genji], all together; [the females don't fly while
+they flash][genji]. Adults [eat nothing and live less than three weeks][genji].
 
 | Behaviour to show | Animation |
 |---|---|
-| Drifts slowly upwards while flashing | **missing**: fly. A glowing dot can do this today |
-| Sits on a leaf and answers with a glow | **missing**: idle with belly light |
+| Drifts slowly upwards while flashing | `fly`, and the engine makes it flash every 3 seconds, all together. `takeoff` and `land` are in the model, but not played yet |
+| Sits on a leaf and answers with a glow | `idle`, `walk`: in the model |
+| Dies | `die`: in the model |
 | Whole group slowly falls into step | engine only |
 | Larva hunts a snail, with a faint glow | **missing**, later. The grub model could stand in |
 
@@ -582,7 +603,7 @@ The user allowed new models on 24 December 2026, made in Blender or downloaded, 
 
 | Model | Needed for | Make or download |
 |---|---|---|
-| **Firefly** | Night, the user's wish | **Make.** Start from the beetle's skeleton and clips. No fitting free one was found: [one CC-BY model][sk-fire1]† calls itself low-res, and [another][sk-fire2]† showed no licence |
+| **Firefly** | Night, the user's wish | **Made** on 24 December 2026: `art/creatures/animated/firefly.py`. Its light is a material of its own, "Firefly light", which tells the engine how often to flash |
 | **Dwarf shrimp** | Eats algae, the missing link in the water | **Make**, with the prawn's skeleton: short claws, clearer body. No free one was found, but the [ffish.asia collection][sk-ffish]† (about 3,000 models, many CC0) is worth a look by hand |
 | **Red-eyed tree frog** | A true rainforest frog, egg scene | **Exists.** Only colours and quality to check |
 | **Small skimmer dragonfly** | Perching on stems | **Make** from `dragonfly_shape.py`, or start from the CC0 [Greater Blue Skimmer scan][sk-skimmer]† (about 30,000 triangles) |
@@ -619,7 +640,7 @@ Clip names are suggestions. "Once" means played once, not looped.
 | 10 | Frog | `sleep`, `soak` | Sleep: flat on a leaf, legs tucked under, eyes shut, slow breath. Soak: low squat with hind legs a little apart, belly down in water, eyes open |
 | 11 | Snail | `graze`, `hide` (once) | Graze: head sways left and right in slow strokes with the mouth on the ground. Hide: eye stalks roll in, then the head and foot pull into the shell. Played backwards it comes out |
 | 12 | Fly | `feed` | Needs a mouth part: a short soft trunk that drops from the head, dabs, and folds away, with small steps between |
-| 13 | Firefly | `fly`, `idle`, `crawl` | Fly: body hangs at a slant, wing covers held open, belly lit. Idle: sits, belly tip curving towards the viewer |
+| 13 | Firefly | done | `idle`, `walk`, `fly`, `takeoff`, `land` and `die` are in the model, and it flashes. What is left is an evening to see it in |
 | 14 | Ant | `pull`, `greet` | Pull: walks backwards, jaws closed on a load, legs braced. Greet: two ants stop head to head, feelers drumming |
 | 15 | Shrimp | `flick` (once) | Tail snaps under the body, and it shoots backwards two body lengths |
 | 16 | Frog | `call` | Upright, the throat blows up into a round balloon and sinks again, five or six times |
@@ -671,7 +692,7 @@ Each stage shows something new and can stop there.
 5. **Climbing.** Walking on trunks, stems and glass. Gecko, frog and snail move up. Clips 1 and 3.
 6. **More hunters.** `Hunt` today is built around a frog's tongue and settled prey. Open it to a pounce (spider), a snap on a trunk (gecko) and a catch in the air
    (dragonfly). Clips 6, 7 and 9.
-7. **Day and night, fireflies.** Light that changes, who sleeps when, flashing in step. Clips 10 and 13.
+7. **Day and night, fireflies.** Light that changes, who sleeps when. Flashing in step is done. Clip 10.
 8. **Births.** Flies hatch from rotting matter instead of coming back. Then shrimps, tetras, spiders with young, frog eggs on a leaf. Young are small copies that grow.
 9. **Plants that live.** Growing, flowering, fading, litter, mushrooms, richer soil.
 10. **Balance.** Run it for days at high speed, and count each kind. No kind may die out or take over. Then tune hunger, births and ages.
@@ -773,7 +794,12 @@ Each stage shows something new and can stop there.
 [brom]: https://en.wikipedia.org/wiki/Bromeliaceae
 [anthurium]: https://www.botany.one/how-anthurium-species-share-pollinators/
 [lily]: https://en.wikipedia.org/wiki/Nymphaeaceae
-[sk-fire1]: https://sketchfab.com/3d-models/firefly-111cc8dc99c84940a8bd4dc83a4f430a
-[sk-fire2]: https://sketchfab.com/3d-models/firefly-4fbf137f407e41daaf984e5baea17e74
 [sk-ffish]: https://sketchfab.com/ffishAsia-and-floraZia/models
 [sk-skimmer]: https://sketchfab.com/3d-models/cc0-greater-blue-skimmer-cde335d1ac534a99a6a4e1d8ac816329
+[genji]: https://en.wikipedia.org/wiki/Nipponoluciola_cruciata
+[frog-size]: https://www.inaturalist.org/guide_taxa/895814
+[cotinis-key]: https://keys.lucidcentral.org/keys/v3/exotic_scarab_pests/key/lucid_key_to_scarabs/Media/Html/entities/cotinis_mutabilis.htm
+[rabidosa]: https://bugguide.net/node/view/26084
+[fly-size]: https://dimensions.com/element/housefly-musca-domestica
+[prawn-size]: https://tokunoshima-whcc-com.pages.dev/en/discover-world-heritage-wildlife/animals/b1-a-37
+[snail-size]: https://en.wikipedia.org/wiki/Cepaea_nemoralis
