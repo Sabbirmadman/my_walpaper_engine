@@ -52,6 +52,8 @@ card named in the file; on another one, compare before and after instead.
   pictures put together by `upscale.rs` add up to all of them. So more lamps don't
   cost more there. It changes Bevy's own shader, so look at it again after a new
   version of Bevy: it says `ERROR` when it no longer fits.
+- **Think slowly about life.** `life.rs` looks at everyone four times a second,
+  not in every step, and writes a plant's size only when the change can be seen.
 - **Move heavy work to the graphics card,** and keep the processor for the
   animals and the physics.
 
@@ -84,6 +86,11 @@ Compare only within a row, because other tanks were open too.
 
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
+
+Life in the forest (`life.rs`, with 10 ants and 2 snails more) showed no
+difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
+it and without the ants, and that much from one run to the next. All animals
+together think for 0.1 ms.
 
 ### Tried, and no help
 
