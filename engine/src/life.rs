@@ -318,6 +318,8 @@ fn run_trial(
 const LOOKS: f32 = 0.25;
 /// The time between two meals is at least so many times what one trip takes.
 const TRIPS: f32 = 3.0;
+/// So many seconds a hungry hunter looks for prey before it eats what is dead.
+const PATIENCE: f32 = 20.0;
 /// It starves after going without so many meals.
 const STARVES: f32 = 8.0;
 /// Hours until a body that nobody finds has rotted.
@@ -545,7 +547,8 @@ pub fn go_on(
         living.wet = if is_under { living.wet + LOOKS } else { 0.0 };
         let faster = living.appetite_for(life.hungry, clock.speed);
         // What was caught gets away, or not.
-        let caught = roamer.mind.bitten.take().is_some_and(|catches| {
+        let bite = roamer.mind.bitten.take();
+        let caught = bite.is_some_and(|catches| {
             let is_easy = matches!(living.stage(&life), Stage::Young | Stage::Old);
             let is_easy = if is_easy { EASY } else { 1.0 };
             living.random.unit() < catches * is_easy * crowd.easy_to_find(&roamer.name)
@@ -556,6 +559,12 @@ pub fn go_on(
             living.errand = Reason::Food;
             roamer.die(physics);
             continue;
+        }
+        if bite.is_some() && roamer.flies() {
+            // Up and away from what jumped at it.
+            let side = Quat::from_rotation_y(living.random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
+            let speed = roamer.roam.speed;
+            roamer.dash((side * 0.5 + Vec3::Y) * speed, 0.35);
         }
         let starves = !life.eats.is_empty() && living.hungry * faster > STARVES * life.hungry.max(15.0);
         if (living.age > living.until || living.wet > DROWNS || starves) && roamer.can_die() {
@@ -716,6 +725,11 @@ pub fn go_on(
             continue;
         }
 
+        // A hunter looks for something alive first, unless what it caught lies
+        // right in front of it.
+        let is_hunting = roamer.roam.chase.is_some() && living.hungry < PATIENCE;
+        let nose = if is_hunting { roamer.length() * 2.0 } else { f32::INFINITY };
+
         let stay = life.meal * living.random.between(0.7, 1.3);
         let guests = &mut crowd.guests;
         let lying = crowd
@@ -736,7 +750,7 @@ pub fn go_on(
                 !crowd.feared.iter().any(is_feared)
             })
             .filter(|one| {
-                one.at.distance(at) < SMELL.max(roamer.length() * LENGTHS)
+                one.at.distance(at) < SMELL.max(roamer.length() * LENGTHS).min(nose)
                     && roamer.can_eat_at(soil, &pool, one.at)
             })
             .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)));
@@ -745,6 +759,9 @@ pub fn go_on(
             let near = roamer.length() * 0.5 + body.wide * 0.8;
             roamer.go_to(physics, body.entity, body.at, near, stay);
             living.errand = if body.egg.is_some() { Reason::Egg } else { Reason::Body };
+            continue;
+        }
+        if is_hunting {
             continue;
         }
         let mut best: Option<(f32, Entity, Vec3, f32)> = None;

@@ -190,7 +190,7 @@ two grown ones lay eggs, out of which young ones hatch and grow up.
 | `eggs` | `{"count", "days", "every", "size", "thick", "color", "clear", "hatches"}`: how many at once, days until they hatch and until the next ones, how long one is compared to the grown animal, how thick for its length, its colour, and whether light goes through. `hatches` names another animal of the scene if the young have their own model. A chrysalis is an egg as well |
 | `young`, `grown` | how large it hatches (0.05 to 1), and after which part of its life it is full-grown (0.3 if left out). A butterfly comes out with small wings that spread quickly: 0.4 and 0.08 |
 | `becomes` | the name of another animal of the scene that it turns into at the end of its days, at the size it has then |
-| `most` | how many there can be with their eggs, twice the count if left out. They lay seldom when there are more than at the start, and more often when few are left |
+| `most` | how many there can be with their eggs and the dead ones that still lie there, twice the count if left out. Give a kind of 3 or 4 about three times its count, or it may be gone for a while. They lay seldom when there are more than at the start, and more often when few are left |
 | `dead` | it lies there dead from the start, where the object is, for others to eat |
 | `nest`, `carrying` | for ants: the name of the object they live in. They carry pieces of bodies there with this animation |
 
@@ -216,7 +216,8 @@ Walkers can also live together. All of this goes inside `roam`:
 - `habits`: things it does between trips, each `{"animation", "often", "seconds", "at"}`. `often` is compared with an
   ordinary rest, which is 1. `at` is `"water"`, to walk to a shore and drink, or the name of an object to walk to and
   stop at, such as a carcass or a bush. Without `at` it does it where it stands (graze, call).
-- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds", "catches"}`. Now and then
+- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds", "catches"}`. `prey`
+  are walkers, or insects with `lands`, which it gets only while they sit low enough. Now and then
   it runs after the nearest of those it sees, and plays `attack` when it gets there. One that eats does so only when it is
   hungry. `catches` (0.15) is how often a grown one with a life dies when it is caught, young and old ones three times as
   often, but the fewer there are of a kind, the more seldom, and the last one never.

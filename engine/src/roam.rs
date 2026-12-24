@@ -555,6 +555,11 @@ impl Roamer {
             && matches!(self.doing, Doing::Going | Doing::Creeping | Doing::Strolling(_))
     }
 
+    /// Whether it doesn't look for prey yet.
+    pub fn is_full(&self) -> bool {
+        self.hungry > 0.0
+    }
+
     /// Seconds since it lunged, while it does.
     pub fn striking(&self) -> Option<f32> {
         match self.doing {
