@@ -1391,7 +1391,10 @@ mod tests {
     #[test]
     fn every_scene_in_the_folder_is_valid() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
-        let files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()).collect();
+        let files: Vec<_> = [folder.clone(), folder.join("tests")]
+            .iter()
+            .flat_map(|folder| std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()))
+            .collect();
         assert!(files.len() >= 2);
         // Beside them lies what was put into the sandbox.
         for file in files.iter().filter(|file| file.extension().is_some_and(|kind| kind == "json")) {

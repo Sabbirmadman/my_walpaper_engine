@@ -582,7 +582,7 @@ mod tests {
     #[test]
     #[ignore = "takes a minute, and only tells how well they do"]
     fn animals_fit() {
-        let scene = std::env::var("SCENE").unwrap_or_else(|_| "scenes/feet.json".into());
+        let scene = std::env::var("SCENE").unwrap_or_else(|_| "scenes/tests/feet.json".into());
         let seconds =
             std::env::var("SECONDS_LIVE").ok().and_then(|text| text.parse().ok()).unwrap_or(60.0_f32);
         let mut app = living(&scene);
