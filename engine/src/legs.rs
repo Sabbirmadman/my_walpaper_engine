@@ -99,6 +99,10 @@ struct Leg {
     bent: Option<Vec3>,
     /// How far it is drawn in, beside something that is in the way.
     drawn: Vec3,
+    /// Where the animation had it a moment ago, seen from the animal.
+    posed: Option<Vec3>,
+    /// How often it had to be let go because the body had gone too far.
+    pulled: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +166,15 @@ impl Legs {
     /// Whether each of them is one it stands on.
     pub fn carrying(&self) -> impl Iterator<Item = bool> {
         self.legs.iter().map(|leg| !leg.idle)
+    }
+
+    /// Where each foot is that carries weight and isn't taking a step, and how
+    /// often one had to be let go before the animation lifted it, for the check.
+    pub fn planted(&self) -> impl Iterator<Item = (Option<Vec3>, u32)> {
+        self.legs.iter().map(|leg| {
+            let stands = leg.held.is_some() && leg.step.is_none();
+            (leg.last.filter(|_| stands && !leg.idle), leg.pulled)
+        })
     }
 
     /// How its legs do, for the check.
@@ -352,6 +365,8 @@ fn prepare(
                     waits: 0.0,
                     bent: None,
                     drawn: Vec3::ZERO,
+                    posed: None,
+                    pulled: 0,
                 }
             })
             .collect();
@@ -490,13 +505,16 @@ struct Gait {
     spin: f32,
     /// Its legs push it through the water.
     swims: bool,
+    /// How fast it goes forward.
+    along: f32,
 }
 
 impl Gait {
     fn of(roamer: &Roamer) -> Self {
         let stands = roamer.stands();
         let alone = stands && roamer.steps_itself();
-        Self { stands, still: roamer.still(), alone, spin: roamer.spin(), swims: roamer.paddles() }
+        let (spin, swims, along) = (roamer.spin(), roamer.paddles(), roamer.goes_ahead());
+        Self { stands, still: roamer.still(), alone, spin, swims, along }
     }
 }
 
@@ -585,13 +603,16 @@ impl Leg {
     /// far away, is what walking robots do: Grandia et al., "Perceptive
     /// Locomotion through Nonlinear Model Predictive Control" (2022).
     ///
-    /// `folds` says how much too high the knee has to go for a place.
+    /// `folds` says how much too high the knee has to go for a place, and `own` how
+    /// high the foot's joint is above the ground. In many a dinosaur that is the
+    /// ankle, far up.
     fn foothold(
         &self,
         feels: &Feels,
         below: Vec3,
         hip: Vec3,
         tread: &[Vec3],
+        own: f32,
         folds: impl Fn(Vec3) -> f32,
     ) -> Option<Ground> {
         let reach = self.long * 0.6;
@@ -619,7 +640,7 @@ impl Leg {
             let above_hip = middle.y > hip.y - self.long * 0.05;
             if up.y < 0.5
                 || above_hip
-                || middle.distance(hip) > self.long * 0.97
+                || (middle + Vec3::Y * own).distance(hip) > self.long * 0.99
                 || first.xz().distance(at.xz()) > 1e-3
             {
                 return;
@@ -729,7 +750,7 @@ impl Legs {
         gait: Gait,
         seconds: f32,
     ) -> (Transform, Vec<(usize, Quat)>) {
-        let Gait { stands, still, alone, spin, swims } = gait;
+        let Gait { stands, still, alone, spin, swims, along } = gait;
         let quick = |rate: f32| 1.0 - (-rate * seconds).exp();
         let steps = if alone { self.next_steps(feels, pose, gait) } else { Vec::new() };
         let moved = |lean: Quat, rise: f32| Transform::from_rotation(lean).with_translation(Vec3::Y * rise);
@@ -747,8 +768,13 @@ impl Legs {
                 .filter(|at| at.with_y(0.0).length() > leg.long * 0.04)
                 .collect();
             let lifted = lowest - leg.floor;
-            let planted = stands && lifted < leg.long * 0.07;
-            if !alone {
+            // While it swings forward it isn't down yet, however low it is.
+            let swings = leg.posed.replace(foot).is_some_and(|before| {
+                let forward = (foot.z - before.z) / seconds.max(1e-3) * feels.size();
+                along.abs() > 0.02 && forward * along.signum() > along.abs() * 0.15
+            });
+            let planted = stands && lifted < leg.long * 0.07 && !swings;
+            if !planted {
                 leg.step = None;
             }
             if !stands {
@@ -770,6 +796,8 @@ impl Legs {
                 // It carries weight, so it stays where it came down, until the
                 // body has moved too far away or it can't reach any more.
                 let most = leg.long * if alone { 0.8 } else { 0.4 };
+                // Having just been put somewhere else, it stays there a moment.
+                let most = if leg.waits > 0.0 && !alone { most * 2.0 } else { most };
                 let far = |held: &Held| (feels.seen(held.at) - foot).with_y(0.0).length() > most;
                 // Nor does a leg stay up on something when the body is down.
                 let high = |held: &Held| {
@@ -785,6 +813,8 @@ impl Legs {
                     if alone && leg.step.is_none() {
                         leg.step = leg.last.map(|from| (from, 0.0));
                     }
+                    leg.pulled += u32::from(!alone && !is_high);
+                    leg.waits = leg.waits.max(0.3);
                     leg.held = None;
                     leg.miss.1 = 0.0;
                 }
@@ -794,12 +824,23 @@ impl Legs {
                         .last
                         .map(|at| feels.seen(at))
                         .filter(|at| !still && !alone && (at - foot).with_y(0.0).length() < leg.long * 0.3);
-                    let found = leg.foothold(feels, now.unwrap_or(ahead_of(foot, spin)), hip, &tread, folds);
+                    let found =
+                        leg.foothold(feels, now.unwrap_or(ahead_of(foot, spin)), hip, &tread, own, folds);
                     let found = found.or_else(|| leg.grasp(feels, foot, hip));
                     leg.held = found.map(|ground| Held {
                         at: feels.body.transform_point(ground.at),
                         up: feels.body.rotation * ground.up,
                     });
+                    // What comes down beside a good place goes on to that in the
+                    // air. It never slides there.
+                    if let (Some(held), Some(from), false) = (&leg.held, leg.last, alone || still)
+                        && leg.step.is_none()
+                    {
+                        let to = held.at + held.up * own * feels.size();
+                        if (to - from).with_y(0.0).length() > leg.long * 0.05 * feels.size() {
+                            leg.step = Some((from, 0.3));
+                        }
+                    }
                 }
             } else {
                 leg.held = None;

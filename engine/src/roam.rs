@@ -110,6 +110,10 @@ pub struct Roamer {
     lost: u8,
     /// Something to eat that it found no way to.
     pub refused: Option<Entity>,
+    /// Where it found no way out, and how often.
+    penned: (Vec3, u8),
+    /// Where it last came down from something steep, or didn't get up it.
+    climbed: Option<Vec3>,
 }
 
 /// The way it goes on foot.
@@ -181,6 +185,9 @@ enum Doing {
     Nearing,
     /// Holding on to something steep.
     Climbing(climb::Hold),
+    /// For what can leap: on foot, step by step, and seconds until it feels
+    /// again whether it can go on like that.
+    Strolling(f32),
 }
 
 /// What it does once it faces the right way.
@@ -191,6 +198,8 @@ enum Then {
     Near,
     /// Whatever comes.
     Look,
+    /// Goes there on foot.
+    Stroll,
 }
 
 /// The parts of the hopping animation at which the feet leave the ground and
@@ -335,6 +344,8 @@ impl Roamer {
             route: Route::default(),
             lost: 0,
             refused: None,
+            penned: (Vec3::ZERO, 0),
+            climbed: None,
             mind: Mind { hungry: after, spots: vec![None; roam.habits.len()], ..default() },
         };
         let start = roamer.somewhere(around, None);
@@ -541,7 +552,7 @@ impl Roamer {
         self.hungry <= 0.0
             && self.dead.is_none()
             && self.aloft < 0.1
-            && matches!(self.doing, Doing::Going | Doing::Creeping)
+            && matches!(self.doing, Doing::Going | Doing::Creeping | Doing::Strolling(_))
     }
 
     /// Seconds since it lunged, while it does.
@@ -657,7 +668,9 @@ impl Roamer {
 
     /// Whether nothing else is going on with it.
     pub fn can_die(&self) -> bool {
-        !self.held && self.dash.is_none() && matches!(self.doing, Doing::Going | Doing::Paddling)
+        !self.held
+            && self.dash.is_none()
+            && matches!(self.doing, Doing::Going | Doing::Paddling | Doing::Strolling(_))
     }
 
     pub fn die(&mut self, physics: &mut Physics) {
@@ -879,6 +892,18 @@ impl Roamer {
         if self.on_foot() || self.roam.lands { self.build.radius } else { 0.0 }
     }
 
+    /// Whether the water is too deep here to stand in. What swims already floats
+    /// higher than it would stand, so then the ground below decides, or it would
+    /// begin to swim over and over again.
+    fn swims_here(&self, around: &Around, at: Vec3, under: f32) -> bool {
+        let deep = self.build.radius * 1.5;
+        if self.doing != Doing::Paddling || !self.leaps_about() || under < -self.build.radius {
+            return under > deep;
+        }
+        let ground = around.physics.below(at, deep + self.build.radius, FIXED);
+        ground.is_none_or(|ground| under + (at.y - self.build.radius - ground.height) > deep)
+    }
+
     /// Whether deep water makes it swim. What lives in both just walks on, and
     /// so does what is as slow as a snail: a current would only take it along.
     fn floats(&self, level: f32) -> bool {
@@ -918,6 +943,9 @@ impl Roamer {
                     || ground.height > high.y
                     || ground.height - soil > 0.45
                 {
+                    continue;
+                }
+                if self.is_wet(around, at.with_y(ground.height)) {
                     continue;
                 }
                 at.y = ground.height + self.build.radius * 1.15 / ground.up.y;
@@ -1172,12 +1200,13 @@ impl Roamer {
             },
             Kind::Walks | Kind::Hops(_) => {
                 let holds_on = self.climbing();
-                let deep = level.is_some_and(|level| self.floats(level)) && under > self.build.radius * 1.5;
+                let deep =
+                    level.is_some_and(|level| self.floats(level)) && self.swims_here(around, at, under);
                 let rising = matches!(self.doing, Doing::Flying(..)) && speed.y > 0.0;
                 if let Some(hold) = holds_on {
                     self.climb(hold, around, at, seconds)
                 } else if deep && !rising {
-                    self.paddle(around, at, speed, level.unwrap_or(at.y), seconds)
+                    self.paddle(around, at, level.unwrap_or(at.y), seconds)
                 } else {
                     if self.doing == Doing::Paddling {
                         self.doing = Doing::Going;
@@ -1377,7 +1406,12 @@ impl Roamer {
             let ground = around.physics.below(at, self.build.stands(), FIXED);
             let from = at.with_y(ground.map_or(at.y - self.build.radius, |ground| ground.height));
             let start = std::time::Instant::now();
-            let mut way = self.walker(at, goal).find(around.physics, from, goal, near);
+            // Rather on foot, also if that is a little longer.
+            let on_foot =
+                self.can_stroll().then(|| self.on_steps(at, goal).find(around.physics, from, goal, near));
+            let mut way = on_foot
+                .filter(|way| way.arrives)
+                .unwrap_or_else(|| self.walker(at, goal).find(around.physics, from, goal, near));
             if crate::times::wanted() {
                 let long = start.elapsed().as_secs_f32() * 1000.0;
                 let ends = if way.arrives { "finds" } else { "finds no" };
@@ -1573,9 +1607,14 @@ impl Roamer {
     fn hop(&mut self, hop: Hop, around: &mut Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
         let stay = (Some(Vec3::ZERO), 1.0, 20.0);
         self.feels_ground(around, at, seconds);
+        let hop = if self.is_penned(at) {
+            Hop { length: hop.length * 1.3, height: hop.height * 1.6, ..hop }
+        } else {
+            hop
+        };
         let to = (self.goal - at).with_y(0.0);
         if let Some(prey) = self.prey
-            && matches!(self.doing, Doing::Going | Doing::Creeping)
+            && matches!(self.doing, Doing::Going | Doing::Creeping | Doing::Strolling(_))
         {
             return self.stalk(hop, prey, around, at, seconds);
         }
@@ -1599,6 +1638,7 @@ impl Roamer {
             }
             Doing::Going | Doing::Paddling => {
                 self.rest -= seconds;
+                self.speed = 0.0;
                 // It doesn't stay where it can't sit well.
                 if self.uneasy > 0.5 {
                     self.rest = self.rest.min(0.0);
@@ -1612,7 +1652,10 @@ impl Roamer {
                         self.next_goal(around, at);
                     }
                     let turn = self.next_turn(around, at, self.goal, near).unwrap_or(self.goal);
-                    if !self.gets_ready(hop, around, at, turn - at) {
+                    if !self.sets_off(around, at, turn)
+                        && !self.gets_ready(hop, around, at, turn - at)
+                        && !self.gets_away(around, at)
+                    {
                         // Nowhere to go for now, so it goes on sitting.
                         self.goal = self.somewhere(around, Some(at));
                         self.rest = self.random.between(0.6, 2.0);
@@ -1647,10 +1690,15 @@ impl Roamer {
                         Then::Leap => Doing::Crouching(0.0),
                         Then::Near => Doing::Nearing,
                         Then::Look => Doing::Going,
+                        Then::Stroll => Doing::Strolling(0.0),
                     };
                     return stay;
                 };
-                (Some(aside), 1.0, 20.0)
+                // Its feet hold on meanwhile, or it would slide down a slope.
+                match around.physics.below(at, self.build.stands(), FIXED).map(|ground| ground.up) {
+                    Some(up) if up.y > 0.5 => (Some(aside.reject_from_normalized(up) - up * 0.2), 0.0, 20.0),
+                    _ => (Some(aside), 1.0, 20.0),
+                }
             }
             Doing::Crouching(part) => {
                 self.turn_to(self.leap_by, seconds * 0.3);
@@ -1707,9 +1755,143 @@ impl Roamer {
                 }
                 stay
             }
+            Doing::Strolling(feel) => self.stroll(hop, around, at, feel - seconds, seconds),
             // Both are looked after elsewhere.
             Doing::Nearing | Doing::Climbing(_) => stay,
         }
+    }
+
+    /// Whether it can walk as well as leap. That needs an animation for it.
+    fn can_stroll(&self) -> bool {
+        self.leaps_about() && self.climbs().is_some_and(|climbs| climbs.animation.is_some())
+    }
+
+    /// What it gets over step by step, without a leap.
+    fn on_steps(&self, at: Vec3, to: Vec3) -> Walker {
+        let radius = self.build.radius;
+        Walker { up: radius * 0.8, down: radius * 1.2, ..self.walker(at, to) }
+    }
+
+    /// Whether what leaps would have to swim at a place on the ground. It
+    /// doesn't go there without a reason.
+    fn is_wet(&self, around: &Around, ground: Vec3) -> bool {
+        let level = if self.leaps_about() { around.pool.level(ground.x, ground.z) } else { None };
+        level.is_some_and(|level| level - ground.y > self.build.radius * 1.4)
+    }
+
+    /// Whether the next bit of the way can be walked.
+    fn can_step(&self, around: &Around, at: Vec3, to: Vec3) -> bool {
+        let far = (to - at).with_y(0.0).clamp_length_max(self.length * 0.9);
+        let from = around.physics.below(at, self.build.stands() * 1.5, FIXED);
+        let Some(from) = from.map(|ground| at.with_y(ground.height)) else { return false };
+        let to = (at + far).xz();
+        let ends = around.physics.below((at + far).with_y(at.y + self.length), self.length * 3.0, FIXED);
+        if ends.is_none_or(|ground| self.is_wet(around, (at + far).with_y(ground.height))) {
+            return false;
+        }
+        self.on_steps(at, at + far).straight(around.physics, from, to, to, false)
+    }
+
+    /// Sets off on foot if the way allows it. It leaps only where it has to.
+    fn sets_off(&mut self, around: &Around, at: Vec3, turn: Vec3) -> bool {
+        if !self.can_stroll() || !self.can_step(around, at, turn) {
+            return false;
+        }
+        self.got_to = (at, 0.0);
+        self.leap_by = (turn - at).with_y(0.0);
+        let ahead = self.facing * Vec3::Z;
+        if ahead.angle_between(self.leap_by.normalize_or(ahead)) > 0.7 {
+            self.starts_to_turn(Then::Stroll);
+        } else {
+            self.doing = Doing::Strolling(0.0);
+        }
+        true
+    }
+
+    /// Out of a place that it doesn't get out of the usual way, such as between
+    /// stones: on foot to any side, and in the end up something steep. After two
+    /// tries it also leaps further than usual.
+    fn gets_away(&mut self, around: &Around, at: Vec3) -> bool {
+        let (from, times) = self.penned;
+        self.penned = if at.distance(from) > self.length { (at, 1) } else { (from, times.saturating_add(1)) };
+        let first = self.random.between(0.0, std::f32::consts::TAU);
+        let ways = (0..12).map(|i| Quat::from_rotation_y(first + i as f32 * 0.5236) * Vec3::Z);
+        for way in ways {
+            if self.sets_off(around, at, at + way * self.length) {
+                let [low, high] = self.roam.within;
+                self.goal = (at + way * self.length * self.random.between(1.0, 4.0)).clamp(low, high);
+                return true;
+            }
+        }
+        // In shallow water below a steep bank, that is the way out.
+        let level = around.pool.level(at.x, at.z).filter(|level| *level > at.y - self.build.radius * 0.7);
+        let bank = level.and_then(|level| self.way_out(around, at, level));
+        self.wall = match bank {
+            Some((bank, true)) => Some(bank),
+            _ if self.penned.1 > 3 => self.something_steep(around, at),
+            _ => None,
+        };
+        if self.wall.is_some() {
+            self.starts_to_turn(Then::Near);
+        }
+        self.wall.is_some()
+    }
+
+    /// One moment of walking, for what can also leap: slowly, to where it wants
+    /// to be. In front of something too high or too deep for a step it leaps.
+    fn stroll(
+        &mut self,
+        hop: Hop,
+        around: &Around,
+        at: Vec3,
+        feel: f32,
+        seconds: f32,
+    ) -> (Option<Vec3>, f32, f32) {
+        let stay = (Some(Vec3::ZERO), 1.0, 20.0);
+        self.doing = Doing::Strolling(feel);
+        let near = hop.length * 0.6;
+        let off = (self.goal - at).with_y(0.0).length();
+        let turn = self.next_turn(around, at, self.goal, near).filter(|_| off > self.length * 0.5);
+        let Some(turn) = turn else {
+            self.sits_down(self.roam.rest.max(0.5));
+            return stay;
+        };
+        let to = self.pass_others(around, at, (turn - at).with_y(0.0), seconds);
+        let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+        let turned = ahead.angle_between(to.normalize_or(ahead));
+        let held = self.held_up(at, seconds * 0.5);
+        if feel <= 0.0 {
+            self.doing = Doing::Strolling(0.25);
+            if held && off < near {
+                self.sits_down(self.roam.rest.max(0.5));
+                return stay;
+            }
+            if held || !self.can_step(around, at, turn) {
+                self.speed = 0.0;
+                self.got_to = (at, 0.0);
+                if !self.gets_ready(hop, around, at, turn - at) {
+                    self.goal = self.somewhere(around, Some(at));
+                    self.sits_down(1.0);
+                }
+                return stay;
+            }
+        }
+        if turned > 1.0 {
+            self.leap_by = to;
+            self.starts_to_turn(Then::Stroll);
+            return stay;
+        }
+        self.turn_to(to, seconds * 0.35);
+        let wanted = self.climbing_speed() * (1.0 - turned * 0.6);
+        self.speed += (wanted - self.speed) * (1.0 - (-5.0 * seconds).exp());
+        self.stride(around, at, ahead)
+    }
+
+    /// Sits for about that long at most.
+    fn sits_down(&mut self, most: f32) {
+        self.doing = Doing::Going;
+        self.speed = 0.0;
+        self.rest = self.random.between(0.3, 1.0) * most;
     }
 
     /// Looks for a leap that ends well, before it crouches for one: the way it
@@ -1817,6 +1999,7 @@ impl Roamer {
         self.rest = (self.rest - seconds).min(0.5);
         if prey.off > hop.length * 0.5 && self.doing != Doing::Creeping {
             self.doing = Doing::Going;
+            self.speed = 0.0;
             if self.rest > 0.0 {
                 return stay;
             }
@@ -1854,6 +2037,11 @@ impl Roamer {
         self.stride(around, at, ahead)
     }
 
+    /// Whether it has looked for a way out of here several times already.
+    fn is_penned(&self, at: Vec3) -> bool {
+        self.penned.1 > 1 && self.penned.0.distance(at) <= self.length
+    }
+
     /// Where a leap ends: nearer if something is in the way. A leap that is only
     /// planned needs some room to spare, or it would not fit any more when the
     /// animal has moved by a hair until it takes off.
@@ -1873,8 +2061,14 @@ impl Roamer {
             if !allowed || ground.up.y < 0.5 {
                 return None;
             }
+            if self.is_wet(around, at.with_y(ground.height)) && !self.is_penned(from) {
+                return None;
+            }
             let land = at.with_y(ground.height + self.build.radius * 1.2 / ground.up.y);
-            let (height, _) = self.rests(around, land, turned_to(leap))?;
+            let sits = self.rests(around, land, turned_to(leap)).map(|(height, _)| height);
+            // Where it can't stay sitting it still gets on from.
+            let fits = || around.physics.fits(self.build, land, turned_to(leap), Some(self.body));
+            let height = sits.or_else(|| (self.is_penned(from) && fits()).then_some(land.y))?;
             let land = land.with_y(height);
             // The arc has to pass over what is between.
             let gravity = around.physics.gravity();
@@ -1892,25 +2086,22 @@ impl Roamer {
     }
 
     /// Swimming at the surface to the nearest way out.
-    fn paddle(
-        &mut self,
-        around: &Around,
-        at: Vec3,
-        speed: Vec3,
-        level: f32,
-        seconds: f32,
-    ) -> (Option<Vec3>, f32, f32) {
+    fn paddle(&mut self, around: &Around, at: Vec3, level: f32, seconds: f32) -> (Option<Vec3>, f32, f32) {
         let begins = self.doing != Doing::Paddling;
         self.doing = Doing::Paddling;
         let is_there = (self.goal - at).with_y(0.0).length() < self.build.radius * 2.0;
         if begins || is_there || self.held_up(at, seconds) {
             match self.way_out(around, at, level) {
-                Some(shore) => {
+                Some((shore, hauls)) => {
                     self.got_to = (at, 0.0);
                     self.goal = shore;
+                    self.wall = hauls.then_some(shore);
                 }
                 None => self.next_goal(around, at),
             }
+        }
+        if self.wall.is_some() && self.leaps_about() && self.hauls_out(around, at) {
+            return (Some(Vec3::ZERO), 0.0, 20.0);
         }
         if self.kind == Kind::Walks {
             self.go_ashore(around, at);
@@ -1919,25 +2110,52 @@ impl Roamer {
         self.turn_to(to, seconds * 0.5);
         let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
         // The body hangs in the water with the eyes above it.
-        let rise = (level - self.build.radius * 0.15 - at.y) * 9.0;
+        // It settles there without bobbing up and down.
+        let rise = ((level - self.build.radius * 0.15 - at.y) * 3.0).clamp(-1.0, 1.0);
         let flow = around.pool.flow(at.x, at.z) * 0.7;
         let wanted = ahead * self.roam.speed * 0.8 + Vec3::new(flow.x, rise, flow.y);
-        let wanted = self.keeps_off(around, at, wanted);
-        (Some(wanted.with_y(speed.y.lerp(rise, 0.3))), 0.0, 5.0)
+        // Its hands reach for what it wants to climb.
+        let wanted = if self.reaches(around, at) { wanted } else { self.keeps_off(around, at, wanted) };
+        (Some(wanted.with_y(rise)), 0.0, 5.0)
     }
 
-    /// The shore it can swim to and walk up. Where the bank is steep or a stone
-    /// stands in the water it would only push against it.
-    fn way_out(&mut self, around: &Around, at: Vec3, level: f32) -> Option<Vec3> {
+    /// The shore it can swim to and walk up, or a steep bank, stone or root that
+    /// it can pull itself up on. Says whether it has to do that.
+    fn way_out(&mut self, around: &Around, at: Vec3, level: f32) -> Option<(Vec3, bool)> {
         const STEP: f32 = 0.12;
         let [low, high] = self.roam.within;
+        let leaps = self.leaps_about();
+        // Sticky toes hold on to anything, other hands need an edge.
+        let highest = if self.climbs().is_some() { f32::MAX } else { self.length * 0.8 };
         let first = self.random.between(0.0, std::f32::consts::TAU);
-        let mut best: Option<(f32, Vec3)> = None;
+        let mut best: Option<(f32, Vec3, bool)> = None;
+        let mut take = |cost: f32, shore: Vec3, hauls: bool| {
+            if best.is_none_or(|(least, ..)| cost < least) {
+                best = Some((cost, shore, hauls));
+            }
+        };
         for i in 0..16 {
             // Not always the nearest one, or they would all sit in one place.
             let more = self.random.between(0.0, 12.0);
             let way = Quat::from_rotation_y(first + i as f32 * std::f32::consts::FRAC_PI_8) * Vec3::Z;
             let mut before = f32::MAX;
+            if leaps {
+                let from = at.with_y(level + self.build.radius * 0.3);
+                let with = if highest == f32::MAX { FIXED | WALL } else { FIXED };
+                let steep = around.physics.touch(from, way, STEP * 40.0, with);
+                if let Some((far, _)) =
+                    steep.filter(|(_, up)| up.y.abs() < climb::STEEP && -up.dot(way) > 0.5)
+                {
+                    let edge = from + way * far;
+                    let on = edge + way * self.build.radius;
+                    let top = around.physics.below(on.with_y(level + 1.0), 1.0, FIXED);
+                    let is_low = top.is_some_and(|top| top.height - level < highest.min(0.9));
+                    // Rather onto something than up the glass.
+                    if is_low || highest == f32::MAX {
+                        take(far / STEP + more + if is_low { 6.0 } else { 40.0 }, edge, true);
+                    }
+                }
+            }
             for step in 1..40 {
                 let to = at + way * STEP * step as f32;
                 if to.xz().clamp(low.xz(), high.xz()) != to.xz() {
@@ -1953,14 +2171,13 @@ impl Roamer {
                     }
                     continue;
                 }
-                let cost = step as f32 + more;
-                if !is_steep && best.is_none_or(|(least, _)| cost < least) {
-                    best = Some((cost, to + way * self.length));
+                if !is_steep {
+                    take(step as f32 + more, to + way * self.length, false);
                 }
                 break;
             }
         }
-        best.map(|(_, shore)| shore)
+        best.map(|(_, shore, hauls)| (shore, hauls))
     }
 
     /// Its snout, hands and hips reach further than the body that physics moves,
@@ -2010,6 +2227,7 @@ impl Roamer {
             | Doing::Striking(_)
             | Doing::Nearing
             | Doing::Turning(_)
+            | Doing::Strolling(_)
             | Doing::Climbing(_) => None,
         }
     }
@@ -2147,8 +2365,43 @@ impl Roamer {
 
     /// How fast it means to go, for the check.
     pub fn means_to_go(&self) -> f32 {
-        let walks = matches!(self.doing, Doing::Going | Doing::Nearing | Doing::Climbing(_));
+        let walks =
+            matches!(self.doing, Doing::Going | Doing::Nearing | Doing::Climbing(_) | Doing::Strolling(_));
         if walks && self.on_foot() { self.speed } else { 0.0 }
+    }
+
+    /// What it is up to, for the check.
+    pub fn plans(&self) -> String {
+        let (goal, way) = (self.goal, self.facing * Vec3::Z);
+        let route = &self.route;
+        format!(
+            "{:?} goal {goal:.2} faces {way:.1} speed {:.2} rest {:.1} route {} arrives {} penned {} lost {}",
+            self.doing,
+            self.speed,
+            self.rest,
+            route.points.len(),
+            route.arrives,
+            self.penned.1,
+            self.lost
+        )
+    }
+
+    /// How fast it goes the way it faces, or backwards.
+    pub fn goes_ahead(&self) -> f32 {
+        self.gets_on * if self.speed < 0.0 { -1.0 } else { 1.0 }
+    }
+
+    /// How fast it really gets along, for the check.
+    pub fn gets_on(&self) -> f32 {
+        self.gets_on
+    }
+
+    /// Whether it walks, or crouches and leaps, and how often it has leapt, for
+    /// the check.
+    pub fn goes(&self) -> (bool, bool, u32) {
+        let leaps = matches!(self.doing, Doing::Crouching(_) | Doing::Flying(..) | Doing::Landing(_));
+        let walks = !leaps && self.stands() && self.speed > 0.02;
+        (walks, leaps, self.leaps)
     }
 
     /// What it does, for the check.

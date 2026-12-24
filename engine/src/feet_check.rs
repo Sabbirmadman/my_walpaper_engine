@@ -96,6 +96,28 @@ struct Found {
     /// Seconds on something steep, and how high up it got.
     climbs: f32,
     top: f32,
+    /// Where it is and since when it hasn't got further than its own length
+    /// from there, and the longest that this has taken, and where.
+    here: (Vec3, f32),
+    stays: (f32, Vec3),
+    /// Seconds in which it swims without a break, the longest of them, where
+    /// that was, and all of them.
+    swims: f32,
+    swum: (f32, Vec3),
+    wet: f32,
+    /// Seconds in which it walks and in which it leaps, and how many leaps.
+    walks: f32,
+    leaps: f32,
+    leapt: u32,
+    /// Where each foot stood and the body was a moment ago, how far feet slid
+    /// that carried it while it went that far, and how far while it stood.
+    trod: Vec<Option<Vec3>>,
+    was: Vec3,
+    slid: f32,
+    went: f32,
+    slips: f32,
+    /// How often a foot was pulled along.
+    pulled: u32,
 }
 
 /// The furthest away and the deepest, and the sum of how far off they were.
@@ -227,12 +249,16 @@ fn measure(
     soil: Option<Res<Soil>>,
     time: Res<Time>,
     mut turn: Local<usize>,
+    mut every: Local<Option<usize>>,
     mut told: Local<f32>,
     mut bad: Local<String>,
 ) {
     let Some(physics) = physics else { return };
     let begun = std::time::Instant::now();
     let seconds = time.delta_secs();
+    let every = *every.get_or_insert_with(|| {
+        std::env::var("FEET_EVERY").ok().and_then(|text| text.parse().ok()).unwrap_or(EVERY)
+    });
     *turn += 1;
     for (i, (roamer, legs, mut skin)) in animals.iter_mut().enumerate() {
         let skin = &mut *skin;
@@ -258,6 +284,61 @@ fn measure(
             found.now = 0.0;
         }
         let at = physics.body(roamer.body).translation();
+        if at.distance(found.here.0) > roamer.length() {
+            found.here = (at, 0.0);
+        }
+        // Sitting there because it likes to isn't being stuck.
+        found.here.1 += if roamer.still() { 0.0 } else { seconds };
+        if found.here.1 > found.stays.0 {
+            found.stays = (found.here.1, at);
+        }
+        if turn.is_multiple_of(30)
+            && std::env::var("FEET_TRACE").is_ok_and(|one| one == i.to_string() || one == roamer.name)
+        {
+            bad.push_str(&format!("trace {i} {:.0} s {at:.2} {}\n", found.seconds, roamer.plans()));
+        }
+        if std::env::var("FEET_STEPS").is_ok_and(|one| one == i.to_string() || one == roamer.name)
+            && roamer.gets_on() > 0.05
+        {
+            let feet: Vec<_> = legs
+                .planted()
+                .map(|(foot, pulled)| {
+                    foot.map_or("up".into(), |foot| format!("{:.3} {:.3} {pulled}", foot.x, foot.z))
+                })
+                .collect();
+            bad.push_str(&format!(
+                "step {:.2} s {at:.3} {} {feet:?} {}\n",
+                found.seconds,
+                roamer.plans(),
+                legs.tell()
+            ));
+        }
+        if roamer.paddles() {
+            (found.swims, found.wet) = (found.swims + seconds, found.wet + seconds);
+            if found.swims > found.swum.0 {
+                found.swum = (found.swims, at);
+            }
+        } else {
+            found.swims = 0.0;
+        }
+        let (walks, leaps, leapt) = roamer.goes();
+        let went = (at - found.was).xz().length();
+        found.was = at;
+        let planted: Vec<_> = legs.planted().collect();
+        for (now, before) in planted.iter().zip(&found.trod) {
+            let (Some(now), Some(before)) = (now.0, before) else { continue };
+            let slid = (now - before).xz().length();
+            if walks && roamer.gets_on() > 0.02 {
+                (found.slid, found.went) = (found.slid + slid, found.went + went);
+            } else {
+                found.slips += slid;
+            }
+        }
+        found.pulled = planted.iter().map(|(_, pulled)| pulled).sum();
+        found.trod = planted.into_iter().map(|(at, _)| at).collect();
+        found.walks += if walks { seconds } else { 0.0 };
+        found.leaps += if leaps { seconds } else { 0.0 };
+        found.leapt = leapt;
         let (since, from, far) = found.walk;
         let far = far + roamer.means_to_go() * seconds;
         found.walk = (since + seconds, from, far);
@@ -269,7 +350,7 @@ fn measure(
             found.walk = (0.0, at, 0.0);
         }
         // Every animal every few frames is enough.
-        if !(*turn + i).is_multiple_of(EVERY) {
+        if !(*turn + i).is_multiple_of(every) {
             continue;
         }
         let mut feet = vec![f32::MAX; skin.toes.len()];
@@ -311,7 +392,7 @@ fn measure(
                 }
             }
         }
-        let span = seconds * EVERY as f32;
+        let span = seconds * every as f32;
         found.body = found.body.max(body);
         found.limb = found.limb.max(limb);
         if limb > 0.08 {
@@ -390,7 +471,8 @@ fn measure(
             };
             text += &format!(
                 "{i} {} {:.0} s, still {:.0} s | worst foot {} | toe {} | deepest body {:.1} mm, {:.1} s, limb \
-                 {:.1} mm, {:.1} s | hangs {:.1} s | knees up {:.1} s | gets nowhere {:.1} s | climbs {:.0} s, up to {:.1} | {} points, {} feet carry\n",
+                 {:.1} mm, {:.1} s | hangs {:.1} s | knees up {:.1} s | gets nowhere {:.1} s | climbs {:.0} s, up to {:.1} | {} points, {} feet carry | \
+                 stays {:.0} s at {:.1} | swims {:.0} s, at most {:.0} s at {:.1} | walks {:.0} s, leaps {:.0} s, {} times | slides {:.1} % of {:.1}, {:.2} standing, pulled {} times | {}\n",
                 roamer.moves(),
                 found.seconds,
                 found.still,
@@ -407,6 +489,19 @@ fn measure(
                 found.top,
                 skin.parts.iter().map(|(_, points)| points.len()).sum::<usize>(),
                 legs.carrying().filter(|carries| *carries).count(),
+                found.stays.0,
+                found.stays.1,
+                found.wet,
+                found.swum.0,
+                found.swum.1,
+                found.walks,
+                found.leaps,
+                found.leapt,
+                found.slid / found.went.max(1e-3) * 100.0,
+                found.went,
+                found.slips,
+                found.pulled,
+                roamer.name,
             );
         }
         // Goes into a file, or into the messages if none is named.
@@ -418,6 +513,7 @@ fn measure(
     }
 }
 
+/// `FEET_EVERY` says otherwise, for long runs.
 const EVERY: usize = 10;
 
 /// Microseconds that measuring itself took.

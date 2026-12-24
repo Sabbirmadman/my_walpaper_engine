@@ -63,7 +63,8 @@ fn path(joints: &[Joint], top: usize, end: usize) -> Vec<usize> {
     way
 }
 
-/// Finds the legs. `feet` may name joints that are known to be feet.
+/// Finds the legs. `feet` may name joints that are known to be feet. Then only
+/// those are, or theirs on the other side, and not a hand that hangs low.
 pub fn read(joints: &[Joint], skin: &[Skin], feet: &[usize]) -> Build {
     let bounds = |pick: fn(f32, f32) -> f32, start: f32| {
         skin.iter().fold(Vec3::splat(start), |sum, point| {
@@ -111,6 +112,9 @@ pub fn read(joints: &[Joint], skin: &[Skin], feet: &[usize]) -> Build {
                 .sum()
         };
         let named = feet.iter().copied().find(|foot| all.contains(foot));
+        if !feet.is_empty() && named.is_none() {
+            continue;
+        }
         let end = all
             .iter()
             .copied()

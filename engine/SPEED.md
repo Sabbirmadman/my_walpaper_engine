@@ -449,6 +449,9 @@ minutes, and about 2 ms at most for one trip (M5).
   a capsule (0.3 µs). So ask with capsules, never with balls.
 - A long body also feels out the ground under its nose and tail, three to four
   rays a step, to lie along it. Level, it stuck its nose into every bank.
+- Frogs that walk search the same way, and only leap where that finds none. In the
+  forest nothing changed that can be measured: 10.8 ms of the card before and after,
+  4.3 and 4.2 % of the processor.
 - Nothing is kept between trips. That would have to follow what is dug and
   pushed, for almost no gain.
 - Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`
