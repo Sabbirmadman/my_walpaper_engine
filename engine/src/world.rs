@@ -45,6 +45,7 @@ use crate::{
     fit::{self, Near, Rooted, TOUCH},
     library::{self, Body, Part, Piece},
     lie,
+    life::{Census, Clock, Living, Morsel, Table},
     materials::{
         self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
     },
@@ -140,6 +141,7 @@ struct Store<'w> {
     solids: ResMut<'w, Assets<SurfaceMaterial>>,
     waters: ResMut<'w, Assets<WaterMaterial>>,
     clears: ResMut<'w, Assets<GlassMaterial>>,
+    plain: ResMut<'w, Assets<StandardMaterial>>,
     server: Res<'w, AssetServer>,
     buffers: Buffers<'w>,
 }
@@ -457,8 +459,7 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
     }
     // Plants grow around what lies there now. Animals come last, when there is
     // something to stand on or swim in.
-    let known =
-        plants.and_then(|known| Some((builder.settled(&known, false, false)?, known.drifts)));
+    let known = plants.and_then(|known| Some((builder.settled(&known, false, false)?, known.drifts)));
     let is_known = known.is_some();
     let soft = if let Some((places, drifts)) = known {
         builder.known_drifts = drifts.into_iter().map(f32::from_bits).collect::<Vec<_>>().into_iter();
@@ -541,6 +542,9 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         }
     }
     state.apply(world);
+    let speed = std::env::var("TERRARIUM_LIFE").ok().and_then(|speed| speed.parse().ok()).unwrap_or(1.0);
+    world.insert_resource(Clock { day: scene.day, speed, ..default() });
+    world.insert_resource(Census::default());
     world.insert_resource(looks.drawn);
     world.insert_resource(looks.look);
     world.insert_resource(looks.shelf);
@@ -566,7 +570,10 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         world.insert_resource(shelf);
     }
     world.resource_scope(|world, mut look: Mut<SceneLook>| {
-        look.tidy(world.resource::<Assets<bevy::gltf::GltfMaterial>>(), world.resource::<Assets<StandardMaterial>>());
+        look.tidy(
+            world.resource::<Assets<bevy::gltf::GltfMaterial>>(),
+            world.resource::<Assets<StandardMaterial>>(),
+        );
     });
     lap("animals");
 }
@@ -679,6 +686,8 @@ struct Placed {
     /// How far it reaches and can drift, if it lies on the water.
     afloat: Option<[f32; 2]>,
     form: Option<Arc<Form>>,
+    /// What animals eat of it.
+    table: Option<Table>,
 }
 
 impl Placed {
@@ -689,6 +698,10 @@ impl Placed {
         }
         if let Some([reach, room]) = self.afloat {
             part.insert(Afloat::new(self.place, reach, room));
+        }
+        if let Some(table) = &self.table {
+            part.insert((table.clone(), PartOfScene, self.place.with_scale(table.size())));
+            return part;
         }
         match self.carrier {
             Some(carrier) => part.insert((self.place, ChildOf(carrier))),
@@ -800,6 +813,34 @@ impl<'a> Builder<'a> {
     /// Adds the bodies of all copies, and the steps that make them seen.
     fn show(&mut self, object: &Object, mut copies: Vec<Placed>) {
         self.add_model_bodies(object, &mut copies);
+        self.lay_tables(object, &mut copies);
+        if object.roam.as_ref().is_some_and(|roam| roam.life.as_ref().is_some_and(|life| life.nest.is_some()))
+        {
+            // A little of what was found, in front of the mouth.
+            let mouths: Vec<_> = copies
+                .iter()
+                .filter_map(|copy| {
+                    let size = self.size_of(object, copy.part.as_deref()) * copy.place.scale;
+                    Some((copy.carrier?, size))
+                })
+                .collect();
+            self.steps.push(Box::new(move |commands, store, _| {
+                let ball = Sphere::new(0.5).mesh().ico(1).unwrap_or_else(|_| Cuboid::default().into());
+                let mesh = store.meshes.add(ball);
+                let look = store.plain.add(StandardMaterial {
+                    base_color: Color::srgb(0.23, 0.11, 0.05),
+                    perceptual_roughness: 0.6,
+                    ..default()
+                });
+                for (carrier, size) in mouths {
+                    let at = Vec3::new(0.0, size.y * 0.55, size.z * 0.52);
+                    let place =
+                        Transform::from_translation(at).with_scale(Vec3::new(0.2, 0.15, 0.26) * size.z);
+                    let parts = (Morsel, Mesh3d(mesh.clone()), MeshMaterial3d(look.clone()), place);
+                    commands.spawn((parts, Visibility::Hidden, ChildOf(carrier)));
+                }
+            }));
+        }
         if let Shape::Model { file, animation, .. } = &object.shape {
             let others = object.roam.as_ref().map(Roam::other_clips).unwrap_or_default();
             let names = match &object.roam {
@@ -808,9 +849,14 @@ impl<'a> Builder<'a> {
                     let [creep, strike] = [hunt.map(|hunt| &hunt.creep), hunt.map(|hunt| &hunt.animation)];
                     let moves = [roam.moving.as_ref(), roam.resting.as_ref(), roam.swimming.as_ref()];
                     let [moving, resting, swimming] = moves;
-                    [moving, resting, swimming, creep, strike].map(Option::<&String>::cloned)
+                    let life = roam.life.as_ref();
+                    let eating = life.and_then(|life| life.eating.as_ref());
+                    let dying = life.and_then(|life| life.dying.as_ref());
+                    let carrying = life.and_then(|life| life.carrying.as_ref());
+                    [moving, resting, swimming, creep, strike, eating, dying, carrying]
+                        .map(Option::<&String>::cloned)
                 }
-                None => [animation.clone(), None, None, None, None],
+                None => [animation.clone(), None, None, None, None, None, None, None],
             };
             let size = |copy: &Placed| {
                 let pieces = self.models.pieces(file);
@@ -894,7 +940,8 @@ impl<'a> Builder<'a> {
                             own.extension.settings.scan.w = 1.0;
                             store.solids.add(own)
                         };
-                        looks.drawn.soil = looks.shelf.solid((format!("ground of {name}"), false), from, make);
+                        looks.drawn.soil =
+                            looks.shelf.solid((format!("ground of {name}"), false), from, make);
                     }));
                     continue;
                 }
@@ -1028,6 +1075,7 @@ impl<'a> Builder<'a> {
             loose: None,
             afloat: None,
             form,
+            table: None,
         };
         places.into_iter().enumerate().map(copy).collect()
     }
@@ -1038,12 +1086,19 @@ impl<'a> Builder<'a> {
         let Some(roam) = &object.roam else { return };
         let tag = self.tag(object);
         let seed = object.scatter.as_ref().map_or(0, |scatter| scatter.seed);
+        let nest = roam.life.as_ref().and_then(|life| life.nest.as_ref()).and_then(|nest| {
+            let home = self.scene.objects.iter().find(|other| other.name == *nest)?;
+            let (x, z) = (home.position.x, home.position.z);
+            Some(Vec3::new(x, home.position.y + self.height(home, x, z), z))
+        });
         let mut around =
             Around { physics: &mut self.physics, soil: self.soil.as_ref(), pool: &mut self.pool };
         let mut copies = Vec::new();
         for (i, Place { at, part, .. }) in places.into_iter().enumerate().skip(there) {
             let size = match &object.shape {
-                Shape::Model { file, .. } => self.models.contours(file)
+                Shape::Model { file, .. } => self
+                    .models
+                    .contours(file)
                     .and_then(|pieces| pieces.get(part.as_deref().unwrap_or_default()))
                     .map_or(Vec3::splat(0.2), |shape| shape.size),
                 _ => Vec3::splat(0.2),
@@ -1054,16 +1109,25 @@ impl<'a> Builder<'a> {
                 let still = |other: &&Object| other.name == name && other.roam.is_none();
                 let other = self.scene.objects.iter().find(still)?;
                 let wide = match &other.shape {
-                    Shape::Model { file, parts, .. } => self.models.contours(file)
+                    Shape::Model { file, parts, .. } => self
+                        .models
+                        .contours(file)
                         .and_then(|pieces| pieces.get(parts.first().map_or("", String::as_str)))
                         .map_or(0.0, |shape| shape.size.x.min(shape.size.z)),
                     _ => 0.0,
                 };
                 Some((other.position, wide * Vec3::from(other.scale).max_element() * 0.5))
             });
+            let living = roam.life.as_ref().map(|life| Living::new(life, nest, seed));
+            if let (Some(living), Some(life)) = (&living, &roam.life) {
+                roamer.grow(around.physics, living.size(life));
+            }
             around.physics.step(animals::MOMENT);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
             let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
+            if let Some(living) = living {
+                commands.entity(carrier).insert(living);
+            }
             // It turns to face its way, so only the object's own rotation stays.
             let place = Transform { translation: Vec3::ZERO, rotation: turned(object.rotation), ..at };
             let tag = Tag { copy: tag.copy + i, nth: i, ..tag.clone() };
@@ -1075,9 +1139,37 @@ impl<'a> Builder<'a> {
                 loose: None,
                 afloat: None,
                 form: None,
+                table: None,
             });
         }
         self.show(object, copies);
+    }
+
+    /// How large a model is before it is scaled.
+    fn size_of(&self, object: &Object, part: Option<&str>) -> Vec3 {
+        let Shape::Model { file, .. } = &object.shape else { return Vec3::splat(0.2) };
+        self.contour(file, part).map_or(Vec3::splat(0.2), |shape| shape.size)
+    }
+
+    /// Finds the places on each copy where animals can eat.
+    fn lay_tables(&mut self, object: &Object, copies: &mut [Placed]) {
+        let (Some(food), Shape::Model { file, .. }) = (&object.food, &object.shape) else { return };
+        let Some(contours) = self.models.contours(file) else { return };
+        let flowers = if food.kind == "nectar" {
+            let sheets = contours.iter().map(|(name, one)| (name.clone(), one.sheets.clone())).collect();
+            library::flowers(file, &sheets)
+        } else {
+            BTreeMap::new()
+        };
+        for (i, copy) in copies.iter_mut().enumerate() {
+            let name = copy.part.as_deref().unwrap_or_default();
+            let Some(shape) = contours.get(name) else { continue };
+            let spots = flowers.get(name).cloned().filter(|spots| !spots.is_empty());
+            let spots = spots.unwrap_or_else(|| tops(&shape.sheets));
+            let wide = shape.size.xz().min_element() * copy.place.scale.x / 2.0;
+            let seed = object.scatter.as_ref().map_or(7, |scatter| scatter.seed) * 131 + i as u32;
+            copy.table = Some(Table::new(food, spots, wide, copy.place.scale, seed));
+        }
     }
 
     /// Bodies for pieces of model files. Leaves have none.
@@ -1089,9 +1181,10 @@ impl<'a> Builder<'a> {
             let Some(shape) = self.contour(file, Some(name)).cloned() else { continue };
             if object.floats {
                 let reach = shape.size.xz().max_element() * copy.place.scale.x / 2.0;
-                let room = self.known_drifts.next().unwrap_or_else(|| {
-                    copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place))
-                });
+                let room = self
+                    .known_drifts
+                    .next()
+                    .unwrap_or_else(|| copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place)));
                 self.drifts.push(room);
                 copy.afloat = Some([reach, room]);
                 continue;
@@ -1235,8 +1328,7 @@ impl<'a> Builder<'a> {
         };
         // Of a material it only matters whether it is glass.
         let is_clear = |(_, look): &(&String, &scene::Material)| look.opacity < 1.0;
-        let clear: BTreeSet<_> =
-            self.scene.materials.iter().filter(is_clear).map(|(name, _)| name).collect();
+        let clear: BTreeSet<_> = self.scene.materials.iter().filter(is_clear).map(|(name, _)| name).collect();
         let hard = add(Key::default().with((self.scene.gravity, clear)), true);
         [hard.clone(), add(hard, false)]
     }
@@ -1330,7 +1422,9 @@ impl<'a> Builder<'a> {
                 let radius = outline.iter().map(|point| point[0]).fold(0.0, f32::max);
                 outline.last().is_none_or(|end| end[0] <= radius * 0.1)
             }
-            Shape::Model { file, .. } => self.models.pieces(file)
+            Shape::Model { file, .. } => self
+                .models
+                .pieces(file)
                 .is_some_and(|pieces| pieces.values().any(|piece| piece.body != Body::Soft)),
             Shape::Box { .. }
             | Shape::Sphere { .. }
@@ -1647,7 +1741,9 @@ impl<'a> Builder<'a> {
     ) -> Vec<solids::Body> {
         let is_tree = match &object.shape {
             Shape::Tree(_) => true,
-            Shape::Model { file, .. } => self.models.pieces(file)
+            Shape::Model { file, .. } => self
+                .models
+                .pieces(file)
                 .and_then(|pieces| pieces.get(part.unwrap_or_default()))
                 .is_some_and(|piece| piece.body == Body::Trunk),
             _ => false,
@@ -1791,11 +1887,7 @@ impl<'a> Builder<'a> {
         if let Shape::Model { file, parts, .. } = &object.shape {
             names.clone_from(parts);
             if names.is_empty() {
-                names.extend(
-                    self.models.pieces(file)
-                        .into_iter()
-                        .flat_map(|pieces| pieces.keys().cloned()),
-                );
+                names.extend(self.models.pieces(file).into_iter().flat_map(|pieces| pieces.keys().cloned()));
             }
         }
         let kind = self.kind(object);
@@ -2092,6 +2184,23 @@ impl Contour {
             sheets: Vec::new(),
         }
     }
+}
+
+/// Places on top of something, where an animal can sit and eat.
+fn tops(sheets: &[Sheet]) -> Vec<Vec3> {
+    let mut found = Vec::new();
+    let mut any = Vec::new();
+    for sheet in sheets {
+        for all in &sheet.triangles {
+            let [a, b, c] = all.map(|i| sheet.points[i as usize]);
+            let up = (b - a).cross(c - a);
+            any.push(((a + b + c) / 3.0, up.length()));
+            if up.y > up.length() * 0.7 {
+                found.push(((a + b + c) / 3.0, up.length()));
+            }
+        }
+    }
+    library::apart(if found.len() > 3 { found } else { any }, 6)
 }
 
 /// The points furthest out on every side, which are enough for a body.

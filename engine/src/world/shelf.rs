@@ -153,8 +153,7 @@ impl Models {
         pieces: BTreeMap<String, Piece>,
         contours: BTreeMap<String, Arc<Contour>>,
     ) {
-        let known =
-            Known { changed: changed(file), pieces: Arc::new(pieces), contours: Arc::new(contours) };
+        let known = Known { changed: changed(file), pieces: Arc::new(pieces), contours: Arc::new(contours) };
         self.0.insert(file.into(), known);
     }
 

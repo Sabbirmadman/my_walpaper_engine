@@ -13,7 +13,10 @@ use crate::{
     soil::Soil,
     times,
     water::Pool,
-    world::{PartOfScene, shelf::{self, Shelf}},
+    world::{
+        PartOfScene,
+        shelf::{self, Shelf},
+    },
 };
 
 /// The drawn pieces of the ground and the water in it.
@@ -176,6 +179,9 @@ pub fn live(
         times::part("physics", || physics.step(part));
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
+            if let Some(soil) = soil {
+                roamer.stay_put(physics, soil);
+            }
         }
     }
     *checked += seconds;

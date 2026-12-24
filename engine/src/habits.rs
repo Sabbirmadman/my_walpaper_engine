@@ -29,12 +29,30 @@ pub enum Task {
     Free,
     /// On the way to where a habit is done, to stand facing `face`. `room` is
     /// half the width of the thing it goes to, so it stops at its edge.
-    Going { habit: usize, to: Vec3, face: Vec3, room: f32 },
+    Going {
+        habit: usize,
+        to: Vec3,
+        face: Vec3,
+        room: f32,
+    },
     /// Standing and playing one of its other animations.
-    Busy { clip: usize, left: f32, face: Option<Vec3> },
-    Chasing { prey: Entity, to: Vec3, reach: f32, left: f32 },
+    Busy {
+        clip: usize,
+        left: f32,
+        face: Option<Vec3>,
+    },
+    Chasing {
+        prey: Entity,
+        to: Vec3,
+        reach: f32,
+        left: f32,
+    },
     /// Running from something at `from`.
-    Fleeing { to: Vec3, from: Vec3, left: f32 },
+    Fleeing {
+        to: Vec3,
+        from: Vec3,
+        left: f32,
+    },
 }
 
 #[derive(Default)]
@@ -49,6 +67,13 @@ pub struct Mind {
     pub spots: Vec<Option<(Vec3, f32)>>,
     /// What it last went after, which goes on running from it for a while.
     pub after: Option<(Entity, f32)>,
+}
+
+impl Mind {
+    /// What it was up to is over, as when it dies.
+    pub fn forget(&mut self) {
+        (self.task, self.leader, self.after) = (Task::Free, None, None);
+    }
 }
 
 /// One of its habits, or none, which is an ordinary rest. A rest weighs 1.
@@ -72,9 +97,8 @@ pub fn shore(
     random: &mut Random,
 ) -> Option<(Vec3, Vec3)> {
     let soil = around.soil?;
-    let wet = |at: Vec3| {
-        around.pool.level(at.x, at.z).is_some_and(|level| level > soil.height(at.x, at.z) + 0.01)
-    };
+    let wet =
+        |at: Vec3| around.pool.level(at.x, at.z).is_some_and(|level| level > soil.height(at.x, at.z) + 0.01);
     (0..300).find_map(|_| {
         let at = Vec3::new(random.between(low.x, high.x), 0.0, random.between(low.z, high.z));
         // What stands there, not only the soil: nothing drinks from inside a rock.
@@ -127,7 +151,7 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
 ) {
     let everyone: Vec<Seen> = animals
         .iter()
-        .filter(|(_, roamer)| !roamer.is_away())
+        .filter(|(_, roamer)| !roamer.is_away() && !roamer.is_dead())
         .map(|(entity, roamer)| Seen {
             entity: *entity,
             name: roamer.name.clone(),
@@ -207,7 +231,7 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
     if animals.iter().any(|(_, roamer)| roamer.wings.is_some()) {
         let walkers: Vec<_> = animals
             .iter()
-            .filter(|(_, roamer)| roamer.walks() && !roamer.is_away())
+            .filter(|(_, roamer)| roamer.on_foot() && !roamer.is_away())
             .map(|(_, roamer)| around.physics.body(roamer.body).translation())
             .collect();
         for (_, roamer) in animals.iter_mut() {
@@ -316,7 +340,10 @@ mod tests {
         let ids = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
         let mut animals = vec![(ids[0], Box::new(hunter)), (ids[1], Box::new(meal))];
         run(&mut animals, &mut around, 30.0, |animals, _| {
-            assert!(!matches!(animals[0].1.mind.task, Task::Chasing { .. }), "it went after what was out of reach");
+            assert!(
+                !matches!(animals[0].1.mind.task, Task::Chasing { .. }),
+                "it went after what was out of reach"
+            );
         });
     }
 

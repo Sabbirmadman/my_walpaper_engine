@@ -198,6 +198,75 @@ pub fn masks(file: &str) -> Vec<Vec<Option<Arc<Mask>>>> {
         .collect()
 }
 
+/// How much a colour is that of a petal: strong, and neither green nor brown.
+fn is_petal([r, g, b, a]: [u8; 4]) -> bool {
+    let [r, g, b] = [r, g, b].map(f32::from);
+    let most = r.max(g).max(b);
+    let strong = most > 95.0 && most - r.min(g).min(b) > most * 0.4;
+    let brown = r > g && g > b && g > r * 0.45 && r < 190.0;
+    a > 128 && strong && g < most * 0.8 && !brown
+}
+
+/// Where the flowers of each piece in a GLB file are, found by their colour:
+/// places on top of petals, the highest first.
+pub fn flowers(file: &str, sheets: &BTreeMap<String, Vec<Sheet>>) -> BTreeMap<String, Vec<Vec3>> {
+    let mut found = BTreeMap::new();
+    let Some((about, data)) = read_whole(file) else { return found };
+    let get = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+    // Pieces share one picture, with the leaves beside the petals.
+    let material = &about["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"];
+    let Some(texture) = material.as_u64() else { return found };
+    let image = &about["images"][get(&about["textures"][texture as usize]["source"])];
+    let view = &about["bufferViews"][get(&image["bufferView"])];
+    let start = get(&view["byteOffset"]);
+    let Some(bytes) = data.get(start..start + get(&view["byteLength"])) else { return found };
+    let Some(kind) = image["mimeType"].as_str() else { return found };
+    let usage = RenderAssetUsages::MAIN_WORLD;
+    let kind = ImageType::MimeType(kind);
+    let Ok(picture) = Image::from_buffer(bytes, kind, default(), false, default(), usage) else {
+        return found;
+    };
+    let (wide, high) = (picture.width() as usize, picture.height() as usize);
+    let Some(pixels) = picture.data.filter(|data| data.len() == wide * high * 4) else { return found };
+    let color = |uv: Vec2| {
+        let at = |part: f32, size: usize| ((part.rem_euclid(1.0) * size as f32) as usize).min(size - 1);
+        let i = (at(uv.y, high) * wide + at(uv.x, wide)) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    for (name, sheets) in sheets {
+        let mut petals = Vec::new();
+        for sheet in sheets.iter().filter(|sheet| !sheet.uvs.is_empty()) {
+            for all in &sheet.triangles {
+                let [a, b, c] = all.map(|i| i as usize);
+                let uv = (sheet.uvs[a] + sheet.uvs[b] + sheet.uvs[c]) / 3.0;
+                if is_petal(color(uv)) {
+                    let [a, b, c] = [a, b, c].map(|i| sheet.points[i]);
+                    petals.push(((a + b + c) / 3.0, (b - a).cross(c - a).length()));
+                }
+            }
+        }
+        found.insert(name.clone(), apart(petals, 6));
+    }
+    found
+}
+
+/// Up to so many places that are not beside each other, the highest first.
+/// Each comes with its area, and what is tiny doesn't count.
+pub fn apart(mut places: Vec<(Vec3, f32)>, most: usize) -> Vec<Vec3> {
+    places.sort_by(|a, b| b.0.y.total_cmp(&a.0.y));
+    let mean = places.iter().map(|(_, area)| area).sum::<f32>() / places.len().max(1) as f32;
+    let mut chosen: Vec<Vec3> = Vec::new();
+    for (at, area) in places {
+        if chosen.len() == most {
+            break;
+        }
+        if area > mean * 0.3 && chosen.iter().all(|other| other.distance(at) > 0.08) {
+            chosen.push(at);
+        }
+    }
+    chosen
+}
+
 /// The triangles of each piece in a GLB file, by name, as they are drawn. Empty
 /// for an animated model.
 pub fn sheets(file: &str) -> BTreeMap<String, Vec<Sheet>> {

@@ -56,12 +56,24 @@ struct Meal {
 enum Doing {
     Soaring,
     /// Just off the ground, climbing hard.
-    Leaving { left: f32 },
+    Leaving {
+        left: f32,
+    },
     /// On its way down to above its spot.
-    Coming { meal: Meal, left: f32 },
-    Landing { meal: Meal },
-    Walking { meal: Meal },
-    Feeding { meal: Meal, left: f32 },
+    Coming {
+        meal: Meal,
+        left: f32,
+    },
+    Landing {
+        meal: Meal,
+    },
+    Walking {
+        meal: Meal,
+    },
+    Feeding {
+        meal: Meal,
+        left: f32,
+    },
 }
 
 /// What a step of flight asks of the body.
@@ -174,7 +186,13 @@ impl Wings {
 
     /// Looks at what there is to eat and at who is about. `foods` has, for each
     /// habit that is done at a thing, where it is and half its width.
-    pub fn notice(&mut self, foods: &[Option<(Vec3, f32)>], roam: &Roam, crowd: &[Vec3], random: &mut Random) {
+    pub fn notice(
+        &mut self,
+        foods: &[Option<(Vec3, f32)>],
+        roam: &Roam,
+        crowd: &[Vec3],
+        random: &mut Random,
+    ) {
         let near = |food: Vec3| crowd.iter().any(|other| other.xz().distance(food.xz()) < self.flight.wary);
         match self.doing {
             Doing::Soaring if self.hunger <= 0.0 && self.wanted.is_none() => {
@@ -235,7 +253,16 @@ impl Wings {
     /// Flies for a moment towards `target`, trying to keep `pace`, in a sky
     /// with its `middle` there.
     #[expect(clippy::too_many_arguments, reason = "where, how fast and for how long")]
-    fn soar(&mut self, g: f32, cruise: f32, at: Vec3, target: Vec3, pace: f32, middle: Vec3, seconds: f32) -> Vec3 {
+    fn soar(
+        &mut self,
+        g: f32,
+        cruise: f32,
+        at: Vec3,
+        target: Vec3,
+        pace: f32,
+        middle: Vec3,
+        seconds: f32,
+    ) -> Vec3 {
         let to = target - at;
         let mut turn = wrapped(towards(at, target) - self.heading);
         // A wide turn goes round by the middle, where there is room for it.
@@ -270,7 +297,8 @@ impl Wings {
         // It flaps only as hard as it has to.
         let wanted = drag + g * self.path.sin() + (pace - speed);
         let thrust = if self.flapping { wanted.clamp(0.0, g * THRUST) } else { 0.0 };
-        self.speed = (speed + (thrust - drag - g * self.path.sin()) * seconds).clamp(cruise * 0.35, cruise * 1.5);
+        self.speed =
+            (speed + (thrust - drag - g * self.path.sin()) * seconds).clamp(cruise * 0.35, cruise * 1.5);
         (ahead(self.heading) * self.path.cos() + Vec3::Y * self.path.sin()) * self.speed
     }
 

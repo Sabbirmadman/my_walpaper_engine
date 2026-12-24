@@ -9,6 +9,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 /** The picture sharpens, and models finish loading, over the first second or two. */
 const SETTLED = 60;
 const LONGEST = 40_000;
+/** For letting a tank live, and about how many seconds go by in it meanwhile. */
+const LIVED = 60_000;
+const SECONDS = 700;
 
 /** `engine()` is the program. Only one thing is asked at a time, to stay light. */
 export function createStudio({ root, engine }) {
@@ -38,9 +41,9 @@ export function createStudio({ root, engine }) {
     return result;
   }
 
-  function run(options) {
+  function run(options, { env = {}, timeout = LONGEST } = {}) {
     return new Promise((resolve) => {
-      const child = execFile(engine(), options, { cwd: root, windowsHide: true, timeout: LONGEST, maxBuffer: 16_000_000 }, (error, out, errors) => {
+      const child = execFile(engine(), options, { cwd: root, windowsHide: true, timeout, maxBuffer: 16_000_000, env: { ...process.env, ...env } }, (error, out, errors) => {
         running.delete(child);
         resolve({ error, out, errors });
       });
@@ -62,6 +65,16 @@ export function createStudio({ root, engine }) {
       const line = out.split("\n").findLast((text) => text.startsWith("{"));
       if (!line) throw new Error(errors.match(/@problem (.*)/)?.[1] ?? error?.message ?? "The engine said nothing.");
       return JSON.parse(line);
+    });
+
+  /** How everyone is after some days, as the engine's `@life` says, and how fast life went. */
+  const live = (scene, days) =>
+    withScene(scene, async (file) => {
+      const speed = Math.min(60, Math.max(1, Math.ceil((days * (scene.day ?? 3600)) / SECONDS)));
+      const { errors } = await run(["--live", String(days), file], { env: { TERRARIUM_LIFE: String(speed) }, timeout: LIVED });
+      const last = errors.split("\n").findLast((line) => line.startsWith("@life "));
+      if (!last) throw new Error(errors.match(/@problem (.*)/)?.[1] ?? "The engine said nothing.");
+      return { speed, ...JSON.parse(last.slice(6)) };
     });
 
   /** A JPEG of the scene from its own camera. */
@@ -99,6 +112,7 @@ export function createStudio({ root, engine }) {
   return {
     check,
     inspect,
+    live,
     photograph,
     close() {
       closed = true;

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use rapier3d::{
     parry::{query::ShapeCastOptions, shape::HeightFieldFlags, utils::Array2},
     prelude::{
-        CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+        CoefficientCombineRule, Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
         InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray, RigidBody, RigidBodyBuilder,
         RigidBodyHandle, SharedShape, TriMeshFlags,
     },
@@ -73,6 +73,18 @@ impl Build {
     /// How high its middle can be while it still stands on something.
     pub fn stands(self) -> f32 {
         self.radius * 1.9 + self.half * 1.1
+    }
+
+    /// The same body when the animal is so much larger.
+    pub fn scaled(self, size: f32) -> Self {
+        Self { radius: self.radius * size, half: self.half * size, all: self.all * size }
+    }
+
+    /// What it is for other animals.
+    fn shell(self) -> SharedShape {
+        let round = self.all.min_element() * 0.4;
+        let straight = self.all - round;
+        SharedShape::round_cuboid(straight.x, straight.y, straight.z, round)
     }
 
     pub fn shape(self) -> SharedShape {
@@ -190,14 +202,12 @@ impl Physics {
             .friction(0.9)
             .collision_groups(groups(LOOSE, FIXED | WALL | ANIMAL | LOOSE | FLESH));
         let known = self.known.next().map(|bits| bits.map(f32::from_bits));
-        let pose = known.map_or(Pose::from_parts(place.translation, place.rotation), |[a, b, c, x, y, z, w]| {
-            Pose::from_parts(Vec3::new(a, b, c), Quat::from_xyzw(x, y, z, w))
-        });
-        let body = RigidBodyBuilder::dynamic()
-            .pose(pose)
-            .angular_damping(1.5)
-            .linear_damping(0.1)
-            .ccd_enabled(true);
+        let pose = known
+            .map_or(Pose::from_parts(place.translation, place.rotation), |[a, b, c, x, y, z, w]| {
+                Pose::from_parts(Vec3::new(a, b, c), Quat::from_xyzw(x, y, z, w))
+            });
+        let body =
+            RigidBodyBuilder::dynamic().pose(pose).angular_damping(1.5).linear_damping(0.1).ccd_enabled(true);
         let body = self.world.insert(body, collider).0;
         // What hardly moves any more comes to rest, and then costs nothing.
         let rest = self.world.bodies[body].activation_mut();
@@ -219,15 +229,32 @@ impl Physics {
         let body = self.world.insert(body, collider).0;
         // That one is slim, to get along between stones. For each other they
         // are as large as they look.
-        let round = build.all.min_element() * 0.4;
-        let straight = build.all - round;
-        let shell = ColliderBuilder::round_cuboid(straight.x, straight.y, straight.z, round)
+        let shell = ColliderBuilder::new(build.shell())
             .density(0.0)
             .friction(0.0)
             .friction_combine_rule(CoefficientCombineRule::Min)
             .collision_groups(groups(ANIMAL, ANIMAL));
         self.world.insert_collider(shell, Some(body));
         body
+    }
+
+    /// Makes an animal's body as large as this one.
+    pub fn resize(&mut self, handle: RigidBodyHandle, build: Build) {
+        let colliders = self.world.bodies[handle].colliders().to_vec();
+        let shapes = [build.shape(), build.shell()];
+        for (collider, shape) in colliders.into_iter().zip(shapes) {
+            if let Some(collider) = self.world.colliders.get_mut(collider) {
+                collider.set_shape(shape);
+            }
+        }
+    }
+
+    /// Whether other animals bump into this one. They don't push the dead.
+    pub fn bumps(&mut self, handle: RigidBodyHandle, does: bool) {
+        let shell = self.world.bodies[handle].colliders().last().copied();
+        if let Some(shell) = shell.and_then(|shell| self.world.colliders.get_mut(shell)) {
+            shell.set_enabled(does);
+        }
     }
 
     pub fn remove(&mut self, handle: RigidBodyHandle) {
@@ -284,6 +311,85 @@ impl Physics {
         self.world
             .cast_shape(&Pose::from_translation(from), to - from, &*shape.0, options, filter(FIXED | WALL))
             .map_or(1.0, |(_, hit)| hit.time_of_impact)
+    }
+
+    /// How much of a line is clear of soil, stones and wood, from 0 to 1, for a
+    /// ball of this size. Glass doesn't count.
+    pub fn free_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        // It may start in the ground that an animal lies on.
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let shape = SharedShape::ball(radius.max(0.002));
+        self.world
+            .cast_shape(&Pose::from_translation(from), to - from, &*shape.0, options, filter(FIXED))
+            .map_or(1.0, |(_, hit)| hit.time_of_impact)
+    }
+
+    /// Whether there is room for a ball here among everything that stands still.
+    /// Who moves will be gone, and who is at the goal is who it goes to.
+    pub fn has_room(&self, own: RigidBodyHandle, radius: f32, at: Vec3, goal: Vec2) -> bool {
+        // Large models are gone through much faster for this than for a ball.
+        let shape = SharedShape::capsule_y(radius * 0.1, radius);
+        self.is_free(own, &shape, Pose::from_translation(at), radius, goal)
+    }
+
+    /// The same for something long that turns round there, flat above ground
+    /// that lies this way up.
+    pub fn has_room_to_turn(
+        &self,
+        own: RigidBodyHandle,
+        [reach, thick]: [f32; 2],
+        at: Vec3,
+        up: Vec3,
+        goal: Vec2,
+    ) -> bool {
+        let shape = SharedShape::cylinder(thick, reach);
+        let pose = Pose::from_parts(at, Quat::from_rotation_arc(Vec3::Y, up));
+        self.is_free(own, &shape, pose, thick, goal)
+    }
+
+    fn is_free(
+        &self,
+        own: RigidBodyHandle,
+        shape: &SharedShape,
+        pose: Pose,
+        radius: f32,
+        goal: Vec2,
+    ) -> bool {
+        let counts = |_: ColliderHandle, collider: &Collider| {
+            let groups = collider.collision_groups();
+            if groups.memberships != ANIMAL {
+                return true;
+            }
+            let still = collider.parent().is_some_and(|other| self.body(other).linvel().length() < 0.05);
+            let there = collider.position().translation.xz().distance(goal) < 0.1 + radius;
+            groups.filter == ANIMAL && still && !there
+        };
+        let filter = filter(FIXED | WALL | ANIMAL | LOOSE).exclude_rigid_body(own).predicate(&counts);
+        self.world.query_pipeline_with_filter(filter).intersect_shape(pose, &*shape.0).next().is_none()
+    }
+
+    /// The first animal on this way: where it is and how it moves.
+    pub fn who_is_ahead(
+        &self,
+        own: RigidBodyHandle,
+        radius: f32,
+        at: Vec3,
+        way: Vec3,
+    ) -> Option<(Vec3, Vec3)> {
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let is_shell = |_: ColliderHandle, collider: &Collider| collider.collision_groups().filter == ANIMAL;
+        let filter = filter(ANIMAL).exclude_rigid_body(own).predicate(&is_shell);
+        let (hit, _) = self.world.cast_shape(
+            &Pose::from_translation(at),
+            way,
+            &*SharedShape::ball(radius).0,
+            options,
+            filter,
+        )?;
+        let other = self.world.colliders.get(hit)?;
+        Some((other.position().translation, self.body(other.parent()?).linvel()))
     }
 
     /// The way off another animal that this one is standing on.

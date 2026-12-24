@@ -358,7 +358,7 @@ export function createApp({ root, port = 0, developing = false }) {
     "/tools": (wanted) => {
       if (typeof wanted.editing === "boolean") editing = wanted.editing;
       for (const name of Object.keys(tools)) if (typeof wanted[name] === "boolean") tools = { ...tools, [name]: wanted[name] };
-      if (!editing) command("pick");
+      if (!editing) command("follow"); // Only the marks go, an animal is still followed.
     },
     "/quality": ({ name }) => {
       if (!QUALITIES.includes(name)) throw new Error("There is no such quality.");
@@ -370,7 +370,7 @@ export function createApp({ root, port = 0, developing = false }) {
     "/replay": () => command("build again"),
     "/input": ({ lines }) => {
       if (!Array.isArray(lines)) throw new Error("Nothing to do.");
-      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
+      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick|follow)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
     },
     "/file/remove": async ({ path: name }) => {
       // The same rules as for an assistant: what is used stays.
