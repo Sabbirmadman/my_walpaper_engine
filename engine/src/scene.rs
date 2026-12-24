@@ -435,6 +435,13 @@ pub struct Roam {
     /// Or the name of a zone it lives in, which gives those corners.
     #[serde(default)]
     pub zone: Option<String>,
+    /// Name of the zone in which it wanders, if it only goes to the rest of its
+    /// own for something, such as food or its nest.
+    #[serde(default)]
+    pub prefers: Option<String>,
+    /// The corners of that.
+    #[serde(skip)]
+    pub wanders: Option<[Vec3; 2]>,
     /// Distance each second.
     pub speed: f32,
     /// Most degrees it turns each second.
@@ -1134,6 +1141,7 @@ impl Scene {
                         return Err(format!("\"{label}\" roams, so it needs a zone or \"within\""));
                     }
                 }
+                roam.wanders = roam.prefers.as_deref().map(find).transpose()?;
             }
             if let Some(scatter) = &mut object.scatter {
                 match (&scatter.zone, scatter.area == [0.0; 2]) {
@@ -1373,6 +1381,9 @@ mod tests {
         assert_eq!(fish.roam.as_ref().unwrap().within, scene.zones["sea"]);
         assert_eq!(fish.scatter.as_ref().unwrap().area, [2.0, 4.0]);
         assert_eq!((fish.position.x, fish.position.z), (-3.0, 1.0));
+        assert_eq!(fish.roam.as_ref().unwrap().wanders, None);
+        let scene = Scene::parse(&text(r#""within": [[-9, 0, -9], [9, 1, 9]], "prefers": "sea", "#)).unwrap();
+        assert_eq!(scene.objects[0].roam.as_ref().unwrap().wanders, Some(scene.zones["sea"]));
         assert!(Scene::parse(&text(r#""zone": "land", "#)).unwrap_err().contains("land"));
         assert!(Scene::parse(&text("")).unwrap_err().contains("needs a zone"));
     }
