@@ -58,6 +58,8 @@ pub struct Roamer {
     held: bool,
     /// Seconds until another one like it comes along.
     away: f32,
+    /// Until then it is held where it was put, while the others are placed.
+    started: bool,
     /// Its body and lengths when it is full-grown, and how large it is now.
     full: (Build, f32, f32),
     size: f32,
@@ -213,6 +215,7 @@ impl Roamer {
             dash: None,
             held: false,
             away: 0.0,
+            started: false,
             full: (build, size.z.max(0.001), size.x.min(size.z * 1.2)),
             size: 1.0,
             errand: None,
@@ -224,6 +227,7 @@ impl Roamer {
         let body = around.physics.body_mut(body);
         body.set_translation(start, true);
         body.set_rotation(facing, true);
+        body.lock_translations(true, true);
         roamer.goal = start;
         roamer
     }
@@ -362,6 +366,11 @@ impl Roamer {
         self.landing = false;
         self.speed = 0.0;
         self.doing = Doing::Going;
+    }
+
+    /// Whether it walks and keeps off the water here.
+    pub fn is_of_the_land(&self, pool: &Pool, at: Vec3) -> bool {
+        self.walks() && pool.level(at.x, at.z).is_some_and(|level| self.roam.within[0].y > level)
     }
 
     pub fn walks(&self) -> bool {
@@ -512,10 +521,21 @@ impl Roamer {
         body.set_linvel(speed, true);
     }
 
-    /// Lifts a dead one back out of the ground, which others press it into when
-    /// they climb over it.
-    pub fn stay_above(&self, physics: &mut Physics, soil: &Soil) {
-        if self.dead.is_none() || self.away > 0.0 {
+    /// After others have pushed it: small feet hold on, so it is shoved aside and
+    /// not kicked away. A dead one is lifted back out of the ground, which others
+    /// press it into when they climb over it.
+    pub fn stay_put(&self, physics: &mut Physics, soil: &Soil) {
+        if self.away > 0.0 {
+            return;
+        }
+        if self.dead.is_none() {
+            let body = physics.body_mut(self.body);
+            let speed = body.linvel();
+            let most = (self.roam.speed * 2.5).max(0.1);
+            if self.kind == Kind::Walks && speed.xz().length() > most {
+                let along = speed.xz().clamp_length_max(most);
+                body.set_linvel(Vec3::new(along.x, speed.y.min(most), along.y), true);
+            }
             return;
         }
         let radius = self.build.radius;
@@ -538,9 +558,11 @@ impl Roamer {
         if self.on_foot() || self.roam.lands { self.build.radius } else { 0.0 }
     }
 
-    /// Whether deep water makes it swim. What lives in both just walks on.
+    /// Whether deep water makes it swim. What lives in both just walks on, and
+    /// so does what is as slow as a snail: a current would only take it along.
     fn floats(&self, level: f32) -> bool {
-        matches!(self.kind, Kind::Hops(_)) || self.kind == Kind::Walks && self.roam.within[0].y > level
+        let swims = self.kind == Kind::Walks && self.roam.within[0].y > level && self.roam.speed > 0.08;
+        matches!(self.kind, Kind::Hops(_)) || swims
     }
 
     /// A free place to go, as the middle of the body. With `from`, one that it
@@ -605,6 +627,25 @@ impl Roamer {
             let most = self.roam.turn.to_radians() * seconds;
             self.facing = self.facing.rotate_towards(turned_to(way), most);
         }
+    }
+
+    /// Forgets what it was after and heads for the nearest ground that is high
+    /// enough for it, unless it is on its way to such a place already.
+    fn go_ashore(&mut self, around: &Around, at: Vec3) {
+        let low = self.roam.within[0].y;
+        let Some(soil) = around.soil else { return };
+        if self.errand.is_none() && self.goal.y > low {
+            return;
+        }
+        (self.errand, self.rest) = (None, 0.0);
+        let ways = (1..=20).flat_map(|far| (0..16).map(move |way| (far as f32 * 0.1, way as f32 * 0.3927)));
+        let mut places = ways.map(|(far, way)| {
+            let place = at + Quat::from_rotation_y(way) * Vec3::Z * far;
+            place.with_y(soil.height(place.x, place.z) + self.build.radius)
+        });
+        let found = places.find(|place| place.y > low + 0.02 + self.build.radius);
+        self.goal = found.unwrap_or_else(|| self.somewhere(around, None));
+        self.got_to = (at, 0.0);
     }
 
     fn next_goal(&mut self, around: &Around, at: Vec3) {
@@ -686,6 +727,10 @@ impl Roamer {
 
     /// Decides what to do for one step, and gives the body that speed.
     pub fn act(&mut self, around: &mut Around, seconds: f32) {
+        if !self.started {
+            self.started = true;
+            around.physics.body_mut(self.body).lock_translations(false, true);
+        }
         if self.held {
             return;
         }
@@ -882,22 +927,21 @@ impl Roamer {
         }
         let low = self.roam.within[0].y;
         let reach = self.build.radius + self.build.half + 0.05;
+        let above = Vec3::Y * self.build.radius;
         let ground = |way: Vec3| {
-            let from = at + way * reach + Vec3::Y * self.build.radius;
+            let from = at + way * reach + above;
             around.physics.below(from, 1.5, FIXED).map_or(f32::MIN, |ground| ground.height)
         };
-        let mut to = (self.goal - at).with_y(0.0);
         // Pushed down where it doesn't belong, it climbs back up first.
         let astray = ground(Vec3::ZERO) < low - 0.02;
         if astray {
-            let ways = (0..8).map(|i| Quat::from_rotation_y(i as f32 * 0.785) * Vec3::Z);
-            to = ways.max_by(|&a, &b| ground(a).total_cmp(&ground(b))).unwrap_or(to);
+            self.go_ashore(around, at);
         }
+        let to = (self.goal - at).with_y(0.0);
         let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
         // It stops at the edge of where it may go, such as a shore, and turns.
         let edge = !astray && ground(ahead) < low;
-        if astray {
-        } else if self.is_there(to.length()) {
+        if self.is_there(to.length()) {
             return (Some(Vec3::ZERO), 1.0, 20.0);
         } else if self.errand.is_some() {
             let blocked = edge && ahead.dot(to.normalize_or_zero()) > 0.95
@@ -920,6 +964,13 @@ impl Roamer {
             self.speed = 0.0;
         } else {
             self.speed += (self.roam.speed - self.speed) * (1.0 - (-3.0 * seconds).exp());
+        }
+        // Small feet hold on to stone and wood, so it climbs out over them.
+        if astray && to.dot(ahead) > 0.0 {
+            let clear = around.physics.clear_way(self.build, at, at + ahead * self.build.radius * 1.5);
+            if clear < 0.9 {
+                return (Some((Vec3::Y + ahead * 0.4) * self.roam.speed), 0.0, 20.0);
+            }
         }
         // Its feet hold on, so a slope neither slows it nor makes it slide.
         match around.physics.below(at, self.build.stands(), FIXED) {
@@ -1112,6 +1163,9 @@ impl Roamer {
         if self.doing != Doing::Paddling {
             self.doing = Doing::Paddling;
             self.goal = self.somewhere(around, Some(at));
+        }
+        if self.kind == Kind::Walks {
+            self.go_ashore(around, at);
         }
         let to = (self.goal - at).with_y(0.0);
         if to.length() < self.build.radius * 2.0 || self.held_up(at, seconds * 0.5) {
@@ -1506,6 +1560,27 @@ mod tests {
             assert!(above < animal.build.radius * 3.0 + 0.85, "{above} above the ground");
             assert!(at.y > 0.55, "a walker is in the water at {at}");
         });
+    }
+
+    #[test]
+    fn walkers_come_out_of_the_water() {
+        let (mut physics, soil, mut pool) = world();
+        let low = Vec3::new(-2.8, 0.66, -1.3);
+        let roam = Roam { walk: true, ..area(low, Vec3::new(2.8, 3.0, 1.3)) };
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut walker = Roamer::new(&roam, Vec3::new(0.15, 0.12, 0.3), &mut around, 1);
+        let deepest = (0..400)
+            .map(|i| Vec3::new((i % 20) as f32 * 0.25 - 2.4, 0.0, (i / 20) as f32 * 0.12 - 1.2))
+            .min_by(|a, b| soil.height(a.x, a.z).total_cmp(&soil.height(b.x, b.z)))
+            .unwrap();
+        let start = deepest.with_y(soil.height(deepest.x, deepest.z) + 0.1);
+        around.physics.body_mut(walker.body).set_translation(start, true);
+        for _ in 0..60 * 40 {
+            walker.act(&mut around, 1.0 / 60.0);
+            around.physics.step(1.0 / 60.0);
+        }
+        let at = around.physics.body(walker.body).translation();
+        assert!(at.y > 0.6, "it went into the water at {start} and is still there at {at}");
     }
 
     #[test]

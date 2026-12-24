@@ -177,7 +177,7 @@ pub fn live(
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
             if let Some(soil) = soil {
-                roamer.stay_above(physics, soil);
+                roamer.stay_put(physics, soil);
             }
         }
     }

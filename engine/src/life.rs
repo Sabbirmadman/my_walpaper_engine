@@ -115,6 +115,8 @@ pub struct Living {
     /// Days until a young one can take its place, once it is gone.
     expecting: Option<f32>,
     nest: Option<Vec3>,
+    /// Seconds that one of the land has been under water.
+    wet: f32,
     random: Random,
 }
 
@@ -124,7 +126,7 @@ impl Living {
         let until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
         let age = if until.is_finite() { until * random.between(0.05, 0.85) } else { 1.0 };
         let appetite = life.hungry * random.unit();
-        Self { age, until, appetite, left: 1.0, expecting: None, nest, random }
+        Self { age, until, appetite, left: 1.0, expecting: None, nest, wet: 0.0, random }
     }
 
     /// How large it is at its age. It is full-grown after a sixth of its life.
@@ -189,6 +191,8 @@ fn run_trial(
 const LOOKS: f32 = 0.25;
 /// Hours until a body that nobody finds has rotted.
 const ROTS: f32 = 24.0;
+/// Seconds under water after which one that lives on land is dead.
+const DROWNS: f32 = 90.0;
 /// How far away a body is noticed.
 const SMELL: f32 = 2.6;
 /// How many go to the same place at once, and to the same body.
@@ -271,7 +275,11 @@ pub fn go_on(
             continue;
         }
         living.age += days;
-        if living.age > living.until && roamer.can_die() {
+        let at = physics.body(roamer.body).translation();
+        let is_under =
+            roamer.is_of_the_land(&pool, at) && pool.level(at.x, at.z).is_some_and(|level| at.y < level);
+        living.wet = if is_under { living.wet + LOOKS } else { 0.0 };
+        if (living.age > living.until || living.wet > DROWNS) && roamer.can_die() {
             census.died += 1;
             living.left = 1.0;
             roamer.die(physics);
@@ -309,7 +317,6 @@ pub fn go_on(
         if living.appetite > 0.0 || !roamer.is_free() {
             continue;
         }
-        let at = physics.body(roamer.body).translation();
         let stay = life.meal * living.random.between(0.7, 1.3);
         let body = bodies
             .iter()
@@ -397,7 +404,7 @@ fn be_born(
         // The next one, as old as those that come by themselves are.
         living.until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
         living.age = if life.born.is_some() { 0.0 } else { living.until.min(1e6) / 6.0 };
-        living.left = 1.0;
+        (living.left, living.wet) = (1.0, 0.0);
         return;
     };
     *left -= days;
