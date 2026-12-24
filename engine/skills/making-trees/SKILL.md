@@ -9,7 +9,7 @@ Every tree is made by a script in Blender, from scratch: a round trunk, and whol
 with the fine parts painted on and cut out. Don't model leaflets one by one, and don't use downloaded trees unless the person
 asks for them. This needs Blender on the computer. Without it, use the plants that are there (`find_assets`).
 
-Look first whether the plant is there already. In `scripts/plants.py`: tree fern, araucaria (monkey puzzle), cycad, horsetails,
+Look first whether the plant is there already. In `scripts/plants.py`: tree fern, araucaria (monkey puzzle), feather palm, cycad, horsetails,
 low ferns and mossy dead logs. `scripts/nests.py` makes dinosaur nests.
 
 ## Making one
@@ -64,7 +64,7 @@ the graphics card for every leaf by itself, so put no animation into the file. I
 
 ## Rules
 
-- 1 unit is 10 cm. The origin is on the ground, at the foot. Tree fern 1.2 to 1.8 high, araucaria 2 to 2.8, cycad 0.4 to 0.8.
+- 1 unit is 10 cm. The origin is on the ground, at the foot. Tree fern 1.2 to 1.8 high, araucaria 2 to 2.8, feather palm 1.8 to 2.9, cycad 0.4 to 0.8.
 - Up to 3,000 triangles for a tree and 1,200 for a small plant. One 512 picture for colour and one for normals in each file.
 - Cut out with `alphaMode` MASK at 0.4, never half see-through. Large empty rims around a painted leaf cost more than triangles,
   so fill the rectangle well.
@@ -72,6 +72,9 @@ the graphics card for every leaf by itself, so put no animation into the file. I
 - No leaf goes into the ground; `strip` lifts what would.
 
 ## Before it is done
+
+When it takes the place of a plant that is there already, keep the file's name, the names of its parts and their size, or scenes
+break. Measure both in a tank: fewer triangles don't always make it faster. Show the person both pictures before replacing it.
 
 1. Compare it with the photos, then look at it in the engine from far, near and low, beside plants that are there already.
 2. Check the file: two materials with the wood first (one if it has no trunk), the triangles, `loss` on each simpler copy.

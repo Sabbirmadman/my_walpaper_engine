@@ -362,6 +362,75 @@ def tree_fern():
     return p, dict(a=plant(1, 1.10, .066, .06, 38, .84, 9), b=plant(2, .74, .070, -.05, 36, .78, 7), c=plant(3, 1.32, .060, .20, 36, .78, 10)), dict(shade=.66, far=.5, leaf=.4)
 
 
+def feather_palm():
+    """A slender feather palm: ringed grey trunk, swollen at its foot, long leaves whose leaflets hang."""
+    LEAF, TRUNK, DEAD, SHEATH = (0, 0, 512, 196), (0, 200, 280, 460), (284, 200, 512, 300), (284, 306, 512, 460)
+    p = Picture('feather-palm', True)
+    p.rough, p.deep, p.green = .55, 1.1, (80, 114, 42)
+
+    def outline(s):
+        return np.clip((s - .10) / .14, 0, 1) ** .5 * np.clip((1.015 - s) / .74, 0, 1) ** .95
+    p.paint(LEAF, (.95, .36), feather(.95, .36, 43, .62, outline, .0058, rgb('2c6420'), rgb('8dbb48'), rgb('c9b85e'), bow=.9, rib=.0056, seed=12, start=.13, gloss=.03))
+    p.paint(DEAD, (.95, .36), feather(.95, .36, 34, .8, outline, .0070, rgb('6a4a2a'), rgb('c09a64'), rgb('8a6840'), bow=.9, rib=.0056, seed=21, start=.13))
+
+    def bark(x, y):         # it closes in itself both ways: rings where leaves have been, and fine cracks along the trunk
+        L, t = .44, y / .30 * tau
+        u, big = x / L * tau, L / tau
+        P = np.stack([(big + .045 * np.cos(t)) * np.cos(u), (big + .045 * np.cos(t)) * np.sin(u), .045 * np.sin(t)], -1)
+        n, m = noise(P, 24, 31, 4), noise(P, 70, 35, 3)
+        k = (x / L * 13 + .22 * np.sin(2 * u + 1) + .13 * np.sin(5 * u) + .5 * (n - .5) + .14 * np.sin(t)) % 1
+        ring = np.exp(-((k - .5) / .10) ** 2)
+        crack = ramp(np.abs(noise(np.stack([np.cos(t) * .9, np.sin(t) * .9, .12 * np.sin(u)], -1), 9, 37, 3) - .5) * 2, 0, .22)
+        c = mix(rgb('7d705f'), rgb('beb19b'), np.clip(1.5 * n - .25 + .25 * (m - .5), 0, 1))
+        c = c * (1 - .26 * ring)[..., None] * (.86 + .14 * crack)[..., None] * (1 + .12 * np.exp(-((k - .72) / .08) ** 2))[..., None]
+        return c, 1, .0050 * (1 - ring) + .0022 * crack + .0016 * m
+    p.paint(TRUNK, (.44, .30), bark)
+
+    def fibre(x, y):        # the brown web that holds the feet of the leaves
+        a, b = noise(flat(x * .22 + y * .5, y), 120, 41, 3), noise(flat(x * .22 - y * .5, y, 2), 120, 43, 3)
+        n = np.maximum(a, b)
+        return mix(rgb('4a3120'), rgb('b58c58'), np.clip(2.2 * n - .8, 0, 1)), 1, .003 * n
+    p.paint(SHEATH, (.24, .16), fibre)
+
+    def stem(q, foot, lean_, high, radius, fronds, length, dead, around=0.):
+        """One trunk with its crown. lean_: how far its top stands to the side; it starts leaning and then straightens."""
+        r = q.r
+        n = max(6, round(high / .44 * 6))
+        way = np.array([cos(radians(around)), sin(radians(around)), 0])
+        top = foot + way * lean_ + [0, 0, high]
+        line = curve([foot - [0, 0, .02], foot + way * lean_ * .40 + [0, 0, high * .30], foot + way * lean_ * .82 + [0, 0, high * .68], top], n + 1)
+        s = np.linspace(0, 1, n + 1)
+        q.tint = np.ones(3)
+        q.tube(line, radius * (1 - .26 * s + .75 * np.exp(-s * high / .10)), 9, TRUNK, repeat=n / 6, lump=lambda i, f: 1 + .035 * np.sin(3 * f + 1.3 * i) + .025 * np.sin(2 * f - i), wood=True)
+        up_ = unit(line[-1] - line[-2])
+        q.tube([top - up_ * .05, top + up_ * .03, top + up_ * .12, top + up_ * .17], np.array([.80, 1.12, .80, .06]) * radius, 9, SHEATH, wood=True)
+        for k in range(fronds):
+            f = k / fronds
+            a = k * 137.5 + r.normal(0, 7)
+            out = np.array([cos(radians(a)), sin(radians(a)), 0])
+            l = length * (1 - .30 * max(0, f - .55) / .45) * r.uniform(.86, 1.08)
+            q.leaf_tint(max(0, .7 - 2.6 * f) * r.random(), .11)
+            start = top + out * radius * (.95 - .65 * f) + up_ * (.01 + .12 * f)
+            q.strip(arch(start, a, -22 + 100 * f ** .85 + r.normal(0, 5), l, (62 + 26 * f) * r.uniform(.8, 1.2), 7, 1.35, r.normal(0, 16)), sideways(a, r.normal(0, .22)), l * .40, LEAF,
+                    4, sag=r.uniform(.38, .62), lean=(0, 0, .55), flip=r.random() < .5, root=(out + [0, 0, .5], (.66, .54, .42)), blend=.2)
+        q.tint = np.ones(3) * .85
+        for k in range(dead):
+            a = k * 360 / dead + r.normal(0, 25)
+            out = np.array([cos(radians(a)), sin(radians(a)), 0])
+            l = length * r.uniform(.55, .75)
+            q.strip(arch(top + out * radius * 1.05 - up_ * .02, a, -40, l, 42, 4, .6, r.normal(0, 20)), sideways(a, r.normal(0, .3)), l * .30, DEAD, 2, sag=.45, lean=(0, 0, .3), root=(out, (.5, .42, .34)))
+        q.tint = np.ones(3)
+
+    def plant(seed, *stems):
+        q = Part(seed)
+        for st in stems:
+            stem(q, np.array(st[0], float), *st[1:])
+        return q
+    return p, dict(a=plant(3, ((0, 0, 0), .62, 2.28, .052, 24, .98, 3)),
+                   b=plant(5, ((0, 0, 0), .10, 1.30, .054, 21, .90, 2)),
+                   c=plant(8, ((-.10, 0, 0), .55, 1.92, .046, 17, .86, 2, 170.), ((.10, .02, 0), .26, 1.42, .044, 15, .78, 1, 20.))), dict(shade=.62, far=.45, leaf=.35)
+
+
 def araucaria():
     SHOOT, BARK, TIP = (0, 0, 512, 84), (0, 90, 330, 400), (0, 410, 512, 494)
     p = Picture('araucaria', True)

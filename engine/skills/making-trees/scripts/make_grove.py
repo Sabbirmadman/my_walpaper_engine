@@ -8,7 +8,7 @@ sys.path.insert(0, HERE)
 from grove_kit import LEVEL, save  # noqa: E402
 
 wanted = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-for name in wanted or ['nests', 'horsetails', 'ferns', 'cycad', 'tree_fern', 'araucaria', 'dead_log']:
+for name in wanted or ['nests', 'horsetails', 'ferns', 'cycad', 'tree_fern', 'araucaria', 'feather_palm', 'dead_log']:
     if name == 'nests':
         from nests import nests as make
     else:
