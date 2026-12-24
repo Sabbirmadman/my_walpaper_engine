@@ -14,7 +14,7 @@ const FOLDERS = {
   skills: [".md", ".txt", ".json", ".jpg", ".jpeg", ".png", ".py", ".mjs", ".js"],
 };
 /** Can be read, but not changed. */
-const GUIDES = ["SCENES.md", "ANIMALS.md"];
+const GUIDES = ["SCENES.md", "ANIMALS.md", "DINOSAURS.md"];
 const PICTURES = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" };
 /** Only these come in from elsewhere, so that nothing private can be read that way. */
 const FROM_OUTSIDE = [".glb", ".jpg", ".jpeg", ".png", ".hdr"];

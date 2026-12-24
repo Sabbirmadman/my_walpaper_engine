@@ -2,7 +2,7 @@
 //! creeps up until its tongue would reach, and strikes. Prey sees it coming and
 //! takes off, sometimes too late.
 
-use bevy::{app::AnimationSystems, prelude::*, transform::TransformSystems};
+use bevy::{app::AnimationSystems, platform::collections::HashMap, prelude::*, transform::TransformSystems};
 
 use crate::{
     legs::{self, whole},
@@ -71,6 +71,7 @@ pub fn watch(
     let mut settled = Vec::new();
     let mut everyone = Vec::new();
     let mut taken = Vec::new();
+    let mut alive: HashMap<String, usize> = HashMap::new();
     for (entity, _, roamer, mut visibility) in &mut animals {
         let wanted = if roamer.is_away() { Visibility::Hidden } else { Visibility::Inherited };
         visibility.set_if_neq(wanted);
@@ -78,17 +79,23 @@ pub fn watch(
         if !roamer.is_away() {
             everyone.push((entity, at));
         }
+        if !roamer.is_away() && !roamer.is_dead() {
+            *alive.entry_ref(roamer.name.as_str()).or_default() += 1;
+        }
         if roamer.has_settled() {
             settled.push(Seen { entity, name: roamer.name.clone(), at });
         }
         taken.extend(roamer.hunting.target);
     }
 
+    // The last pair is left alone, so that there can be others.
+    settled.retain(|seen| alive.get(seen.name.as_str()).is_some_and(|&count| count > 2));
+
     let mut fates = Vec::new();
     for (own, place, mut roamer, _) in &mut animals {
         let Some(hunt) = roamer.hunt().cloned() else { continue };
         let length = roamer.length();
-        let spot = place.transform_point(Vec3::new(0.0, hunt.height, hunt.reach) * length);
+        let spot = place.translation + place.rotation * Vec3::new(0.0, hunt.height, hunt.reach) * length;
         if let Some(gone) = roamer.striking() {
             let hunting = &mut roamer.hunting;
             let Some(target) = hunting.target else { continue };

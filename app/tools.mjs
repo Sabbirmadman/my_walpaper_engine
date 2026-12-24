@@ -47,6 +47,9 @@ export const TOOLS = [
   tool("check_scene", "Check a wallpaper",
     "Lists everything that clips, floats, hangs over, is buried or sticks out of the glass, the worst first, in mm. Use it after placing things.",
     { file: wallpaper }, [], true),
+  tool("check_life", "Check the life in a wallpaper",
+    "Lets a wallpaper live for some days without showing it, which takes up to a minute, and says how many of each animal are left, what was eaten and whether a kind died out. Use it after changing who eats what, how many there are or how long they live.",
+    { file: wallpaper, days: { type: "number", description: "How many days of the scene, from 1 to 100. 20 if left out" } }, [], true),
   tool("look", "Look at a wallpaper",
     "A picture of a wallpaper. Without a camera it shows what is on the person's screen now if that wallpaper is open. With one it looks from there, which is good for checking the back and close by.",
     {
@@ -81,7 +84,7 @@ export const TOOLS = [
     }, ["file"]),
 
   tool("list_files", "List files", "Every file in scenes, assets and skills, or in one folder, with its size in bytes. Also what was removed and can be put back.", { folder: text("Such as assets/library") }, [], true),
-  tool("read_file", "Read a file", "The text or picture in a file. SCENES.md says how scenes are written, and ANIMALS.md how the animals live.", { path: text("Such as SCENES.md or assets/models.json") }, ["path"], true),
+  tool("read_file", "Read a file", "The text or picture in a file. SCENES.md says how scenes are written, ANIMALS.md how the animals live, and DINOSAURS.md how the dinosaurs behaved.", { path: text("Such as SCENES.md or assets/models.json") }, ["path"], true),
   tool("write_file", "Write a file", "Makes or replaces a text file in scenes, assets or skills. A scene is checked by the engine first.", { path: text("Such as skills/planting/notes.md"), text: text("All of the new text") }, ["path", "text"]),
   tool("add_file", "Add a file", "Copies a model or picture from this computer into the app, such as one that was just made. It never replaces one.", { from: text("The whole path of the file on this computer"), path: text("Where it goes, such as assets/library/ivy.glb") }, ["from", "path"]),
   tool("move_file", "Move or rename a file", "Moves a file. Wallpapers that use it are changed to match.", { from: text("Such as assets/ivy.glb"), to: text("Such as assets/library/ivy.glb") }, ["from", "to"]),
@@ -98,7 +101,7 @@ export const INSTRUCTIONS = `Terrarium shows living 3D terrariums as wallpapers,
 1. Call overview first, and read the skills that fit the work with read_skill.
 2. Read SCENES.md with read_file before you write a scene.
 3. Use what the asset gallery has: find_assets, and look_at_asset when you are not sure.
-4. After placing things, call check_scene and look, and mend what is wrong before you say it is done.
+4. After placing things, call check_scene and look, and mend what is wrong before you say it is done. Call check_life too when animals live in it.
 5. When something new worked, and was tested, keep it with save_skill.
 
 1 unit is 10 cm. Nothing may stick through anything else.`;

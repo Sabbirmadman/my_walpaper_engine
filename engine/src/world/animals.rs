@@ -25,7 +25,10 @@ pub fn only(before: &Scene, after: &Scene) -> bool {
         let is_still = |(i, object): &(usize, &Object)| object.roam.is_none() && Some(*i) != water;
         let still: Vec<_> =
             scene.objects.iter().enumerate().filter(is_still).map(|(_, object)| object).collect();
-        format!("{:?} {:?} {:?} {} {still:?}", scene.sky, scene.lights, scene.materials, scene.gravity)
+        format!(
+            "{:?} {:?} {:?} {} {} {still:?}",
+            scene.sky, scene.lights, scene.materials, scene.gravity, scene.day
+        )
     };
     filling::fits(before, after) && rest(before) == rest(after)
 }
@@ -186,6 +189,9 @@ mod tests {
         let larger = STONE.replace(": 1}", ": 2}");
         assert!(!only(&before, &scene(&[&larger, &flies(3, 1.0)])));
         assert!(!only(&before, &scene(&[&flies(3, 1.0)])));
+        let mut longer = scene(&[STONE, &flies(3, 1.0)]);
+        longer.day *= 2.0;
+        assert!(!only(&before, &longer), "the clock is set when a scene is built");
     }
 
     #[test]

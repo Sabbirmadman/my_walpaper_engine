@@ -16,12 +16,14 @@ mod check;
 mod edit;
 mod fall;
 mod fit;
+mod follow;
 mod habits;
 mod hud;
 mod hunt;
 mod legs;
 mod library;
 mod lie;
+mod life;
 mod materials;
 mod mips;
 mod nature;
@@ -47,6 +49,7 @@ mod touch;
 mod upscale;
 mod usage;
 mod water;
+mod ways;
 mod world;
 
 use std::{path::PathBuf, time::Duration};
@@ -67,6 +70,7 @@ fn main() -> AppExit {
     let mut preview = false;
     let mut check = false;
     let mut inspect = false;
+    let mut live = None;
     let mut measure = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -76,6 +80,12 @@ fn main() -> AppExit {
             check = true;
         } else if argument == "--inspect" {
             inspect = true;
+        } else if argument == "--live" {
+            live = arguments.next().and_then(|days| days.parse::<f32>().ok()).filter(|&days| days > 0.0);
+            if live.is_none() {
+                eprintln!("--live needs a number of days, such as 20");
+                return AppExit::error();
+            }
         } else if argument == "--measure" {
             let size = arguments.next().unwrap_or_default();
             let mut sides = size.split('x').filter_map(|side| side.parse().ok());
@@ -132,12 +142,16 @@ fn main() -> AppExit {
     let preview = preview || measure.is_some();
     let no_window =
         WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() };
-    if inspect {
+    if inspect || live.is_some() {
         // Nothing is drawn, so it needs no graphics card.
         let blind = WgpuSettings { backends: None, ..default() };
         let render = RenderPlugin { render_creation: blind.into(), ..default() };
         app.add_plugins(plugins.set(no_window).set(render).disable::<WinitPlugin>());
-        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)));
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(if live.is_some() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(16)
+        }));
     } else if preview {
         app.add_plugins(plugins.set(no_window).disable::<WinitPlugin>());
     } else {
@@ -161,10 +175,19 @@ fn main() -> AppExit {
         tide::TidePlugin,
         world::WorldPlugin(path),
     ));
-    if !inspect {
+    if !inspect && live.is_none() {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
-    app.add_plugins((habits::HabitPlugin, touch::TouchPlugin, upscale::UpscalePlugin));
+    app.add_plugins((
+        follow::FollowPlugin,
+        habits::HabitPlugin,
+        life::LifePlugin,
+        touch::TouchPlugin,
+        upscale::UpscalePlugin,
+    ));
+    if let Some(days) = live {
+        app.add_plugins(life::TrialPlugin { days });
+    }
     if preview {
         app.add_plugins(preview::PreviewPlugin { measure });
     }
