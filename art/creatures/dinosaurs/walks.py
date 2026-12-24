@@ -566,8 +566,12 @@ def theropod(name, kind):
 
 # A four-legged walk as heavy animals walk it: left hind, left fore, right
 # hind, right fore, with three feet down nearly all the time. Hips and shoulders
-# rise, lean and turn each with their own legs, so the back is never stiff.
-QUAD = dict(duty=0.74, lift=0.13, bob=0.016, sway=0.035, roll=2.5, yaw=3.5)
+# rise, lean and turn each with their own legs, so the back is never stiff. The
+# middle of the back bends with them (`flex`), the neck dips as a fore foot takes
+# the weight (`work`) and swings (`swing`), and a wave runs down the tail, to the
+# sides (`wag`) and up and down (`wave`), each joint `lag` of a round later.
+QUAD = dict(duty=0.74, lift=0.17, bob=0.032, sway=0.06, roll=5.0, yaw=6.0,
+            flex=4.0, work=5.0, swing=7.0, wag=3.8, wave=1.6, lag=0.08, push=32)
 QUADRUPEDS = {
     "triceratops": dict(
         QUAD, seconds=2.4, stride=0.133, pelvis="pelvis", waist="spine", chest="chest", neck=["neck"],
@@ -575,7 +579,8 @@ QUADRUPEDS = {
         legs=[("thigh.L", "shin.L", "foot.L", 0.0), ("upperarm.L", "forearm.L", "hand.L", 0.25),
               ("thigh.R", "shin.R", "foot.R", 0.5), ("upperarm.R", "forearm.R", "hand.R", 0.75)]),
     "argentinosaurus": dict(
-        QUAD, seconds=4.0, stride=0.092, bob=0.012, yaw=2.5, pelvis="Bone", waist="Bone.001", chest="Bone.002",
+        QUAD, seconds=4.0, stride=0.092, lift=0.16, bob=0.022, sway=0.05, roll=4.0, yaw=4.5,
+        flex=3.0, work=6.0, swing=9.0, wag=2.4, wave=0.9, lag=0.06, pelvis="Bone", waist="Bone.001", chest="Bone.002",
         neck=[f"Bone.{i:03}" for i in range(3, 11)], head="Bone.011",
         tail=["Bone.012"] + [f"Bone.{i:03}" for i in range(14, 22)],
         legs=[("Bone.l.004", "Bone.l.005", "Bone.l.006", 0.0), ("Bone.l", "Bone.l.001", "Bone.l.002", 0.25),
@@ -651,20 +656,28 @@ def quadruped(name, kind):
             # The shoulders do their own, and ride up and down on the waist.
             apart = where[chest][2] - where[pelvis][2]
             pitch = -math.degrees((front_bob - bob) / apart)
-            turn(turns, places, waist, rolled(pitch, X))
-            turn(turns, places, chest, times(rolled(front_yaw - yaw, Y), rolled(front_roll - roll, Z)))
+            # The back bends to the side as the hind legs pass under it.
+            flex = kind["flex"] * math.sin(2 * math.pi * (t - duty / 2))
+            turn(turns, places, waist, times(rolled(flex, Y), rolled(pitch, X)))
+            turn(turns, places, chest, times(rolled(front_yaw - yaw - flex, Y), rolled(front_roll - roll, Z)))
+            # A fore foot lands at 0.25 and 0.75: the head goes on down after it.
             neck = [model.joint(bone) for bone in kind["neck"]]
-            for bone in neck:
+            for j, bone in enumerate(neck):
+                late = 0.35 + 0.1 * j / len(neck)
+                dip = kind["work"] * math.cos(4 * math.pi * (t - late))
+                swing = kind["swing"] * math.cos(2 * math.pi * (t - late))
                 turn(turns, places, bone, times(
-                    rolled(-0.8 * front_yaw / len(neck), Y),
-                    times(rolled(-front_roll / len(neck), Z), rolled(-0.6 * pitch / len(neck), X))))
-            turn(turns, places, model.joint(kind["head"]),
-                 rolled(-0.4 * pitch + 1.2 * math.cos(4 * math.pi * (t - 0.12)), X))
+                    rolled((-0.8 * front_yaw + swing) / len(neck), Y),
+                    times(rolled(-front_roll / len(neck), Z), rolled((dip - 0.6 * pitch) / len(neck), X))))
+            # The head gives back a part of it, so the eyes don't go all the way.
+            turn(turns, places, model.joint(kind["head"]), times(
+                rolled(-0.6 * kind["swing"] * math.cos(2 * math.pi * (t - 0.45)), Y),
+                rolled(-0.4 * pitch - 0.5 * kind["work"] * math.cos(4 * math.pi * (t - 0.45)), X)))
             for k, bone in enumerate(kind["tail"]):
-                lag = 0.045 * k
+                lag = kind["lag"] * k
                 turn(turns, places, model.joint(bone), times(
-                    rolled(0.45 * kind["yaw"] * math.cos(2 * math.pi * (t - lag)), Y),
-                    rolled(0.4 * math.cos(4 * math.pi * (t - duty / 2 - lag)), X)))
+                    rolled(kind["wag"] * math.cos(2 * math.pi * (t - lag)), Y),
+                    rolled(kind["wave"] * math.cos(4 * math.pi * (t - duty / 2 - lag)), X)))
 
             now = []
             for one_leg in legs:
@@ -673,12 +686,12 @@ def quadruped(name, kind):
                 if part < duty:
                     u = part / duty
                     ahead, up = half - 2 * half * u, 0.0
-                    heel = along(u, [(0, -3), (0.12, 0), (0.7, 0), (1.0, 24)])
+                    heel = along(u, [(0, -3), (0.12, 0), (0.7, 0), (1.0, kind["push"])])
                 else:
                     u = (part - duty) / (1 - duty)
                     ahead = -half + 2 * half * u * u * (3 - 2 * u)
                     up = height * math.sin(math.pi * u) ** 1.2
-                    heel = along(u, [(0, 24), (0.35, 34), (0.8, -8), (1.0, -3)])
+                    heel = along(u, [(0, kind["push"]), (0.35, kind["push"] + 10), (0.8, -8), (1.0, -3)])
                 lean = rolled(heel, X)
                 goal = one_leg["toe"] + [0.0, up, ahead] - spin(lean, one_leg["toe"] - where[ankle])
                 short = max(short, bend(model, turns, places, hip, knee, ankle, goal, one_leg["pole"]))
