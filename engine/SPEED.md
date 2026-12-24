@@ -180,6 +180,10 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   leaves: no difference.
 - **A ground that leaves out what moss covers,** and patterns that hardly show: no
   difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+- **Fewer and larger drops** in light quality, with the same water: half as many
+  saved 0.16 ms of 7, no more than the times vary by. A quarter as many saved 0.3,
+  and the fall looked streaky. The pool itself hardly costs anything (0.1 ms), so
+  a coarser one is not worth it either.
 - **Leaving out the finest level of the surface pictures** in light quality: it
   would free 89 of 130 MB in the forest, but the card's memory went from 802 to
   797 MB and the time stayed the same. The pictures would also have to be read
@@ -221,7 +225,9 @@ In the forest at 1920x1080, of 10.4 ms, by leaving one kind out at a time:
 
 In light quality moss still takes 2.2 ms, the fog machine 0.6 and the old tree
 nothing that can be measured. So lighter flowers would hardly help, and lighter moss
-would.
+would. It needs no new model: when its simpler versions took over at half the
+distance, it had 102,000 triangles and the picture took 0.9 ms less of 7.4 in normal
+quality, with no difference to be seen, even close up. That is tried, not built in.
 
 ### Smooth edges on what moves
 
