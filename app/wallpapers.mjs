@@ -4,16 +4,13 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
 const TABLES = `
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
   CREATE TABLE IF NOT EXISTS wallpapers (
     file        TEXT PRIMARY KEY,           -- in the scenes folder
     name        TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
-    maker       TEXT NOT NULL DEFAULT '',   -- claude, chatgpt, or nothing if it came with the app
+    maker       TEXT NOT NULL DEFAULT '',   -- the assistant that made it, or nothing if it came with the app
     words       TEXT NOT NULL DEFAULT '',   -- what the person asked for
     lamp        TEXT NOT NULL DEFAULT '',   -- colour of its first light
     sky         TEXT NOT NULL DEFAULT '[]', -- colours to show until there is a picture
@@ -42,8 +39,7 @@ const VERSIONS = 50;
 
 const color = (value) => (/^#[0-9a-f]{6}$/i.test(value ?? "") ? value : "");
 
-export function openWallpapers({ database, scenes, starters }) {
-  const db = new DatabaseSync(database);
+export function openWallpapers({ db, scenes, starters }) {
   db.exec(TABLES);
   const statements = new Map();
   const sql = (text) => statements.get(text) ?? statements.set(text, db.prepare(text)).get(text);
@@ -138,6 +134,5 @@ export function openWallpapers({ database, scenes, starters }) {
         return last?.scene;
       },
     },
-    close: () => db.close(),
   };
 }

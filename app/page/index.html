@@ -51,26 +51,23 @@
       <p id="origin"></p>
     </header>
 
-    <form id="ask">
-      <h2><label for="words">Describe a change, or a new wallpaper</label></h2>
-      <textarea id="words" rows="4" maxlength="6000" placeholder="Add a small red frog on the log, and make the light warmer"></textarea>
-      <fieldset id="makers">
-        <legend>Made by</legend>
-        <label><input type="radio" name="ai" value="claude"><span><b>Claude</b><small></small></span></label>
-        <label><input type="radio" name="ai" value="chatgpt"><span><b>ChatGPT</b><small></small></span></label>
-      </fieldset>
-      <p id="connect-help" hidden><span></span> <button type="button" id="connect" class="plain">Check again</button></p>
-      <div class="buttons" id="ready">
-        <button type="submit" id="change" class="lit">Change this one</button>
-        <button type="button" id="create">Make a new one</button>
-      </div>
-      <div class="buttons" id="working" hidden>
-        <p id="step" role="status"></p>
-        <button type="button" id="stop">Stop</button>
-      </div>
-      <p id="outcome" role="status" hidden></p>
-      <button type="button" id="undo" class="plain" hidden>Undo the last change</button>
-    </form>
+    <section id="assistant">
+      <h2 id="connected"></h2>
+      <p id="connect-help"></p>
+      <ul id="log" aria-label="What was done last"></ul>
+      <button type="button" id="undo" hidden>Undo the last change</button>
+      <details id="connect">
+        <summary><svg><use href="#right"/></svg>How to connect</summary>
+        <div class="modes" id="programs" role="group" aria-label="Which program">
+          <button type="button" data-program="desktop">Claude app</button>
+          <button type="button" data-program="code">Claude Code</button>
+          <button type="button" data-program="chatgpt">ChatGPT</button>
+        </div>
+        <p id="how"></p>
+        <pre id="command" tabindex="0"></pre>
+        <button type="button" id="copy">Copy</button>
+      </details>
+    </section>
 
     <section id="things">
       <div class="heading">
@@ -95,22 +92,32 @@
 
 <div id="gallery" role="dialog" aria-modal="true" aria-labelledby="gallery-title" hidden>
   <div class="top">
-    <h1 id="gallery-title">Gallery</h1>
-    <input type="search" id="search" placeholder="Search" aria-label="Search the wallpapers">
-    <div class="modes" id="filters" role="group" aria-label="Which wallpapers">
-      <button type="button" data-filter="all" aria-pressed="true">All</button>
-      <button type="button" data-filter="favourites" aria-pressed="false">Favourites</button>
-      <button type="button" data-filter="removed" aria-pressed="false" hidden>Removed</button>
+    <div id="shelves" role="tablist" aria-label="Gallery">
+      <button type="button" role="tab" data-shelf="wallpapers" id="gallery-title">Wallpapers</button>
+      <button type="button" role="tab" data-shelf="assets">Assets</button>
+      <button type="button" role="tab" data-shelf="skills">Skills</button>
     </div>
+    <input type="search" id="search" placeholder="Search" aria-label="Search the gallery">
     <button type="button" id="close-gallery" class="round" title="Close the gallery"><svg><use href="#close"/></svg></button>
   </div>
-  <ul id="wallpapers"></ul>
+  <div class="modes" id="filters" role="group" aria-label="Which ones"></div>
+  <ul id="cards"></ul>
   <p id="empty" hidden></p>
   <footer>
     <button type="button" id="show-credits" class="plain" aria-expanded="false" aria-controls="credits">Who made the animals</button>
     <ul id="credits" hidden></ul>
   </footer>
 </div>
+
+<aside id="asset" role="dialog" aria-modal="true" aria-labelledby="asset-name" hidden>
+  <button type="button" id="close-asset" class="round" title="Close"><svg><use href="#close"/></svg></button>
+  <img id="asset-picture" alt="">
+  <h2 id="asset-name"></h2>
+  <p id="asset-what"></p>
+  <dl id="asset-facts"></dl>
+  <p id="asset-stays"></p>
+  <button type="button" id="asset-remove">Remove</button>
+</aside>
 
 <div id="toast" role="status" hidden><span></span><button type="button" class="plain">Undo</button></div>
 </body>

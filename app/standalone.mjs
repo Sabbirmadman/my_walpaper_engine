@@ -3,34 +3,47 @@
 //
 //   node standalone.mjs ENGINE RESOURCES
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { homeFolder } from "./home.mjs";
 import { createApp } from "./server.mjs";
 
 const [engine, resources] = process.argv.slice(2).map((name) => path.resolve(name));
-const { HOME, LOCALAPPDATA, XDG_DATA_HOME } = process.env;
-const places = {
-  darwin: () => path.join(HOME, "Library/Application Support"),
-  win32: () => LOCALAPPDATA,
-  linux: () => XDG_DATA_HOME || path.join(HOME, ".local/share"),
-};
-// Everything a person makes stays here when the app is replaced by a newer one.
-const home = process.env.TERRARIUM_HOME || path.join(places[process.platform](), "Terrarium");
-const scenes = path.join(home, "scenes");
-mkdirSync(scenes, { recursive: true });
+const home = homeFolder();
+mkdirSync(home, { recursive: true });
+for (const guide of ["SCENES.md", "ANIMALS.md"]) cpSync(path.join(resources, guide), path.join(home, guide));
 
-// The app may have been moved since the last time.
-for (const name of ["assets", "SCENES.md"]) {
-  const link = path.join(home, name);
-  if (lstatSync(link, { throwIfNoEntry: false })) rmSync(link, { recursive: lstatSync(link).isDirectory() });
-  const from = path.join(resources, name);
-  if (name === "assets") symlinkSync(from, link, "junction");
-  else cpSync(from, link);
+// What came with the app before, so that what a person removed stays away.
+const list = path.join(home, "came-with-app.json");
+const before = new Set(existsSync(list) ? JSON.parse(readFileSync(list, "utf8")) : []);
+const now = ["scenes", "assets", "skills"].flatMap((folder) =>
+  readdirSync(path.join(resources, folder), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .map((entry) => path.relative(resources, path.join(entry.parentPath, entry.name))),
+);
+const WORDS = path.join("assets", "models.json");
+for (const name of now) {
+  const [from, to] = [path.join(resources, name), path.join(home, name)];
+  const there = lstatSync(to, { throwIfNoEntry: false });
+  if (name === WORDS && there) {
+    // The person's own words stay, and what is new gets those of the app.
+    const [own, ours] = [to, from].map((file) => JSON.parse(readFileSync(file, "utf8")));
+    const known = new Set(own.map((entry) => entry.file));
+    const more = ours.filter((entry) => !known.has(entry.file));
+    if (more.length) writeFileSync(to, `[\n${[...own, ...more].map((entry) => `  ${JSON.stringify(entry)}`).join(",\n")}\n]\n`);
+  } else if (there?.isSymbolicLink()) {
+    // The app may have been moved since the last time.
+    rmSync(to);
+    symlinkSync(from, to);
+  } else if (!there && !before.has(name)) {
+    mkdirSync(path.dirname(to), { recursive: true });
+    // Large files are only linked. All others can be changed.
+    if (name.startsWith("assets") && name !== WORDS && process.platform !== "win32") symlinkSync(from, to);
+    else cpSync(from, to);
+  }
 }
-for (const file of readdirSync(path.join(resources, "scenes"))) {
-  if (!existsSync(path.join(scenes, file))) cpSync(path.join(resources, "scenes", file), path.join(scenes, file));
-}
+writeFileSync(list, JSON.stringify([...new Set([...before, ...now])]));
 
 const app = await createApp({ root: home });
 app.start(engine);

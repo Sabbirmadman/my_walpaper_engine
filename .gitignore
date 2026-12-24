@@ -14,3 +14,4 @@ __pycache__/
 
 # The app's database, when it runs from this folder
 /engine/wallpapers.db*
+/engine/removed/

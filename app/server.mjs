@@ -1,19 +1,33 @@
-// The app itself: runs the engine, keeps the wallpapers, and serves the page
-// that shows them. Only this computer's own pages may use it.
+// The app itself: runs the engine, keeps the wallpapers, assets and skills, and
+// serves the page that shows them. Only this computer's own pages may use it,
+// and assistants through connect.mjs.
 
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
-import { createDescriber } from "../tools/describe.mjs";
+import { openAssets } from "./assets.mjs";
 import { createEngine } from "./engine.mjs";
+import { createFiles } from "./files.mjs";
+import { addressFile } from "./home.mjs";
+import { listSkills, readSkill } from "./skills.mjs";
+import { createStudio } from "./studio.mjs";
 import { thingsIn, without } from "./things.mjs";
+import { TOOLS } from "./tools.mjs";
 import { openWallpapers } from "./wallpapers.mjs";
+import { createWork } from "./work.mjs";
 
 const FIRST = "forest-pool.json";
 const LARGEST_PICTURE = 2_000_000;
+const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 /** Pictures of the last scene that can still be on their way when it changes. */
 const LATE = 8;
+/** What assistants did last, for the page. */
+const LOG = 5;
+/** After an assistant's last change, more are expected for so long. */
+const MORE_COMING = 60_000;
 const PAGE = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
@@ -32,7 +46,7 @@ function credits() {
 /** Copies left behind by an app that was closed abruptly. */
 function clearOldCopies(folder) {
   for (const file of readdirSync(folder)) {
-    const owner = file.match(/^shown-(\d+)\.json/)?.[1];
+    const owner = file.match(/^(?:shown|studio)-(\d+)[-.]/)?.[1];
     if (!owner) continue;
     try {
       process.kill(Number(owner), 0); // Only asks whether it is there.
@@ -42,25 +56,32 @@ function clearOldCopies(folder) {
   }
 }
 
+/** How an assistant is called, from what its program calls itself. */
+function called(name) {
+  if (/claude/i.test(name)) return "Claude";
+  if (/chatgpt|codex|openai/i.test(name)) return "ChatGPT";
+  return name.replace(/[^\p{L}\p{N} .-]/gu, "").slice(0, 40).trim() || "An assistant";
+}
+
 /**
- * `root` holds the scenes, assets and the database. Nothing is drawn until
- * `start(binary)` is called with the engine.
+ * `root` holds the scenes, assets, skills and the database. Nothing is drawn
+ * until `start(binary)` is called with the engine.
  */
 export function createApp({ root, port = 0 }) {
   const scenes = path.join(root, "scenes");
   const folder = path.join(root, "target", "live");
+  const starters = path.join(import.meta.dirname, "starters");
   mkdirSync(folder, { recursive: true });
-  const wallpapers = openWallpapers({
-    database: path.join(root, "wallpapers.db"),
-    scenes,
-    starters: path.join(import.meta.dirname, "starters"),
-  });
+  const db = new DatabaseSync(path.join(root, "wallpapers.db"));
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  const files = createFiles({ root });
+  const wallpapers = openWallpapers({ db, scenes, starters });
   wallpapers.sync();
 
   const viewers = new Set();
   const listeners = new Set();
   // `opening` lasts until the first picture of the wallpaper that was picked.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, build: null, check: null };
+  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, build: null, check: null, drawn: 0 };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
@@ -68,6 +89,15 @@ export function createApp({ root, port = 0 }) {
   let told = "";
   let late = 0;
   let lastPicture = null;
+  // Whether the last picture shows the scene as it is now.
+  let settled = false;
+
+  // The assistants that are connected, and what they did last.
+  const assistants = new Map();
+  const token = randomBytes(24).toString("base64url");
+  let log = [];
+  let logged = 0;
+  let making = null;
 
   // The engine draws a copy of the open scene, without what is switched off.
   const shown = path.join(folder, `shown-${process.pid}.json`);
@@ -78,8 +108,10 @@ export function createApp({ root, port = 0 }) {
 
   // --- What the page is told ---
 
-  const news = () => `data: ${JSON.stringify({ ...state, tools, work: describer.state(), wallpaper: about() })}\n\n`;
+  const news = () => `data: ${JSON.stringify({ ...state, tools, work: working(), wallpaper: about() })}\n\n`;
+  let closed = false;
   const tell = () => {
+    if (closed) return; // The database is gone by then.
     useTools();
     const message = news();
     for (const listener of listeners) listener.write(message);
@@ -88,13 +120,21 @@ export function createApp({ root, port = 0 }) {
     state = { ...state, status, detail };
     tell();
   }
+  function working() {
+    return {
+      assistants: [...new Set(assistants.values())],
+      connect: { program: process.execPath, options: [path.join(import.meta.dirname, "connect.mjs"), root] },
+      log,
+      undo: Boolean(file && wallpapers.history.has(file)),
+    };
+  }
   /** Tells the engine which tools to show, if that has changed. */
   function useTools(again = false) {
     const lines = [
       `grid ${editing && tools.grid ? "on" : "off"}`,
       `outline ${editing && tools.outline ? "all" : "off"}`,
       // Things get their place one after the other only while a scene is made.
-      `build ${editing && tools.steps && describer.state().busy ? "on" : "off"}`,
+      `build ${editing && tools.steps && making ? "on" : "off"}`,
     ].join("\n");
     if (lines === told && !again) return;
     told = lines;
@@ -121,6 +161,7 @@ export function createApp({ root, port = 0 }) {
     // In one go, so that it never reads half a file.
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
+    settled = false;
     state = { ...state, build: null, check: null };
   }
 
@@ -137,18 +178,19 @@ export function createApp({ root, port = 0 }) {
     tell();
   }
 
+  function look() {
+    wallpapers.sync();
+    try {
+      if (file && readFileSync(path.join(scenes, file), "utf8") !== text) present();
+    } catch {
+      // It was taken away; the engine keeps drawing the last version.
+    }
+    tell();
+  }
   let waiting;
-  watch(scenes, () => {
+  const watcher = watch(scenes, () => {
     clearTimeout(waiting);
-    waiting = setTimeout(() => {
-      wallpapers.sync();
-      try {
-        if (file && readFileSync(path.join(scenes, file), "utf8") !== text) present();
-      } catch {
-        // It was taken away; the engine keeps drawing the last version.
-      }
-      tell();
-    }, 120);
+    waiting = setTimeout(look, 120);
   });
 
   // --- The engine ---
@@ -183,11 +225,12 @@ export function createApp({ root, port = 0 }) {
       lastPicture = jpeg;
       // Skip pictures for a slow page rather than falling behind.
       for (const viewer of viewers) if (!viewer.writableNeedDrain) viewer.write(frame);
-      if (state.opening && late && --late === 0) {
-        state = { ...state, opening: false };
-        watched();
-        tell();
-      }
+      if (!late || --late > 0) return;
+      settled = true;
+      if (!state.opening) return;
+      state = { ...state, opening: false };
+      watched();
+      tell();
     },
   });
   const command = engine.command;
@@ -198,27 +241,53 @@ export function createApp({ root, port = 0 }) {
     engine.start(binary, done);
   }
 
-  // --- Claude and ChatGPT ---
+  // --- Assets, and what assistants do ---
 
-  const named = (whole) => path.basename(whole);
-  const describer = createDescriber({
-    root,
-    engine: engine.binary,
-    show(whole) {
-      if (path.dirname(whole) === scenes) open(named(whole));
-      else command(`open ${whole}`); // A scene that is still being made.
-    },
-    current: () => path.join(scenes, file ?? ""),
-    view: () => lastPicture,
-    tell,
-    made: (whole, ai, words) => wallpapers.made(named(whole), ai, words),
-    history: {
-      has: (whole) => wallpapers.history.has(named(whole)),
-      push: (whole, ...rest) => wallpapers.history.push(named(whole), ...rest),
-      pop: (whole) => wallpapers.history.pop(named(whole)),
-    },
-    hidden: () => wallpapers.one(file)?.hidden ?? [],
+  function drew() {
+    state = { ...state, drawn: state.drawn + 1 }; // The gallery looks again then.
+    tell();
+  }
+  const studio = createStudio({ root, engine: engine.binary });
+  const assets = openAssets({ db, root, starters: path.join(starters, "assets"), studio, changed: drew });
+  const work = createWork({
+    root, wallpapers, assets, files, studio, open,
+    current: () => file,
+    view: () => (settled && viewers.size && !state.build && !(editing && (tools.grid || tools.outline)) ? lastPicture : null),
   });
+  const readScenes = () => wallpapers.all().flatMap(({ file, name }) => {
+    try {
+      return [{ name, scene: JSON.parse(readFileSync(path.join(scenes, file), "utf8")) }];
+    } catch {
+      return [];
+    }
+  });
+
+  /** Runs a tool, and says on the page who does what. */
+  async function use(who, { name, about = {} }) {
+    const { title, annotations } = TOOLS.find((tool) => tool.name === name) ?? {};
+    const entry = { id: ++logged, who, title: title ?? name, about: String(about.words || about.file || about.path || about.name || about.from || "").slice(0, 160), state: "running" };
+    log = [entry, ...log].slice(0, LOG);
+    if (title && !annotations.readOnlyHint) {
+      clearTimeout(making);
+      making = setTimeout(() => {
+        making = null;
+        tell();
+      }, MORE_COMING);
+    }
+    tell();
+    const finish = (change) => {
+      log = log.map((one) => (one.id === entry.id ? { ...one, ...change } : one));
+      look();
+    };
+    try {
+      const answer = await work.run(name, about, who);
+      finish({ state: "done" });
+      return answer;
+    } catch (error) {
+      finish({ state: "failed" });
+      return { content: [{ type: "text", text: error.message }], isError: true };
+    }
+  }
 
   // --- The page and its requests ---
 
@@ -235,16 +304,10 @@ export function createApp({ root, port = 0 }) {
       wallpapers.hide(file, [...hidden]);
       present();
     },
-    "/describe": ({ ai, fresh, words }) => {
-      if (!["claude", "chatgpt"].includes(ai)) throw new Error("Choose Claude or ChatGPT.");
-      if (typeof words !== "string" || !words.trim()) throw new Error("Describe what you want first.");
-      if (!engine.binary()) throw new Error("The engine is still starting.");
-      if (describer.state().busy) throw new Error("It is still working on the last one.");
-      describer.run({ ai, fresh: fresh === true, words: words.trim().slice(0, 6000) }).catch((error) => console.log(error.message));
+    "/undo": () => {
+      const before = file && wallpapers.history.pop(file);
+      if (before) files.write(`scenes/${file}`, before);
     },
-    "/connect": () => describer.connect(),
-    "/stop": () => describer.stop(),
-    "/undo": () => describer.undo(),
     "/tools": (wanted) => {
       if (typeof wanted.editing === "boolean") editing = wanted.editing;
       for (const name of Object.keys(tools)) if (typeof wanted[name] === "boolean") tools = { ...tools, [name]: wanted[name] };
@@ -256,6 +319,25 @@ export function createApp({ root, port = 0 }) {
       if (!Array.isArray(lines)) throw new Error("Nothing to do.");
       for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
     },
+    "/file/remove": async ({ path: name }) => {
+      // The same rules as for an assistant: what is used stays.
+      await work.run("remove_file", { path: name }, "");
+    },
+    "/file/restore": ({ path: name }) => files.restore(name),
+  };
+
+  /** What the page asks for. */
+  const lists = {
+    "/wallpapers": () => {
+      wallpapers.sync();
+      return wallpapers.all();
+    },
+    "/assets": () => {
+      assets.drawMissing();
+      return assets.all(readScenes());
+    },
+    "/skills": () => listSkills(root).map((skill) => ({ ...skill, text: readSkill(files.read(`skills/${skill.name}/SKILL.md`).text).text })),
+    "/credits": credits,
   };
 
   function known(name) {
@@ -281,11 +363,24 @@ export function createApp({ root, port = 0 }) {
     const host = request.headers.host ?? "";
     if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host) || (origin && origin !== host)) return response.writeHead(403).end();
     const answer = (code, type, data) => response.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store" }).end(data);
+    const json = (data) => answer(200, "application/json", JSON.stringify(data));
     const url = new URL(request.url, "http://localhost");
     const post = request.method === "POST";
     try {
-      if (post && Object.hasOwn(actions, url.pathname)) {
-        actions[url.pathname](JSON.parse((await body(request, 40_000)).toString() || "{}"));
+      if (url.pathname === "/tool" || url.pathname === "/connected") {
+        // Only for the bridge, which reads the key from this person's own folder.
+        if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end();
+        const who = called(decodeURIComponent(request.headers["x-assistant"] ?? ""));
+        if (url.pathname === "/tool") return json(await use(who, JSON.parse((await body(request, LARGEST_WORK)).toString())));
+        response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" }).flushHeaders();
+        assistants.set(response, who);
+        response.on("close", () => {
+          assistants.delete(response);
+          tell();
+        });
+        tell();
+      } else if (post && Object.hasOwn(actions, url.pathname)) {
+        await actions[url.pathname](JSON.parse((await body(request, 40_000)).toString() || "{}"));
         response.writeHead(204).end();
         if (url.pathname !== "/input") tell();
       } else if (url.pathname === "/picture") {
@@ -302,14 +397,15 @@ export function createApp({ root, port = 0 }) {
         else response.writeHead(404).end();
       } else if (post) {
         response.writeHead(404).end();
+      } else if (url.pathname === "/asset-picture") {
+        const picture = assets.picture(url.searchParams.get("file"));
+        if (picture) answer(200, picture[0] === 0x89 ? "image/png" : "image/jpeg", picture);
+        else response.writeHead(404).end();
       } else if (Object.hasOwn(PAGE, url.pathname)) {
         const [name, type] = PAGE[url.pathname];
         answer(200, type, readFileSync(path.join(import.meta.dirname, "page", name)));
-      } else if (url.pathname === "/wallpapers") {
-        wallpapers.sync();
-        answer(200, "application/json", JSON.stringify(wallpapers.all()));
-      } else if (url.pathname === "/credits") {
-        answer(200, "application/json", JSON.stringify(credits()));
+      } else if (Object.hasOwn(lists, url.pathname)) {
+        json(lists[url.pathname]());
       } else if (url.pathname === "/frames") {
         response.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
         response.flushHeaders();
@@ -337,17 +433,28 @@ export function createApp({ root, port = 0 }) {
     }
   });
 
+  const place = addressFile(root);
   function close() {
-    describer.stop();
+    if (closed) return;
+    closed = true;
+    watcher.close();
+    clearTimeout(waiting);
+    clearTimeout(making);
+    studio.close();
     engine.close();
     rmSync(shown, { force: true });
-    wallpapers.close();
+    // Another copy may have been opened since.
+    if (existsSync(place) && readFileSync(place, "utf8").includes(token)) rmSync(place);
+    db.close();
   }
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);
     server.listen(port, "127.0.0.1", () => {
-      resolve({ start, report, close, url: `http://localhost:${server.address().port}` });
+      const url = `http://localhost:${server.address().port}`;
+      rmSync(place, { force: true });
+      writeFileSync(place, JSON.stringify({ url, token, pid: process.pid }), { mode: 0o600 });
+      resolve({ start, report, close, url });
     });
   });
 }

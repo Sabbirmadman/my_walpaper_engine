@@ -5,12 +5,14 @@
 const byId = (id) => document.getElementById(id);
 const canvas = byId("picture");
 const poster = byId("poster");
-const words = byId("words");
 const paint = canvas.getContext("2d", { alpha: false });
 
 let state = {}; // The latest from the server.
 let mode = "view";
 let list = []; // Every wallpaper, for the gallery and the arrows.
+let assets = [];
+let skills = [];
+let shelf = "wallpapers"; // What the gallery shows.
 let filter = "all";
 let turned = false; // Whether the person has moved the view since it was opened.
 
@@ -42,6 +44,7 @@ function icon(name) {
 }
 
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+const day = (time) => new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 const pictureOf = (wallpaper) => `/picture?file=${encodeURIComponent(wallpaper.file)}&v=${wallpaper.pictured}`;
 /** Its sky, until there is a picture. */
 const skyOf = ({ sky }) => (sky.length > 1 ? `linear-gradient(${sky.join(", ")})` : (sky[0] ?? ""));
@@ -106,7 +109,8 @@ function showPoster() {
       posterFor = wallpaper.file;
       poster.style.background = skyOf(wallpaper);
       if (wallpaper.hasPicture) poster.src = pictureOf(wallpaper);
-      else poster.removeAttribute("src");
+      // Without any, some browsers draw a frame for a missing picture.
+      else poster.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
     }
     poster.hidden = false;
     poster.classList.remove("gone");
@@ -120,9 +124,9 @@ function showPoster() {
 let taking = null;
 let takingFor = "";
 function takePicture() {
-  const { wallpaper, opening, status, problem, work, tools, build } = state;
+  const { wallpaper, opening, status, problem, tools, build } = state;
   const clean = !picked && !build && !(mode === "edit" && (tools.grid || tools.outline));
-  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && !work.busy && status === "running" && stream;
+  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && status === "running" && stream;
   const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
   if (which === takingFor) return;
   takingFor = which;
@@ -241,6 +245,7 @@ byId("next").onclick = () => step(1);
 byId("favourite").onclick = () => favourite(state.wallpaper);
 
 addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !byId("asset").hidden) return closeAsset();
   if (event.key === "Escape" && !byId("gallery").hidden) return closeGallery();
   if (event.target.matches("input, textarea") || event.metaKey || event.ctrlKey || event.altKey || !byId("gallery").hidden) return;
   if (event.key === "g") openGallery();
@@ -254,59 +259,53 @@ addEventListener("keydown", (event) => {
 
 // --- Edit ---
 
-let chosen = false; // Whether the person has picked Claude or ChatGPT.
-const makers = [...document.querySelectorAll("#makers input")];
-for (const input of makers) input.onchange = () => ((chosen = true), showWork());
-
-const CONNECTION = { ready: "Signed in", found: "Installed", "signed out": "Signed out", missing: "Not installed" };
-const HELP = {
-  claude: { missing: "To use Claude, install Claude Code on this computer and sign in there." },
-  chatgpt: {
-    missing: "To use ChatGPT, install the ChatGPT app or Codex on this computer and sign in there.",
-    "signed out": "Sign in to the ChatGPT app or Codex on this computer first.",
-  },
+let program = "desktop";
+const quoted = (text) => (/^[\w./:@-]+$/.test(text) ? text : `"${text}"`);
+/** What to paste where, for each program that can be connected. */
+const CONNECT = {
+  code: ({ program, options }) => ["Paste this into a terminal once. After that, every new conversation has the tools.",
+    `claude mcp add --scope user terrarium -- ${[program, ...options].map(quoted).join(" ")}`],
+  desktop: ({ program, options }) => ["In the Claude app, open Settings, Developer, Edit Config. Put this in the file and open the app again.",
+    JSON.stringify({ mcpServers: { terrarium: { command: program, args: options } } }, null, 2)],
+  chatgpt: ({ program, options }) => ["Paste this into a terminal once. It needs Codex, which comes with the ChatGPT app.",
+    `codex mcp add terrarium -- ${[program, ...options].map(quoted).join(" ")}`],
 };
-const usable = (ai) => ["ready", "found"].includes(state.work[ai]);
 
+let drawnWork = "";
 function showWork() {
-  const { work } = state;
-  for (const input of makers) {
-    const there = usable(input.value);
-    input.disabled = !there;
-    input.nextElementSibling.classList.toggle("there", there);
-    input.nextElementSibling.querySelector("small").textContent = CONNECTION[work[input.value]];
-  }
-  if (!chosen || !usable(makers.find((input) => input.checked)?.value)) {
-    for (const input of makers) input.checked = input === makers.find((other) => usable(other.value));
-  }
-  const help = makers.map((input) => HELP[input.value][work[input.value]]).filter(Boolean);
-  byId("connect-help").hidden = !help.length;
-  byId("connect-help").firstElementChild.textContent = help.join(" ");
-  const nobody = !makers.some((input) => usable(input.value));
-  byId("change").disabled = byId("create").disabled = nobody;
-  byId("ready").hidden = work.busy;
-  byId("working").hidden = !work.busy;
-  byId("step").textContent = work.step;
-  const outcome = byId("outcome");
-  outcome.hidden = work.busy || !(work.error || work.note);
-  outcome.textContent = work.error || work.note;
-  outcome.className = work.error ? "wrong" : "";
-  byId("undo").hidden = work.busy || !work.undo;
+  const { assistants, connect, log, undo } = state.work;
+  const now = JSON.stringify([state.work, program]);
+  if (now === drawnWork) return;
+  drawnWork = now;
+  const there = assistants.length > 0;
+  byId("connected").textContent = there ? `${assistants.join(" and ")} ${assistants.length > 1 ? "are" : "is"} connected` : "No assistant is connected";
+  byId("connected").classList.toggle("there", there);
+  byId("connect-help").textContent = there
+    ? "Ask for what you want in its own window, such as “add a small red frog on the log”. You see it here as it happens."
+    : "Claude or ChatGPT can make and change wallpapers here, with tools for scenes, assets, files and skills.";
+  byId("log").replaceChildren(...log.map(({ who, title, about, state }) =>
+    make("li", { className: state }, make("span", {}, title), make("small", {}, state === "failed" ? "It did not work" : about || who))));
+  byId("undo").hidden = !undo;
+  const [how, command] = CONNECT[program](connect);
+  byId("how").textContent = how;
+  byId("command").textContent = command;
+  for (const button of byId("programs").children) button.setAttribute("aria-pressed", button.dataset.program === program);
 }
-
-async function describe(fresh) {
-  if (!words.value.trim()) return words.focus();
-  const ai = makers.find((input) => input.checked)?.value;
-  if (await tell("/describe", { ai, fresh, words: words.value })) words.value = "";
-}
-byId("ask").onsubmit = (event) => {
-  event.preventDefault();
-  describe(false);
+byId("programs").onclick = ({ target }) => {
+  if (!target.dataset.program) return;
+  program = target.dataset.program;
+  showWork();
 };
-byId("create").onclick = () => describe(true);
-byId("stop").onclick = () => tell("/stop");
+byId("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(byId("command").textContent);
+    toast("Copied.");
+  } catch {
+    getSelection().selectAllChildren(byId("command"));
+    toast("Press Command C to copy it.");
+  }
+};
 byId("undo").onclick = () => tell("/undo");
-byId("connect").onclick = () => tell("/connect");
 
 let drawnThings = "";
 const unfolded = new Set();
@@ -388,9 +387,13 @@ byId("replay").onclick = () => tell("/replay");
 
 // --- Gallery ---
 
+const get = async (what) => (await fetch(what)).json();
 async function refresh() {
-  list = await (await fetch("/wallpapers")).json();
-  if (!byId("gallery").hidden) showGallery();
+  list = await get("/wallpapers");
+  if (byId("gallery").hidden) return;
+  if (shelf === "assets") assets = await get("/assets");
+  if (shelf === "skills") skills = await get("/skills");
+  showGallery();
 }
 
 function open(wallpaper) {
@@ -410,9 +413,9 @@ async function remove(wallpaper, on) {
 }
 
 function originOf({ maker, made }) {
-  const who = { claude: "Made by Claude", chatgpt: "Made by ChatGPT" }[maker];
-  const day = new Date(made).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
-  return who ? `${who} on ${day}` : "";
+  // Older ones were written down in small letters.
+  const who = { claude: "Claude", chatgpt: "ChatGPT" }[maker] ?? maker;
+  return who ? `Made by ${who} on ${day(made)}` : "";
 }
 
 function card(wallpaper) {
@@ -449,44 +452,135 @@ function card(wallpaper) {
   return item;
 }
 
+function newCard() {
+  const frame = make("span", { className: "frame" }, icon("plus"));
+  const start = make("button", { type: "button", className: "open" }, frame, make("h2", {}, "Make a new one"), make("p", {}, "Describe it to Claude or ChatGPT, and watch it being built here."));
+  start.onclick = () => {
+    closeGallery();
+    setMode("edit");
+    if (!state.work.assistants.length) byId("connect").open = true;
+  };
+  return make("li", { className: "card new" }, start);
+}
+
+const assetPicture = ({ file, pictured }) => `/asset-picture?file=${encodeURIComponent(file)}&v=${pictured}`;
+const seen = (asset) => asset.hasPicture || /^textures\/|\.(jpe?g|png)$/i.test(asset.file);
+function assetCard(asset) {
+  const frame = make("span", { className: "frame" });
+  if (seen(asset)) frame.append(make("img", { src: assetPicture(asset), alt: "", loading: "lazy" }));
+  const pick = make("button", { type: "button", className: "open" }, frame, make("h2", {}, capital(asset.name)), make("p", {}, asset.what || asset.kind));
+  pick.onclick = () => openAsset(asset);
+  return make("li", { className: "card" }, pick);
+}
+
+function skillCard({ name, description, text }) {
+  const title = make("div", {}, make("h2", {}, capital(name.replaceAll("-", " "))), make("p", {}, description));
+  return make("li", { className: "skill" }, make("details", {}, make("summary", {}, icon("right"), title), make("pre", {}, text)));
+}
+
+/** What each shelf holds, its filters, how one looks, and what to say if there is none. */
+const SHELVES = {
+  wallpapers: {
+    all: () => list,
+    filters: () => [["all", "All"], ["favourites", "Favourites"], ...(list.some((one) => one.removed) ? [["removed", "Removed"]] : [])],
+    fits: (one) => one.removed === (filter === "removed") && (filter !== "favourites" || one.favourite),
+    words: (one) => `${one.name} ${one.description} ${one.words}`,
+    card,
+    none: "No favourites yet. Press the heart on a wallpaper to keep it here.",
+  },
+  assets: {
+    all: () => assets,
+    filters: () => [["all", "All"], ...new Set(assets.map((one) => one.kind))].map((kind) => (Array.isArray(kind) ? kind : [kind, kind])),
+    fits: (one) => filter === "all" || one.kind === filter,
+    words: (one) => `${one.name} ${one.kind} ${one.what} ${one.file}`,
+    card: assetCard,
+    none: "Nothing here yet.",
+  },
+  skills: {
+    all: () => skills,
+    filters: () => [],
+    fits: () => true,
+    words: (one) => `${one.name} ${one.description} ${one.text}`,
+    card: skillCard,
+    none: "No skills yet. Assistants keep here what they learned and tested, so that the next one starts out knowing it.",
+  },
+};
+
 function showGallery() {
   const wanted = byId("search").value.trim().toLowerCase();
-  const removed = byId("filters").querySelector('[data-filter="removed"]');
-  removed.hidden = !list.some((wallpaper) => wallpaper.removed);
-  if (removed.hidden && filter === "removed") filter = "all";
-  for (const button of byId("filters").children) button.setAttribute("aria-pressed", button.dataset.filter === filter);
-  const found = list.filter((wallpaper) => {
-    if (wallpaper.removed !== (filter === "removed")) return false;
-    if (filter === "favourites" && !wallpaper.favourite) return false;
-    return `${wallpaper.name} ${wallpaper.description} ${wallpaper.words}`.toLowerCase().includes(wanted);
-  });
-  const cards = found.map(card);
-  if (filter === "all" && !wanted) {
-    const frame = make("span", { className: "frame" }, icon("plus"));
-    const start = make("button", { type: "button", className: "open" }, frame, make("h2", {}, "Make a new one"), make("p", {}, "Describe it in your own words, and Claude or ChatGPT builds it."));
-    start.onclick = () => {
-      closeGallery();
-      setMode("edit");
-      words.focus();
-    };
-    cards.push(make("li", { className: "card new" }, start));
+  const { all, filters, fits, words, card, none } = SHELVES[shelf];
+  const choices = filters();
+  if (!choices.some(([name]) => name === filter)) filter = "all";
+  const open = new Set([...byId("cards").querySelectorAll("details[open] h2")].map((title) => title.textContent));
+  for (const tab of byId("shelves").children) {
+    tab.setAttribute("aria-selected", tab.dataset.shelf === shelf);
+    tab.tabIndex = tab.dataset.shelf === shelf ? 0 : -1;
   }
-  byId("wallpapers").replaceChildren(...cards);
+  byId("filters").hidden = !choices.length;
+  byId("filters").replaceChildren(...choices.map(([name, label]) => {
+    const button = make("button", { type: "button", textContent: label });
+    button.dataset.filter = name;
+    button.setAttribute("aria-pressed", name === filter);
+    return button;
+  }));
+  const cards = all().filter((one) => fits(one) && words(one).toLowerCase().includes(wanted)).map(card);
+  if (shelf === "wallpapers" && filter === "all" && !wanted) cards.push(newCard());
+  byId("cards").className = shelf;
+  byId("cards").replaceChildren(...cards);
+  for (const fold of byId("cards").querySelectorAll("details")) fold.open = open.has(fold.querySelector("h2").textContent);
   byId("empty").hidden = cards.length > 0;
-  byId("empty").textContent = wanted
-    ? `Nothing here matches “${byId("search").value.trim()}”.`
-    : "No favourites yet. Press the heart on a wallpaper to keep it here.";
+  byId("empty").textContent = wanted ? `Nothing here matches “${byId("search").value.trim()}”.` : none;
+  byId("show-credits").parentElement.hidden = shelf === "skills";
 }
+
+let shownAsset = null;
+function openAsset(asset) {
+  shownAsset = asset;
+  byId("asset").hidden = false;
+  byId("gallery").inert = true;
+  byId("asset-picture").hidden = !seen(asset);
+  if (seen(asset)) byId("asset-picture").src = assetPicture(asset);
+  byId("asset-name").textContent = capital(asset.name);
+  byId("asset-what").textContent = asset.what;
+  const facts = [
+    ["Kind", asset.kind],
+    ["Size", asset.size && asset.pieces.length < 2 ? `${asset.size.join(" × ")} cm` : asset.length && `${Math.round(asset.length * 1000) / 100} cm long`],
+    ["Pieces", asset.pieces.length > 1 && asset.pieces.map((piece) => `${piece.name}: ${piece.size.join(" × ")} cm`).join("\n")],
+    ["Moves", asset.movements.map((one) => one.name.replaceAll("_", " ")).join(", ")],
+    ["Triangles", asset.triangles?.toLocaleString()],
+    ["Made by", asset.by],
+    ["Licence", asset.licence],
+    ["File", asset.file],
+    ["Problem", asset.problem],
+  ].filter(([, value]) => value);
+  byId("asset-facts").replaceChildren(...facts.flatMap(([name, value]) => [make("dt", {}, name), make("dd", {}, value)]));
+  byId("asset-stays").textContent = asset.usedIn.length ? `Used in ${asset.usedIn.join(" and ")}, so it can’t be removed.` : "";
+  // A ground is a folder of pictures.
+  byId("asset-remove").hidden = asset.usedIn.length > 0 || asset.file.startsWith("textures/");
+  byId("close-asset").focus({ focusVisible: false });
+}
+function closeAsset() {
+  byId("asset").hidden = true;
+  byId("gallery").inert = false;
+}
+byId("close-asset").onclick = closeAsset;
+byId("asset-remove").onclick = async () => {
+  const { file, name } = shownAsset;
+  if (!(await tell("/file/remove", { path: `assets/${file}` }))) return;
+  closeAsset();
+  refresh();
+  toast(`${capital(name)} is removed.`, async () => {
+    await tell("/file/restore", { path: `assets/${file}` });
+    refresh();
+  });
+};
 
 let cameFrom = null;
 function openGallery() {
   cameFrom = document.activeElement;
   byId("gallery").hidden = false;
   byId("app").inert = true;
-  byId("search").value = "";
-  filter = "all";
-  showGallery();
-  refresh();
+  setShelf("wallpapers");
   byId("close-gallery").focus({ focusVisible: false });
   watch();
 }
@@ -498,6 +592,23 @@ function closeGallery() {
   watch();
   stir();
 }
+function setShelf(next) {
+  shelf = next;
+  filter = "all";
+  byId("search").value = "";
+  byId("gallery").scrollTop = 0;
+  showGallery();
+  refresh();
+}
+byId("shelves").onclick = ({ target }) => target.dataset.shelf && setShelf(target.dataset.shelf);
+byId("shelves").onkeydown = (event) => {
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!by) return;
+  const tabs = [...byId("shelves").children];
+  const next = tabs[(tabs.indexOf(event.target) + by + tabs.length) % tabs.length];
+  setShelf(next.dataset.shelf);
+  next.focus();
+};
 byId("open-gallery").onclick = openGallery;
 byId("close-gallery").onclick = closeGallery;
 byId("search").oninput = showGallery;
@@ -587,11 +698,13 @@ const events = new EventSource("/events");
 events.onmessage = (event) => {
   if (lost) return location.reload();
   const before = state.wallpaper;
+  const newest = ({ drawn, work }) => `${drawn} ${work?.log[0]?.id} ${work?.log[0]?.state}`;
+  const last = newest(state);
   state = JSON.parse(event.data);
   const { wallpaper } = state;
   if (before?.file !== wallpaper?.file) turned = false;
   const key = (one) => one && `${one.file} ${one.changed} ${one.pictured}`;
-  if (key(before) !== key(wallpaper)) refresh();
+  if (key(before) !== key(wallpaper) || newest(state) !== last) refresh();
   showState();
 };
 events.onerror = () => {

@@ -27,7 +27,7 @@ const cargo = path.join(homedir(), ".cargo/bin/cargo");
 run(existsSync(cargo) ? cargo : "cargo", ["build", "--release"], engine);
 
 rmSync(bundle, { recursive: true, force: true });
-for (const folder of [programs, path.join(resources, "bin"), path.join(resources, "tools"), path.join(resources, "licences")]) {
+for (const folder of [programs, path.join(resources, "bin"), path.join(resources, "skills"), path.join(resources, "licences")]) {
   mkdirSync(folder, { recursive: true });
 }
 
@@ -39,8 +39,8 @@ for (const file of readdirSync(path.join(resources, "bin"))) chmodSync(path.join
 for (const file of readdirSync(import.meta.dirname).filter((name) => name !== "mac" && name !== "build.mjs")) {
   copy(path.join(import.meta.dirname, file), path.join(resources, "app", file));
 }
-copy(path.join(root, "tools/describe.mjs"), path.join(resources, "tools/describe.mjs"));
-copy(path.join(engine, "SCENES.md"), path.join(resources, "SCENES.md"));
+for (const guide of ["SCENES.md", "ANIMALS.md"]) copy(path.join(engine, guide), path.join(resources, guide));
+if (existsSync(path.join(engine, "skills"))) copy(path.join(engine, "skills"), path.join(resources, "skills"));
 copy(path.join(engine, "scenes"), path.join(resources, "scenes"));
 // The raw scans are only needed to make the models in the library.
 const assets = path.join(engine, "assets");

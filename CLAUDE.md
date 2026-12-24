@@ -17,6 +17,11 @@ later, so it has to stay light.
 
 - See it live: `node tools/live.mjs`, then http://localhost:4173. It builds
   again when a file in `engine/src` changes.
+- `app/` is the app around the engine: its page, the gallery and its database,
+  and the MCP tools (`app/tools.mjs`) through which Claude or ChatGPT work on
+  scenes, assets, files and skills. `app/connect.mjs` is what they start.
+- Say in `engine/assets/models.json` what a new asset is, and make its picture
+  with `node tools/asset_pictures.mjs NAME`.
 - Test: `cargo test` in `engine/`. Measure: `node tools/speed.mjs`.
 - Shaders (`*.wesl`) are only checked when they run, so look for `ERROR` in the
   output after changing one, and look at a picture.

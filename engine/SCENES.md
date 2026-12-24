@@ -23,7 +23,8 @@ Unknown field names and impossible values are errors. Check a file with `terrari
 ```
 
 Write the parts in this order, and in `objects` put the surface it stands on first, then the container, the ground,
-the water, and then everything else from large to small. The picture appears while you write.
+the water, and then everything else from large to small. With the app's tools, send it with `make_scene` and go on
+with `change_scene` in small steps: each says what floats, sinks or sticks through something, and `look` shows it.
 
 **sky** is the room around the tank. Unless the person wants another place, use the living room of a house, with
 `"picture": "skies/house-evening.jpg"` (lamps lit, dusk outside; suits most) or `"skies/house-sunset.jpg"` (low sun
