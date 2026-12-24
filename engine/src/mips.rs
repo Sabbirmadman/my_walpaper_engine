@@ -154,6 +154,23 @@ fn kept_at(file: &[u8], color: bool) -> PathBuf {
     Path::new("cache").join(format!("{a:016x}{b:016x}.bc7"))
 }
 
+/// Two numbers that differ for different bytes.
+pub fn hash<'a>(all: impl IntoIterator<Item = &'a [u8]>) -> [u64; 2] {
+    let (mut a, mut b) = (0x9e37_79b9_7f4a_7c15_u64, 0xc2b2_ae3d_27d4_eb4f_u64);
+    let mut add = |part: u64| {
+        a = (a ^ part).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+        b = (b.rotate_left(31) ^ part).wrapping_mul(0x9fb2_1c65_1e98_df25);
+    };
+    for bytes in all {
+        let (parts, rest) = bytes.as_chunks::<8>();
+        let mut last = [0; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        add(bytes.len() as u64);
+        parts.iter().chain([&last]).for_each(|part| add(u64::from_le_bytes(*part)));
+    }
+    [a, b]
+}
+
 fn count_levels(width: usize, height: usize) -> u32 {
     width.max(height).ilog2() + 1
 }

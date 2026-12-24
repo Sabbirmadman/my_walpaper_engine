@@ -43,11 +43,19 @@ card named in the file; on another one, compare before and after instead.
   of its own, while the old one goes on, and puts it up in one go. In the forest
   no picture comes for about 1 s, instead of 12, mostly until the new things have
   reached the card. Both are in memory for that time.
+- **Make a thing once and use it again.** `world/shelf.rs` keeps model files,
+  materials and worked-out shapes over a change of the scene, so the card has
+  them already. A model file that was written to is read again, and what two
+  scenes in a row don't use is let go. All animals of a kind share their
+  materials; how wet each one is goes along as a number of its own (`MeshTag`), so
+  they are still drawn together. The forest went from 722 to 125 kinds of mesh and
+  material, and from 115 to 38 materials, with the same 728,000 triangles.
 - **Give memory back.** `spare.rs` takes blocks of 64 KB and more straight from the
   system, and `main.rs` asks the card's driver for small blocks (`MemoryUsage`).
   Before, each changed plant in the forest left 65 to 100 MB behind on Windows. It
   was no leak, what the program holds stays at about 340 MB. What was freed was
-  kept, in gaps too small to use again.
+  kept, in gaps too small to use again. Now 25 changes end at 1,180 MB, and the
+  last ones add 2 to 5 MB each. Before, 7 changes ended at 1,410.
 - **Do nothing for what is not there.** A dry tank has no water to work out.
 - **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
   each side, so less than half of the points, and puts several pictures together

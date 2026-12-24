@@ -3,7 +3,7 @@
 
 use bevy::{ecs::system::SystemState, platform::collections::HashMap, prelude::*};
 
-use super::{Builder, Looks, Models, Store, filling};
+use super::{Builder, Looks, Store, filling, shelf::Models};
 use crate::{
     check::Tag,
     physics::Physics,
@@ -108,18 +108,20 @@ pub fn put_in(world: &mut World, scene: &Scene, new: Vec<(&Object, usize)>) {
     builder.soil = world.remove_resource::<Soil>();
     builder.models = world.remove_resource::<Models>().unwrap_or_default();
     builder.read_models(new.iter().map(|(object, _)| *object));
+    let mut looks = Looks::new(scene, world);
     let mut state = SystemState::<(Commands, Store)>::new(world);
     if let Ok((mut commands, mut store)) = state.get_mut(world) {
         for (object, there) in new {
             let places = builder.places(object, &mut solids::Solids::default());
             builder.set_free(&mut commands, object, places, there);
         }
-        let mut looks = Looks::new(scene);
         for step in builder.steps {
             step(&mut commands, &mut store, &mut looks);
         }
     }
     state.apply(world);
+    world.insert_resource(looks.look);
+    world.insert_resource(looks.shelf);
     if let Some(soil) = builder.soil {
         world.insert_resource(soil);
     }

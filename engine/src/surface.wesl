@@ -2,6 +2,7 @@
 // upper sides, and wet, rippling light below the water.
 
 import bevy_pbr::render::{
+    mesh_functions::get_tag,
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, lights, view},
     pbr_fragment::pbr_input_from_standard_material,
@@ -30,7 +31,8 @@ struct Surface {
     // Colour and amount of what shows on steep ground, and its scan.
     steep: vec4<f32>,
     steep_scan: vec4<f32>,
-    // How wet it is, whether it is skin, and whether it can be seen through.
+    // Whether it is skin (the second), whose tag says how wet it is, and whether
+    // it can be seen through (the third).
     state: vec4<f32>,
 }
 
@@ -295,7 +297,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     input.material.perceptual_roughness = mix(input.material.perceptual_roughness, 0.25, soaked * step(below, 0.02));
 
     // Water on skin fills its fine relief, which makes it dark and glossy.
-    let wet = surface.state.x * surface.state.y;
+    let wet = bitcast<f32>(get_tag(in.instance_index)) * surface.state.y;
     color *= mix(1.0, 0.8, wet);
     input.material.perceptual_roughness = mix(input.material.perceptual_roughness, 0.14, wet);
     input.N = normalize(mix(input.N, normalize(input.world_normal), wet * 0.45));
