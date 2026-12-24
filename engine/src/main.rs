@@ -16,7 +16,6 @@ mod check;
 mod edit;
 mod fall;
 mod fit;
-mod flight;
 mod habits;
 mod hud;
 mod hunt;

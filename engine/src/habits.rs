@@ -203,17 +203,6 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             }
         }
     }
-    // Those in the air watch for a quiet moment at their food.
-    if animals.iter().any(|(_, roamer)| roamer.wings.is_some()) {
-        let walkers: Vec<_> = animals
-            .iter()
-            .filter(|(_, roamer)| roamer.walks() && !roamer.is_away())
-            .map(|(_, roamer)| around.physics.body(roamer.body).translation())
-            .collect();
-        for (_, roamer) in animals.iter_mut() {
-            roamer.notice(&walkers);
-        }
-    }
     for (prey, from) in scared {
         if let Some((_, roamer)) = animals.iter_mut().find(|(entity, _)| *entity == prey) {
             if !matches!(roamer.mind.task, Task::Fleeing { .. }) {
