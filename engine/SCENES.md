@@ -136,6 +136,19 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   `{"flash": 3}`, the seconds from one flash to the next.
 - Glowing dust: tiny glowing spheres with `scatter` and `roam`.
 
+Walkers can also live together. All of this goes inside `roam`:
+
+- `habits`: things it does between trips, each `{"animation", "often", "seconds", "at"}`. `often` is compared with an
+  ordinary rest, which is 1. `at` is `"water"`, to walk to a shore and drink, or the name of an object to walk to and
+  stop at, such as a carcass or a bush. Without `at` it does it where it stands (graze, call).
+- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds"}`. Now and then it
+  runs after the nearest of those it sees, and plays `attack` when it gets there.
+- `flee`: `{"speed", "animation", "stride"}`, how it runs when something comes after it. Without it, a little faster
+  than it walks.
+- `follows`: the name of the walker it keeps close to and runs away with, as a young one does with its mother.
+
+`stride` is how far one round of the animation carries it, in body lengths.
+
 ## What makes it look real
 
 - One clear subject, off centre, with lower things around it and some empty ground.

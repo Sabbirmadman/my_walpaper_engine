@@ -343,6 +343,97 @@ pub struct Roam {
     /// Catches other animals that have settled near it.
     #[serde(default)]
     pub hunt: Option<Hunt>,
+    /// For walkers: things it does now and then, such as grazing or drinking.
+    #[serde(default)]
+    pub habits: Vec<Habit>,
+    /// Goes after other walkers now and then.
+    #[serde(default)]
+    pub chase: Option<Chase>,
+    /// How it runs from a chaser. Without it, a little faster than it walks.
+    #[serde(default)]
+    pub flee: Option<Run>,
+    /// Name of the walker it keeps close to, as a young one does its mother.
+    #[serde(default)]
+    pub follows: Option<String>,
+}
+
+impl Roam {
+    /// The animations besides the usual ones: those of the habits, then for
+    /// chasing, attacking and fleeing. Without a name it is the moving one.
+    pub fn other_clips(&self) -> Vec<Option<String>> {
+        let mut clips: Vec<_> = self.habits.iter().map(|habit| Some(habit.animation.clone())).collect();
+        let chase = self.chase.as_ref();
+        let run = chase.map(|chase| chase.animation.clone());
+        clips.push(run.clone());
+        clips.push(chase.and_then(|chase| chase.attack.clone()));
+        clips.push(self.flee.as_ref().map(|flee| flee.animation.clone()).or(run));
+        clips
+    }
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Habit {
+    pub animation: String,
+    /// "water", or the name of an object it goes to first. Without it, it does
+    /// this where it stands.
+    #[serde(default)]
+    pub at: Option<String>,
+    /// How often, compared with an ordinary rest, which is 1.
+    #[serde(default = "one")]
+    pub often: f32,
+    /// How long it goes on.
+    #[serde(default = "default_habit_seconds")]
+    pub seconds: f32,
+}
+
+fn default_habit_seconds() -> f32 {
+    6.0
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Chase {
+    /// Names of the walkers it goes after.
+    pub prey: Vec<String>,
+    /// Seconds between one go and the next.
+    #[serde(default = "default_every")]
+    pub every: f32,
+    pub speed: f32,
+    /// Played while running, and how far one round of it goes, in body lengths.
+    pub animation: String,
+    #[serde(default)]
+    pub stride: Option<f32>,
+    /// Played once it has caught up.
+    #[serde(default)]
+    pub attack: Option<String>,
+    /// From how far away it sees prey.
+    #[serde(default = "default_chase_sight")]
+    pub sight: f32,
+    /// Longest it keeps running.
+    #[serde(default = "default_chase_seconds")]
+    pub seconds: f32,
+}
+
+fn default_every() -> f32 {
+    60.0
+}
+
+fn default_chase_sight() -> f32 {
+    5.0
+}
+
+fn default_chase_seconds() -> f32 {
+    8.0
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    pub speed: f32,
+    pub animation: String,
+    #[serde(default)]
+    pub stride: Option<f32>,
 }
 
 /// How an animal catches others with its tongue. Lengths are in lengths of its
@@ -817,6 +908,32 @@ impl Scene {
                 }
                 if (roam.walk || roam.hop.is_some()) && object.on.is_none() {
                     return Err(format!("{label} walks, so it needs \"on\" with the name of a terrain"));
+                }
+                let social = !roam.habits.is_empty()
+                    || roam.chase.is_some()
+                    || roam.flee.is_some()
+                    || roam.follows.is_some();
+                if social && !roam.walk {
+                    return Err(format!("{label} has habits, but only an animal with \"walk\" can"));
+                }
+                let named = |name: &str| self.objects.iter().any(|other| other.name == name);
+                let walks = |name: &str| {
+                    let walker = |other: &&Object| other.roam.as_ref().is_some_and(|roam| roam.walk);
+                    self.objects.iter().filter(walker).any(|other| other.name == name)
+                };
+                for habit in &roam.habits {
+                    if let Some(at) = &habit.at
+                        && at != "water"
+                        && !named(at)
+                    {
+                        return Err(format!("{label} goes to \"{at}\", which is not in the file"));
+                    }
+                }
+                let prey = roam.chase.iter().flat_map(|chase| &chase.prey);
+                for other in prey.chain(&roam.follows) {
+                    if !walks(other) {
+                        return Err(format!("{label} looks for \"{other}\", but no walking animal has that name"));
+                    }
                 }
             }
             match &object.shape {

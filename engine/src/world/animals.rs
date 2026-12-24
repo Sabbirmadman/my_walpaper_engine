@@ -93,7 +93,12 @@ pub fn change(world: &mut World, before: &Scene, after: &Scene) {
         })
         .filter(|(object, there)| *there < count(object))
         .collect();
-    builder.read_models(new.iter().map(|(object, _)| *object));
+    // Also what they have habits at, to know how wide that is.
+    let wanted = |other: &&Object| {
+        let mut habits = new.iter().filter_map(|(object, _)| object.roam.as_ref()).flat_map(|roam| &roam.habits);
+        other.roam.is_none() && habits.any(|habit| habit.at.as_ref() == Some(&other.name))
+    };
+    builder.read_models(new.iter().map(|(object, _)| *object).chain(scene.objects.iter().filter(wanted)));
     let mut state = SystemState::<(Commands, Store)>::new(world);
     if let Ok((mut commands, mut store)) = state.get_mut(world) {
         for (object, there) in new {
