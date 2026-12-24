@@ -3,7 +3,7 @@
 Each file in engine/assets/library holds parts named a, b, c... that stand on
 the ground at a size that suits a tank. Each part comes three times: a is for
 close up, a-1 has about a third of its triangles and a-2 a tenth, for further
-away.
+away. Moss, of which there is most, has two more.
 
     blender --background --factory-startup --python tools/build_library.py -- [names] [--to folder]
 
@@ -712,7 +712,7 @@ def leaf_material(name, color, alpha, normal, rough, one_sided=False, smooth=0.3
 # Files
 
 
-def export(name, rows, pixels, cutout=False, one_sided=False, tones=False, packed=False):
+def export(name, rows, pixels, cutout=False, one_sided=False, tones=False, packed=False, losses=()):
     """`rows` holds each piece with its simpler copies."""
     keep = {piece for row in rows for piece in row}
     for other in list(bpy.data.objects):
@@ -743,6 +743,8 @@ def export(name, rows, pixels, cutout=False, one_sided=False, tones=False, packe
         cut_out(file, one_sided)
     if packed:
         pack(file)
+    if losses:
+        tell_losses(file, losses)
     put(file, OUT / f"{name}.glb")
     print("LIBRARY", json.dumps({"file": f"library/{name}.glb", "megabytes": round((OUT / f"{name}.glb").stat().st_size / 1e6, 1), "parts": listing}))
 
@@ -761,17 +763,39 @@ def put(file, place):
     raise SystemExit(f"{place} is in use, the new one is {new}")
 
 
-def cut_out(file, one_sided):
-    """Leaves have hard edges rather than see-through ones, and two sides."""
+def rewrite(file, change):
+    """Lets `change` work on the description in a GLB file."""
     data = file.read_bytes()
     length = struct.unpack_from("<I", data, 12)[0]
     scene = json.loads(data[20 : 20 + length])
-    for material in scene["materials"]:
-        material.update(alphaMode="MASK", alphaCutoff=0.4, doubleSided=not one_sided)
+    change(scene)
     text = json.dumps(scene, separators=(",", ":")).encode()
     text += b" " * (-len(text) % 4)
     rest = data[20 + length :]
     file.write_bytes(struct.pack("<4sIIII", b"glTF", 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A) + text + rest)
+
+
+def cut_out(file, one_sided):
+    """Leaves have hard edges rather than see-through ones, and two sides."""
+
+    def change(scene):
+        for material in scene["materials"]:
+            material.update(alphaMode="MASK", alphaCutoff=0.4, doubleSided=not one_sided)
+
+    rewrite(file, change)
+
+
+def tell_losses(file, losses):
+    """Says beside each simpler copy how much it has lost, in units of the file.
+    The engine shows it from where that is no larger than a point of the picture."""
+
+    def change(scene):
+        for node in scene["nodes"]:
+            level = node["name"].partition("-")[2]
+            if level:
+                node["extras"] = {"loss": losses[int(level) - 1]}
+
+    rewrite(file, change)
 
 
 def pack(file):
@@ -1206,7 +1230,9 @@ def moss_cushion(material, seed, rings, around, shoots, stars, grow):
         foot = at + stem * (size / grow * 0.64 - size)
         which = rand.randrange(4) if grow == 1 and i % 3 else 4 + rand.randrange(4)
         left, right, low, high = cell(256 * (which % 4), 256 * (which // 4), trim=0.08)
-        lit = (out + loose() * 0.16).normalized()
+        # A card that stands for many is lit like all of them together, or the
+        # cushion would get dark and light patches.
+        lit = (out + loose() * 0.16 / grow**2).normalized()
         growth.add([foot - side, foot + side, foot + side + stem * size, foot - side + stem * size],
                    [lit, lit, lit, lit], [(left, low), (right, low), (right, high), (left, high)], [(0, 1, 2, 3)], both_sides=True)
     for i in range(stars):
@@ -1218,7 +1244,7 @@ def moss_cushion(material, seed, rings, around, shoots, stars, grow):
         along = face.cross(across)
         middle = at + out * rand.uniform(0.012, 0.022 if many else 0.034)
         left, right, low, high = cell(512 + 256 * rand.randrange(2), 512 + 256 * (1 if many else 0))
-        lit = (out + loose() * 0.24).normalized()
+        lit = (out + loose() * 0.24 / grow**2).normalized()
         growth.add([middle - across - along, middle + across - along, middle + across + along, middle - across + along],
                    [lit] * 4, [(left, low), (right, low), (right, high), (left, high)], [(0, 1, 2, 3)])
     return growth.piece("moss", material)
@@ -1231,11 +1257,15 @@ def moss():
         [
             moss_cushion(material, seed, 9, 22, 1050, 700, 1.0),
             moss_cushion(material, seed, 6, 18, 340, 270, 1.5),
+            moss_cushion(material, seed, 5, 15, 175, 145, 1.85),
             moss_cushion(material, seed, 4, 12, 90, 80, 2.3),
+            moss_cushion(material, seed, 3, 10, 38, 34, 3.2),
         ]
         for seed in range(4)
     ]
-    export("moss", rows, 1024, cutout=True, one_sided=True)
+    # Found by looking: the camera moved in small steps over a tank with nothing
+    # but moss, and no change from one to the next showed. See engine/SPEED.md.
+    export("moss", rows, 1024, cutout=True, one_sided=True, losses=(0.0024, 0.0037, 0.0068, 0.016))
 
 
 BLADES = 8

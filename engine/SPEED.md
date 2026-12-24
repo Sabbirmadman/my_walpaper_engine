@@ -437,9 +437,9 @@ In the forest at 1920x1080, of 10.4 ms, by leaving one kind out at a time:
 
 In light quality moss still takes 2.2 ms, the fog machine 0.6 and the old tree
 nothing that can be measured. So lighter flowers would hardly help, and lighter moss
-would. It needs no new model: when its simpler versions took over at half the
-distance, it had 102,000 triangles and the picture took 0.9 ms less of 7.4 in normal
-quality, with no difference to be seen, even close up. That is tried, not built in.
+would. When its simpler versions took over at half the distance, it had 102,000
+triangles and the picture took 0.9 ms less of 7.4 in normal quality. It looked the
+same at first, but not in a tank with nothing but moss: see "Lighter moss".
 
 All simpler versions at half the distance, at 1920x1080 in normal quality, one group
 at a time between two pictures as usual, while other sessions were drawing too. So
@@ -473,6 +473,29 @@ The second lamp keeps its shadows (without them it was about 1 ms less). One mos
 clump has 600 to 6,000 triangles, a clump of grass 150 to 1,500. The share of the
 processor swung from 5 to 30 % for the same scene with other sessions working, so it
 says nothing here: measure it on an idle computer.
+
+### Lighter moss
+
+Half the distance alone was not good enough: in a tank with nothing but moss, dark
+patches showed where the simplest version took over, and some were there before too.
+Its few large cards were each lit in a direction of their own. Now a card that stands
+for many is lit like all of them together, and there are four simpler versions instead
+of two: 2100, 1100, 600 and 270 triangles of 6000. The full one is as it was.
+
+Where each takes over was found by looking (`losses` in `tools/build_library.py`): 38
+small steps nearer, over and away again, each picture against one with only full moss.
+From step to step, the light in blocks of 24 points jumps about as much as with the
+moss before: 99.5 % of them by less than 9.3 nearer, 20.1 over it and 10.6 away,
+before 8.3, 23.2 and 11.8 (of 255).
+
+| At 1920x1080 | Triangles of moss | Whole picture |
+|---|---|---|
+| Forest | 189,000, now 99,000 | about 0.2 to 0.7 ms less, of 8.6 |
+| Dinosaur valley, before it grew | 277,000, now 163,000 | about 0.7 ms less, of 9.4 |
+
+The times are from switching between the old and the new distances within one run, nine
+times each, while the live view was running, and vary by more than they differ in the
+forest. The solid things alone took 0.7 and 0.9 ms less.
 
 ### What the water costs
 
