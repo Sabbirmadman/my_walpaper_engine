@@ -6,7 +6,11 @@
 
 use std::time::Duration;
 
-use bevy::{platform::collections::HashMap, prelude::*, time::TimeUpdateStrategy};
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+    time::TimeUpdateStrategy,
+};
 use serde_json::json;
 
 use crate::{
@@ -62,6 +66,8 @@ pub struct Census {
     pub days: f32,
     pub laid: u32,
     pub born: u32,
+    /// From outside, because nobody was left who could have young.
+    pub came: u32,
     pub died: u32,
     /// Of those that died, how many found nothing to eat for too long.
     pub starved: u32,
@@ -73,6 +79,10 @@ pub struct Census {
     pub pieces: u32,
     pub rotted: u32,
 }
+
+/// The kinds of which so few live that nobody hunts them, with their young.
+#[derive(Resource, Default)]
+pub struct Rare(pub HashSet<String>);
 
 /// On something that has food.
 #[derive(Component, Clone, Debug)]
@@ -272,6 +282,7 @@ impl Plugin for LifePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Clock>()
             .init_resource::<Census>()
+            .init_resource::<Rare>()
             .add_systems(Update, (go_on, tell, show_eggs).chain().before(crate::hunt::watch));
     }
 }
@@ -322,8 +333,19 @@ const TRIPS: f32 = 3.0;
 const PATIENCE: f32 = 20.0;
 /// It starves after going without so many meals.
 const STARVES: f32 = 8.0;
-/// Hours until a body that nobody finds has rotted.
+/// Hours until a body that nobody finds has rotted, if it is at least this
+/// long. Of small ones nothing is left in half of that.
 const ROTS: f32 = 24.0;
+const LARGE: f32 = 0.6;
+/// How much of a body one bite is, for an eater that is no larger.
+const BITE: f32 = 0.13;
+/// There are never more than so many times as many as at the start, with their
+/// eggs, but without the old ones.
+const CROWDED: f32 = 1.15;
+/// How much sooner there are eggs if half of them or fewer are left.
+const HASTE: f32 = 4.0;
+/// Seconds until another one comes in from outside, less if life goes faster.
+const COMES: [f32; 2] = [4.0, 12.0];
 /// Seconds under water after which one that lives on land is dead.
 const DROWNS: f32 = 90.0;
 /// How far away a body is noticed: this, or for large ones so many times their
@@ -358,6 +380,7 @@ struct Grown {
     entity: Entity,
     name: String,
     at: Vec3,
+    mated: bool,
 }
 
 /// Eggs that were just laid.
@@ -375,8 +398,15 @@ struct Clutch {
 struct Crowd {
     /// The grown kind that the young of another object belong to.
     kin: HashMap<String, String>,
-    /// How many of a kind there are, with their young and their eggs.
+    /// How many of a kind there are, with their young.
     many: HashMap<String, usize>,
+    /// How many will still be there in a while: eggs, those on their way here,
+    /// and everyone who isn't old.
+    coming: HashMap<String, usize>,
+    /// Of each object, those that live and their eggs.
+    there: HashMap<String, usize>,
+    /// Kinds of which nobody can have young unless another one comes.
+    lonely: Vec<String>,
     /// How many there were when the scene was opened.
     wanted: HashMap<String, usize>,
     /// Animals that are not born yet.
@@ -409,9 +439,18 @@ impl Crowd {
                 }
             }
             *crowd.wanted.entry_ref(&*family).or_default() += usize::from(living.first);
+            if roamer.is_coming() {
+                *crowd.coming.entry_ref(&*family).or_default() += 1;
+                *crowd.there.entry_ref(roamer.name.as_str()).or_default() += 1;
+                *crowd.many.entry(family).or_default() += 1;
+                continue;
+            }
             if let Some(egg) = &living.egg {
                 let egg = Lying { entity, at: egg.at, wide: 0.0, egg: Some(format!("{} eggs", roamer.name)) };
                 crowd.lying.push(egg);
+                *crowd.coming.entry_ref(&*family).or_default() += 1;
+                *crowd.there.entry_ref(roamer.name.as_str()).or_default() += 1;
+                continue;
             } else if roamer.is_away() {
                 crowd.free.entry_ref(roamer.name.as_str()).or_default().push(entity);
                 continue;
@@ -423,12 +462,55 @@ impl Crowd {
                 }
                 continue;
             }
+            let stage = roamer.life().map_or(Stage::Grown, |life| living.stage(life));
+            *crowd.there.entry_ref(roamer.name.as_str()).or_default() += 1;
+            *crowd.coming.entry_ref(&*family).or_default() += usize::from(stage != Stage::Old);
             *crowd.many.entry(family).or_default() += 1;
-            if roamer.life().is_some_and(|life| living.stage(life) == Stage::Grown) && !roamer.is_away() {
-                crowd.grown.push(Grown { entity, name: roamer.name.clone(), at });
+            if stage == Stage::Grown {
+                let mated = living.mated;
+                crowd.grown.push(Grown { entity, name: roamer.name.clone(), at, mated });
             }
         }
+        let is_lonely = |name: &&String| match crowd.coming(name) {
+            0 => true,
+            1 if crowd.grown.iter().any(|one| one.name == **name && !one.mated) => true,
+            // Only eggs are left, and those take a while.
+            _ => !crowd.many.contains_key(*name),
+        };
+        crowd.lonely = crowd
+            .wanted
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(name, _)| name)
+            .filter(is_lonely)
+            .cloned()
+            .collect();
         crowd
+    }
+
+    fn coming(&self, family: &str) -> usize {
+        self.coming.get(family).copied().unwrap_or(0)
+    }
+
+    /// How many there were at the start. It takes two, also where a scene
+    /// starts with one.
+    fn wanted(&self, family: &str) -> usize {
+        self.wanted.get(family).copied().unwrap_or(0).max(2)
+    }
+
+    /// Whether so few of a kind live that hunters no longer find them.
+    fn is_rare(&self, name: &str) -> bool {
+        let family = self.family(name);
+        self.many.get(family).copied().unwrap_or(0) * 2 <= self.wanted(family)
+    }
+
+    /// How many more eggs of a kind there may be now. Not all at once, or
+    /// everyone would be of one age, unless there are hardly any left.
+    fn space(&self, name: &str) -> usize {
+        let family = self.family(name);
+        let (coming, wanted) = (self.coming(family), self.wanted(family));
+        let left = ((wanted as f32 * CROWDED).ceil() as usize).saturating_sub(coming);
+        if coming * 2 <= wanted { left } else { left.div_ceil(2) }
     }
 
     fn family<'a>(&'a self, name: &'a str) -> &'a str {
@@ -440,19 +522,22 @@ impl Crowd {
     /// start. They get in each other's way long before the food runs out.
     fn room(&self, name: &str) -> f32 {
         let family = self.family(name);
-        let many = self.many.get(family).copied().unwrap_or(0) as f32;
-        // It takes two, also where a scene starts with one.
-        let wanted = self.wanted.get(family).copied().unwrap_or(0).max(2) as f32;
-        (2.5 - 1.5 * many / wanted).clamp(0.05, 2.5)
+        let (coming, wanted) = (self.coming(family), self.wanted(family));
+        if coming * 2 <= wanted {
+            return HASTE;
+        }
+        (2.5 - 1.5 * coming as f32 / wanted as f32).clamp(0.05, 2.5)
     }
 
     /// How well hunters find one of these, from 0 to 1. They go after what there
-    /// is plenty of, and the last ones of a kind are never caught.
+    /// is plenty of, and never catch a kind of which half or fewer are left.
     fn easy_to_find(&self, name: &str) -> f32 {
         let family = self.family(name);
+        if self.is_rare(name) {
+            return 0.0;
+        }
         let many = self.many.get(family).copied().unwrap_or(0) as f32;
-        let wanted = self.wanted.get(family).copied().unwrap_or(0).max(2) as f32;
-        ((many - 1.0) / wanted).clamp(0.0, 1.0)
+        ((many - 1.0) / self.wanted(family) as f32).clamp(0.0, 1.0)
     }
 
     fn mate(&self, own: Entity, name: &str, at: Vec3) -> Option<&Grown> {
@@ -480,7 +565,7 @@ fn shallows(physics: &Physics, pool: &Pool, near: Vec3, far: f32, random: &mut R
 pub fn go_on(
     time: Res<Time>,
     clock: Res<Clock>,
-    mut census: ResMut<Census>,
+    (mut census, mut rare): (ResMut<Census>, ResMut<Rare>),
     physics: Option<ResMut<Physics>>,
     (soil, pool): (Option<Res<Soil>>, Res<Pool>),
     mut tables: Query<(Entity, &mut Table, &mut Transform), Without<Roamer>>,
@@ -514,7 +599,10 @@ pub fn go_on(
     }
 
     let mut crowd = Crowd::of(&animals, physics);
-    let mut bitten: Vec<Entity> = Vec::new();
+    rare.0.clear();
+    rare.0.extend(crowd.wanted.keys().chain(crowd.kin.keys()).filter(|name| crowd.is_rare(name)).cloned());
+    // What was eaten of, by one of which length, and for how many meals.
+    let mut bitten: Vec<(Entity, f32, f32)> = Vec::new();
     let mut rotted: Vec<Vec3> = Vec::new();
     let mut clutches: Vec<Clutch> = Vec::new();
     // Who is asked to come where.
@@ -525,11 +613,15 @@ pub fn go_on(
         let Some(life) = roamer.life().cloned() else { continue };
         let living = &mut *living;
         if roamer.is_away() {
+            if roamer.is_coming() {
+                continue;
+            }
             living.hatch(&mut roamer, &life, seconds, physics, (soil, &pool), &mut census);
             continue;
         }
+        living.lived = true;
         if roamer.is_dead() {
-            living.left -= days * 24.0 / ROTS;
+            living.left -= days * 24.0 / rots(roamer.length());
             if living.left <= 0.01 {
                 rotted.push(physics.body(roamer.body).translation());
                 roamer.leave(physics);
@@ -621,7 +713,8 @@ pub fn go_on(
                     if let Ok((_, mut table, _)) = tables.get_mut(place) {
                         table.eat(clock.speed / faster);
                     } else {
-                        bitten.push(place);
+                        let worth = clock.speed / faster;
+                        bitten.push((place, roamer.length(), worth));
                         if let Some(nest) = living.nest {
                             roamer.carries = true;
                             let near = roamer.length();
@@ -679,12 +772,17 @@ pub fn go_on(
             living.ripe -= seconds * crowd.room(&roamer.name);
             let young = life.eggs.hatches.as_ref().unwrap_or(&roamer.name);
             let is_well = living.hungry * faster < life.hungry * 2.0;
-            let has_room = crowd.free.get(young.as_str()).is_some_and(|free| !free.is_empty());
+            let most = life.most.unwrap_or(usize::MAX);
+            let has_room = crowd.free.get(young.as_str()).is_some_and(|free| !free.is_empty())
+                && crowd.space(&roamer.name) > 0
+                && crowd.there.get(young.as_str()).copied().unwrap_or(0) < most;
             if living.ripe <= 0.0 && is_well && has_room {
                 let mate = crowd.mate(own, &roamer.name, at).map(|mate| (mate.entity, mate.at));
                 // At high speed its life is over before it gets anywhere.
                 let trip = 4.0 + WAY.max(roamer.length() * 3.0) / roamer.roam.speed.max(0.01);
-                let is_late = living.mated && !is_hopper(&roamer) && trip * clock.speed > lasts(&life) * 0.15;
+                let is_late = trip * clock.speed > lasts(&life) * 0.15;
+                living.mated |= is_late && mate.is_some();
+                let is_late = is_late && living.mated && !is_hopper(&roamer);
                 if is_late && !is_fit {
                     living.ripe = clock.speed;
                 } else if is_late {
@@ -811,13 +909,15 @@ pub fn go_on(
         }
     }
     for clutch in clutches {
+        let space = crowd.space(&clutch.name);
         let Some(free) = crowd.free.get_mut(clutch.name.as_str()) else { continue };
         let under =
             |at: Vec3| physics.below(at + Vec3::Y * 0.15, 6.0, FIXED | LOOSE).map(|ground| ground.height);
         let Some(floor) = under(clutch.at) else { continue };
-        // Some room is left for later. With all of it taken at once, everyone
-        // would be of one age, too old for more when the first of them make room.
-        for i in 0..clutch.count.min(free.len().div_ceil(2)) {
+        let count = clutch.count.min(space).min(free.len());
+        let family = crowd.kin.get(&clutch.name).unwrap_or(&clutch.name);
+        *crowd.coming.entry_ref(family.as_str()).or_default() += count;
+        for i in 0..count {
             let Some((_, _, mut living)) = free.pop().and_then(|one| animals.get_mut(one).ok()) else {
                 break;
             };
@@ -835,6 +935,17 @@ pub fn go_on(
             living.egg = Some(Egg { at, left: whole, whole });
             census.laid += 1;
         }
+    }
+    // Nobody is left who could have young, so another one comes from outside.
+    for name in std::mem::take(&mut crowd.lonely) {
+        let Some(new) = crowd.free.get_mut(name.as_str()).and_then(Vec::pop) else { continue };
+        let Ok((_, mut roamer, mut living)) = animals.get_mut(new) else { continue };
+        let Some(life) = roamer.life().filter(|life| life.born.is_some()).cloned() else { continue };
+        living.start(&life);
+        living.age = living.until * life.grown.clamp(0.0, OLD * 0.5);
+        let seconds = (living.random.between(COMES[0], COMES[1]) / clock.speed.max(1.0)).max(0.5);
+        roamer.come_later(physics, seconds, living.size(&life));
+        census.came += 1;
     }
     for (own, name, at, long, facing) in changes {
         let Some(new) = crowd.free.get_mut(name.as_str()).and_then(Vec::pop) else { continue };
@@ -858,12 +969,12 @@ pub fn go_on(
             old.1.come(physics, at, old.2.size(&life));
         }
     }
-    for body in bitten {
-        if let Ok((_, _, mut living)) = animals.get_mut(body) {
+    for (body, eater, worth) in bitten {
+        if let Ok((_, roamer, mut living)) = animals.get_mut(body) {
             if living.egg.take().is_some() {
                 census.robbed += 1;
             } else {
-                living.left -= 0.13;
+                living.left -= bite(eater, roamer.length()) * worth;
                 census.pieces += 1;
             }
         }
@@ -1005,6 +1116,17 @@ impl Living {
     }
 }
 
+/// Hours until nothing is left of a body of this length, if nobody eats it.
+fn rots(length: f32) -> f32 {
+    ROTS * (length / LARGE).clamp(0.5, 1.0)
+}
+
+/// The part of a body that is gone with one bite. An ant takes a small fly away
+/// in a few pieces.
+fn bite(eater: f32, body: f32) -> f32 {
+    BITE * (eater / body.max(0.001)).powi(2).clamp(1.0, 8.0)
+}
+
 fn is_hopper(roamer: &Roamer) -> bool {
     !roamer.walks() && !roamer.swims() && !roamer.flies()
 }
@@ -1107,7 +1229,7 @@ fn tell(
     if census.days != fewest.0 {
         fewest.0 = census.days;
         let mut now: HashMap<&str, u32> = HashMap::new();
-        for (roamer, living, _) in &animals {
+        for (roamer, ..) in &animals {
             let Some(life) = roamer.life().filter(|life| !life.dead) else { continue };
             // Eggs don't count: a kind of which only eggs are left is gone if
             // they never hatch.
@@ -1176,7 +1298,7 @@ fn tell(
         })
         .collect();
     let about = json!({
-        "seconds": census.seconds.round(), "days": short(census.days), "laid": census.laid, "born": census.born, "died": census.died,
+        "seconds": census.seconds.round(), "days": short(census.days), "laid": census.laid, "born": census.born, "came": census.came, "died": census.died,
         "starved": census.starved, "robbed": census.robbed,
         "eaten": census.eaten, "meals": census.meals, "pieces": census.pieces, "rotted": census.rotted,
         "animals": animals, "bodies": bodies, "eggs": eggs, "food": food,
@@ -1294,6 +1416,7 @@ mod tests {
         world.insert_resource(pool);
         world.insert_resource(Clock { day, ..default() });
         world.init_resource::<Census>();
+        world.init_resource::<Rare>();
         world.init_resource::<crate::hunt::Meals>();
         world.init_resource::<Time>();
         let mut hours = Schedule::default();
@@ -1351,6 +1474,31 @@ mod tests {
         assert_eq!(easy(1, "hen"), 0.0);
         assert_eq!(easy(3, "chick"), 0.5, "the young belong to their parents' kind");
         assert_eq!(easy(9, "hen"), 1.0);
+        assert_eq!(easy(2, "chick"), 0.0, "only half of them are left");
+    }
+
+    #[test]
+    fn a_kind_grows_back_and_stops_in_time() {
+        let mut crowd = Crowd::default();
+        crowd.wanted.insert("hen".into(), 6);
+        crowd.wanted.insert("cock".into(), 1);
+        let mut at = |name: &str, coming: usize| {
+            crowd.coming.insert(name.into(), coming);
+            (crowd.room(name), crowd.space(name))
+        };
+        assert_eq!(at("hen", 2), (HASTE, 5), "all of them at once if few are left");
+        assert_eq!(at("hen", 6), (1.0, 1));
+        assert_eq!(at("hen", 9).1, 0);
+        assert_eq!(at("cock", 1), (HASTE, 2), "one alone is too few");
+        assert_eq!(at("cock", 3).1, 0);
+    }
+
+    #[test]
+    fn small_bodies_are_gone_sooner() {
+        assert_eq!(rots(2.0), ROTS);
+        assert!(rots(0.05) < ROTS);
+        assert_eq!(bite(1.0, 2.0), BITE, "it is never less than one bite");
+        assert!(bite(0.07, 0.04) > 0.3);
     }
 
     #[test]

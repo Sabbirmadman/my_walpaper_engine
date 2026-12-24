@@ -4,11 +4,15 @@
 //   node tools/lives.mjs                        the forest and the valley
 //   node tools/lives.mjs dinosaur-valley        only this one
 //   node tools/lives.mjs forest-pool --minutes 80 --speed 20 --runs 4
+//   node tools/lives.mjs forest-pool --count frogs=6 --count shrimps=1
+//   node tools/lives.mjs few single             the forest with few, or one, of a kind
 //   node tools/lives.mjs --engine FILE          another version of the engine
 //
 // Minutes are those of life: 120 take a few minutes at 5 times the speed.
-// It fails (exit 1) if a kind has no living animal left in the end, if an egg
-// never hatches, if nobody is born, or if nobody is eaten though someone hunts.
+// It fails (exit 1) if a kind has no living animal for more than a tenth of the
+// time, or in the end and no egg either, if an egg never hatches, if nobody is
+// born, or if nobody is eaten though someone hunts. "came" is how many had to
+// come from outside.
 // The rows are living animals over time, the young with the grown ones, without
 // eggs. "far" is how often there are fewer than half or more than one and a half
 // times as many as at the start; that alone is no failure.
@@ -20,16 +24,24 @@ import { fileURLToPath } from "node:url";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "engine");
 const words = process.argv.slice(2);
+/// Tanks with other numbers than in their files, as people choose them on the page.
+const CASES = {
+  few: { scene: "forest-pool", counts: { frogs: 6, tetras: 4, shrimps: 1, butterflies: 2 } },
+  // One of every kind.
+  single: { scene: "forest-pool", all: 1 },
+};
 const option = (name, otherwise) => {
   const at = words.indexOf(name);
   return at < 0 ? otherwise : words.splice(at, 2)[1];
 };
+const counts = {};
+for (let one; (one = option("--count")); ) counts[one.split("=")[0]] = Number(one.split("=")[1]);
 const minutes = Number(option("--minutes", 120));
 const speed = Number(option("--speed", 5));
 const runs = Number(option("--runs", 3));
 const program = `terrarium-engine${process.platform === "win32" ? ".exe" : ""}`;
 const engine = path.resolve(option("--engine", path.join(root, "target", "release", program)));
-const scenes = words.length ? words : ["forest-pool", "dinosaur-valley"];
+const scenes = words.length ? words : ["forest-pool", "dinosaur-valley", "few", "single"];
 if (!existsSync(engine)) {
   console.error(`Build the engine first (cargo build --release): there is no ${engine}`);
   process.exit(2);
@@ -40,9 +52,21 @@ const tidy = () => made.forEach((file) => existsSync(file) && unlinkSync(file));
 process.on("exit", tidy);
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(2));
 
+/// Another number of a kind, with as many places for each as before.
+function choose(scene, kind, count) {
+  const one = scene.objects.find((other) => other.name === kind && other.roam && other.scatter);
+  if (!one) throw new Error(`There is no "${kind}" to change the number of`);
+  const life = one.roam.life;
+  if (life?.most) life.most = Math.max(count + 1, Math.round((life.most / one.scatter.count) * count));
+  one.scatter.count = count;
+}
+
 /// One run: what the engine said on the way.
 function live(name, run) {
-  const scene = JSON.parse(readFileSync(path.join(root, "scenes", `${name}.json`), "utf8"));
+  const { scene: from = name, counts: chosen, all } = CASES[name] ?? {};
+  const scene = JSON.parse(readFileSync(path.join(root, "scenes", `${from}.json`), "utf8"));
+  if (all) for (const { name: kind, roam, scatter } of scene.objects) if (roam?.life && scatter) choose(scene, kind, all);
+  for (const [kind, count] of Object.entries({ ...chosen, ...counts })) choose(scene, kind, count);
   // Another number gives everyone another start.
   for (const { roam, scatter } of scene.objects) if (roam && scatter) scatter.seed = (scatter.seed ?? 0) + run * 131;
   const file = path.join(root, "scenes", `.lives-${name}-${process.pid}-${run}.json`);
@@ -75,19 +99,25 @@ function judge({ scene, said, code, text }, run) {
       counts.get(kind)[i] += young + grown + old;
     }
   });
-  const { laid, born, died, starved, eaten } = last;
-  console.log(`\nrun ${run}: ${(last.seconds / 60).toFixed(0)} minutes; laid ${laid}, born ${born}, died ${died} (starved ${starved}), eaten ${eaten}`);
+  const { laid, born, came, died, starved, eaten } = last;
+  console.log(`\nrun ${run}: ${(last.seconds / 60).toFixed(0)} minutes; laid ${laid}, born ${born}, came ${came}, died ${died} (starved ${starved}), eaten ${eaten}, bodies ${Math.round(said.reduce((sum, one) => sum + one.bodies.length, 0) / said.length)}`);
   const wrong = [];
   for (const [kind, all] of counts) {
-    const far = all.filter((many) => many < all[0] * 0.5 || many > all[0] * 1.5).length;
+    // It takes two, also where a tank starts with one.
+    const start = Math.max(all[0], 2);
+    const far = all.filter((many) => many < start * 0.5 || many > start * 1.5).length;
     const row = all.filter((_, i) => i % 2 === 0).map((many) => String(many).padStart(2)).join(" ");
     console.log(`  ${kind.padEnd(18)} ${row}   ${Math.min(...all)} to ${Math.max(...all)}, far ${Math.round((far / all.length) * 100)} %`);
-    if (!all.at(-1)) wrong.push(`run ${run}: ${kind} died out`);
+    const gone = all.filter((many) => !many).length;
+    const waits = Object.entries(last.animals).some(([name, { egg }]) => egg && family(scene, name) === kind);
+    if (gone > all.length / 10 || (!all.at(-1) && !waits)) wrong.push(`run ${run}: ${kind} died out, or was gone ${gone} of ${all.length} times`);
   }
   const late = (last.eggs ?? []).filter((egg) => egg.seconds < -120);
   for (const egg of late) wrong.push(`run ${run}: an egg of ${egg.name} at ${egg.at} never hatches`);
   if (!born) wrong.push(`run ${run}: nobody was born`);
-  if (!eaten && scene.objects.some(({ roam }) => roam?.chase || roam?.hunt)) wrong.push(`run ${run}: nobody was eaten`);
+  // Where there are only one or two of everything, nobody is hunted.
+  const many = [...counts.values()].some((all) => all[0] > 2);
+  if (!eaten && many && scene.objects.some(({ roam }) => roam?.chase || roam?.hunt)) wrong.push(`run ${run}: nobody was eaten`);
   return wrong;
 }
 

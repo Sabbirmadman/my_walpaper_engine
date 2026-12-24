@@ -33,7 +33,8 @@ fn switch(
     below: Query<&Children>,
 ) {
     for (roamer, mut model, parts, legs) in &mut animals {
-        if !roamer.is_away() {
+        // A little too soon, as its joints have to be there with it.
+        if roamer.is_here_soon() {
             if model.is_off {
                 for &part in parts {
                     commands.entity(part).remove_recursive::<Children, Disabled>();
@@ -93,5 +94,13 @@ mod tests {
         assert!(app.world_mut().get_mut::<Roamer>(animal).unwrap().come(&mut physics, Vec3::Y, 0.5));
         app.update();
         assert!(!is_off(&app), "it has come back");
+
+        app.world_mut().get_mut::<Roamer>(animal).unwrap().come_later(&mut physics, 5.0, 1.0);
+        (0..30).for_each(|_| app.update());
+        assert!(is_off(&app), "it is still far away");
+        app.world_mut().get_mut::<Roamer>(animal).unwrap().come_later(&mut physics, 0.5, 1.0);
+        app.update();
+        assert!(!is_off(&app), "it is on before it is seen");
+        assert!(app.world().get::<Roamer>(animal).unwrap().is_away());
     }
 }

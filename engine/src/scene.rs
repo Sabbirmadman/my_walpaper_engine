@@ -550,7 +550,10 @@ impl Object {
         let life = self.roam.as_ref().and_then(|roam| roam.life.as_ref());
         life.map_or(count, |life| {
             let twice = if life.born.is_some() { count * 2 } else { count };
-            life.most.unwrap_or(twice).max(count)
+            let most = life.most.unwrap_or(twice).max(count);
+            // The dead that still lie there must not take the places of eggs.
+            let has_young = life.born.is_some() || life.becomes.is_some();
+            most + if has_young { count.div_ceil(2) + 2 } else { 0 }
         })
     }
 }

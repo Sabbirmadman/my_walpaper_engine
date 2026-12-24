@@ -625,6 +625,26 @@ impl Roamer {
         physics.body_mut(self.body).set_enabled(false);
     }
 
+    /// A grown one that comes in from outside after some seconds, to somewhere
+    /// in its zone.
+    pub fn come_later(&mut self, physics: &mut Physics, seconds: f32, size: f32) {
+        self.size = 0.0;
+        self.grow(physics, size);
+        (self.dead, self.errand, self.dash, self.held) = (None, None, None, false);
+        (self.landed, self.landing, self.doing) = (false, false, Doing::Going);
+        self.away = seconds;
+    }
+
+    /// Whether it is on its way in from outside.
+    pub fn is_coming(&self) -> bool {
+        self.away > 0.0 && self.away.is_finite()
+    }
+
+    /// Whether it is there, or will be in a moment.
+    pub fn is_here_soon(&self) -> bool {
+        self.away < 1.0
+    }
+
     /// A young one that starts its life here. Says whether there was room.
     pub fn come(&mut self, physics: &mut Physics, at: Vec3, size: f32) -> bool {
         let build = self.full.0.scaled(size);
@@ -917,6 +937,15 @@ impl Roamer {
         matches!(self.kind, Kind::Hops(_)) || swims
     }
 
+    /// Where one comes in from outside: a place near the sides or the back of
+    /// where it lives, rather than right in front of us.
+    fn entrance(&mut self, around: &Around) -> Vec3 {
+        let [low, high] = self.roam.within;
+        let inside = |at: Vec3| (at.x - low.x).min(high.x - at.x).min(at.z - low.z);
+        let places: Vec<_> = (0..8).map(|_| self.somewhere(around, None)).collect();
+        places.into_iter().min_by(|&a, &b| inside(a).total_cmp(&inside(b))).unwrap_or(low)
+    }
+
     /// A free place to go, as the middle of the body. With `from`, one that it
     /// can go to in a straight line.
     fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
@@ -1132,7 +1161,7 @@ impl Roamer {
         if self.away > 0.0 {
             self.away -= seconds;
             if self.away <= 0.0 {
-                let start = self.somewhere(around, None);
+                let start = self.entrance(around);
                 let body = around.physics.body_mut(self.body);
                 body.set_enabled(true);
                 body.set_translation(start, true);
