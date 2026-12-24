@@ -127,6 +127,8 @@ input[type="search"]:focus { outline: none; border-color: rgb(255 255 255 / 0.42
 #programs button { flex: 1; padding: 0 9px; }
 #connect #programs { display: flex; background: var(--room); }
 #connect #how { margin-top: 12px; color: var(--mist); }
+#quality .modes { margin-top: 10px; }
+#quality-what { margin-top: 12px; color: var(--mist); }
 #connect #command { margin: 10px 14px 12px; padding: 11px 13px; max-height: 190px; overflow: auto; border-radius: 10px; background: var(--room); font: 12px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 #copy { background: #353c3a; }
 

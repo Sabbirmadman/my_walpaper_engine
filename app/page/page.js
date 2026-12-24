@@ -416,7 +416,10 @@ const TROUBLE = {
 let drawnTools = "";
 
 function showTools() {
-  const { tools, check, build } = state;
+  const { tools, check, build, quality } = state;
+  for (const button of document.querySelectorAll("[data-quality]")) {
+    button.setAttribute("aria-pressed", button.dataset.quality === quality);
+  }
   byId("hint").textContent = build
     ? `Placing ${build.step} of ${build.of}: ${build.name}`
     : "Drag to look around. Scroll to come closer. Click a thing to choose it.";
@@ -440,6 +443,9 @@ function showTools() {
     make("li", {}, `${capital(name)} ${copy} ${TROUBLE[what] ?? what}${other ? ` ${other}` : ""}, ${Math.round(mm)} mm`)));
 }
 byId("check").onclick = () => tell("/check");
+for (const button of document.querySelectorAll("[data-quality]")) {
+  button.onclick = () => tell("/quality", { name: button.dataset.quality });
+}
 byId("replay").onclick = () => tell("/replay");
 
 // --- Gallery ---

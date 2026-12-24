@@ -25,6 +25,8 @@ const LARGEST_PICTURE = 2_000_000;
 const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 /** Pictures of the last scene that can still be on their way when it changes. */
 const LATE = 8;
+/** How the engine can draw. The first is used until one is chosen. */
+const QUALITIES = ["normal", "light"];
 /** What assistants did last, for the page. */
 const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
@@ -89,6 +91,8 @@ export function createApp({ root, port = 0, developing = false }) {
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
   let editing = false;
+  // For the whole app, not for one wallpaper.
+  let quality = QUALITIES.find((one) => one === wallpapers.setting("quality")) ?? QUALITIES[0];
   let told = "";
   let late = 0;
   let lastPicture = null;
@@ -113,7 +117,7 @@ export function createApp({ root, port = 0, developing = false }) {
 
   // --- What the page is told ---
 
-  const news = () => `data: ${JSON.stringify({ ...state, developing, tools, work: working(), wallpaper: about() })}\n\n`;
+  const news = () => `data: ${JSON.stringify({ ...state, developing, quality, tools, work: working(), wallpaper: about() })}\n\n`;
   let closed = false;
   const tell = () => {
     if (closed) return; // The database is gone by then.
@@ -206,6 +210,7 @@ export function createApp({ root, port = 0, developing = false }) {
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
+    first: () => `quality ${quality}`,
     report(status, detail) {
       if (status === "running") useTools(true); // It may be a new engine.
       report(status, detail);
@@ -339,6 +344,12 @@ export function createApp({ root, port = 0, developing = false }) {
       if (typeof wanted.editing === "boolean") editing = wanted.editing;
       for (const name of Object.keys(tools)) if (typeof wanted[name] === "boolean") tools = { ...tools, [name]: wanted[name] };
       if (!editing) command("pick");
+    },
+    "/quality": ({ name }) => {
+      if (!QUALITIES.includes(name)) throw new Error("There is no such quality.");
+      quality = name;
+      wallpapers.set("quality", name);
+      command(`quality ${name}`);
     },
     "/check": () => command("check json"),
     "/replay": () => command("build again"),
