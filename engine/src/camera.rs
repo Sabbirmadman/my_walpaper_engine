@@ -34,7 +34,22 @@ pub struct Orbit {
     from_file: Option<scene::Camera>,
     jump: bool,
     along: Option<Along>,
+    eyes: Option<Eyes>,
 }
+
+/// The eyes of someone in the tank.
+#[derive(Clone, Copy, Debug)]
+pub struct Eyes {
+    pub at: Vec3,
+    pub turn: Quat,
+    /// What is nearer than this is not drawn.
+    pub near: f32,
+}
+
+/// How much those see from top to bottom, in degrees.
+const WIDE: f32 = 60.0;
+/// The nearest that the camera shows from outside.
+const NEAR: f32 = 0.05;
 
 /// While it goes along with an animal.
 struct Along {
@@ -59,6 +74,7 @@ impl Default for Orbit {
             from_file: None,
             jump: true,
             along: None,
+            eyes: None,
         }
     }
 }
@@ -139,6 +155,22 @@ impl Orbit {
         if let Some(along) = self.along.take() {
             (self.target, self.turn, self.tilt, self.distance) = along.back;
         }
+    }
+
+    /// Sees through these eyes, or again from outside.
+    pub fn look_through(&mut self, eyes: Option<Eyes>) {
+        self.eyes = eyes;
+    }
+
+    pub fn eyes(&self) -> Option<Eyes> {
+        self.eyes
+    }
+
+    /// Where it looks from outside, and at what.
+    pub fn stands(&self) -> (Vec3, Vec3) {
+        let (turn, tilt, distance) = self.seen();
+        let around = Quat::from_euler(EulerRot::YXZ, turn, -tilt, 0.0);
+        (self.target + around * Vec3::Z * distance, self.target)
     }
 
     pub fn is_along(&self) -> bool {
@@ -314,7 +346,14 @@ pub struct Now {
     turn: f32,
     tilt: f32,
     distance: f32,
+    /// How far it is on its way into the eyes of someone, from 0 to 1, and where
+    /// those were last.
+    inside: f32,
+    eyes: Option<Eyes>,
 }
+
+/// Seconds until it is there.
+const INTO: f32 = 0.9;
 
 pub fn glide(
     mut orbit: ResMut<Orbit>,
@@ -345,16 +384,24 @@ pub fn glide(
 
     let around = Quat::from_euler(EulerRot::YXZ, now.turn, -now.tilt, 0.0);
     // Written only if it is new, because a view that stands still needs no pictures.
-    place.set_if_neq(
-        Transform::from_translation(now.target + around * Vec3::Z * now.distance)
-            .looking_at(now.target, Vec3::Y),
-    );
-    if orbit.is_changed() {
-        *lens = Projection::Perspective(PerspectiveProjection {
-            fov: orbit.fov.to_radians(),
-            near: 0.05,
-            ..default()
-        });
+    let mut there = Transform::from_translation(now.target + around * Vec3::Z * now.distance)
+        .looking_at(now.target, Vec3::Y);
+    let (mut fov, mut near) = (orbit.fov, NEAR);
+    let before = now.inside;
+    let step = time.delta_secs() / INTO;
+    now.inside = (before + if orbit.eyes.is_some() { step } else { -step }).clamp(0.0, 1.0);
+    now.eyes = orbit.eyes.or(now.eyes);
+    if let Some(eyes) = now.eyes.filter(|_| now.inside > 0.0) {
+        let part = now.inside * now.inside * (3.0 - 2.0 * now.inside);
+        there.translation = there.translation.lerp(eyes.at, part);
+        there.rotation = there.rotation.slerp(eyes.turn, part);
+        fov += (WIDE - fov) * part;
+        near += (eyes.near - near) * part;
+        pace.wake();
+    }
+    place.set_if_neq(there);
+    if orbit.is_changed() || before != now.inside {
+        *lens = Projection::Perspective(PerspectiveProjection { fov: fov.to_radians(), near, ..default() });
         exposure.ev100 = Exposure::EV100_BLENDER - orbit.exposure;
         *grading = ColorGrading {
             global: ColorGradingGlobal { post_saturation: orbit.vivid, ..default() },

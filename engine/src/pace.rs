@@ -32,11 +32,16 @@ pub struct Pace {
     /// How long ago anything last changed.
     changed: f32,
     covered: bool,
+    /// Someone walks around in the tank.
+    playing: bool,
 }
+
+/// The least pictures a second while someone does, or it would feel heavy.
+const PLAYING: u32 = 60;
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { most: USUAL, changed: 0.0, covered: false }
+        Self { most: USUAL, changed: 0.0, covered: false, playing: false }
     }
 }
 
@@ -56,18 +61,28 @@ impl Pace {
         self.changed = 0.0;
     }
 
+    /// While someone walks around in it, there are enough pictures for that,
+    /// whatever was chosen for watching.
+    pub fn play(&mut self, playing: bool) {
+        self.playing = playing;
+    }
+
+    fn most(&self) -> f32 {
+        if self.playing { self.most.max(PLAYING) as f32 } else { self.most as f32 }
+    }
+
     /// The time from one picture to the next.
     pub fn wait(&self) -> Duration {
         Duration::from_secs_f32(if self.covered || self.changed > SETTLES {
             ASLEEP
         } else {
-            1.0 / self.most as f32
+            1.0 / self.most()
         })
     }
 
     /// The shortest time between two pictures, whatever happens.
     pub fn least(&self) -> Duration {
-        Duration::from_secs_f32(1.0 / self.most as f32)
+        Duration::from_secs_f32(1.0 / self.most())
     }
 }
 

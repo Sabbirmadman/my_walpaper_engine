@@ -28,6 +28,9 @@ pub struct Scene {
     /// How strongly everything is pulled down, in units per second squared.
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// How tall someone is who walks around in it.
+    #[serde(default = "default_person")]
+    pub person: f32,
     /// How strongly the air moves the leaves. 1 is a gentle breeze, 0 is none.
     #[serde(default = "default_breeze")]
     pub breeze: f32,
@@ -919,6 +922,9 @@ fn default_lasts() -> f32 {
 }
 fn default_gravity() -> f32 {
     30.0
+}
+fn default_person() -> f32 {
+    0.7
 }
 fn default_roots() -> u32 {
     6

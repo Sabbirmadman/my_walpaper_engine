@@ -277,6 +277,13 @@ What to do first:
 4. Let piles of stones sleep (see above); up to 120 were awake under water, though
    nothing touched them at that moment.
 
+### Walking around in it
+
+While someone walks in the tank, there are at least 60 pictures a second (`pace.rs`),
+whatever was chosen for watching, because the view has to follow the hand. In the
+forest it kept 59. From turning the head to the picture that shows it, about 70 ms
+pass before the page gets it.
+
 ### What the live view costs on top
 
 The live view packs each picture as a JPEG, which a wallpaper never does. Colour
@@ -373,6 +380,24 @@ nothing that can be measured. So lighter flowers would hardly help, and lighter 
 would. It needs no new model: when its simpler versions took over at half the
 distance, it had 102,000 triangles and the picture took 0.9 ms less of 7.4 in normal
 quality, with no difference to be seen, even close up. That is tried, not built in.
+
+### What the water costs
+
+In the forest at 1920x1080 in normal quality, with as much time between two pictures
+as in the live view (1/24 s). One part was left out for a second, then none, and so
+on, 14 times each. The user's live view was running, and the card's changing speed was
+taken out with the time for ssao, which has nothing to do with water. Everything
+together took 8.8 ms, 2.8 of them for water.
+
+| Left out | Saves, in ms | Where |
+|---|---|---|
+| Drops and bubbles: moving and drawing them | 2.0 | tide 1.1, see-through things 0.5, the rest elsewhere |
+| Flowing water (then nothing falls either, so fewer drops are seen) | 0.95 | tide 0.55, see-through things 0.4 |
+| Drawing the surface | 0.85 | of which mirroring 0.3 and looking through 0.15 |
+| Drawing the fog (it is still moved, together with the drops) | nothing | |
+| All of the water | 2.8 | |
+
+On the processor all of it takes 0.8 of 47 ms, half of that for `relief.rs`.
 
 ### Smooth edges on what moves
 

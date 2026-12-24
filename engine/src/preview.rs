@@ -17,6 +17,11 @@
 //! in a scene file is shown while it gets its place, with a line `@build {...}`
 //! for each object, and `build again` shows the whole scene that way.
 //!
+//! `enter` puts someone small into the tank and shows what they see, and `leave`
+//! takes them out. `keys w a s d shift space c` names all keys that are held at
+//! the moment (none lets go of all), and `turn RIGHT DOWN` turns the head, in
+//! radians. `@inside true` and `@inside false` say when they are in or out.
+//!
 //! Notes about the scene file go to standard error as `@scene NAME` or
 //! `@problem WHAT`, and what the app uses as `@usage {...}`.
 //!
@@ -61,6 +66,7 @@ use crate::{
     follow::Follow,
     life::Clock,
     pace::Pace,
+    player::{Player, Wish},
     times, usage,
     world::SceneFile,
 };
@@ -241,6 +247,7 @@ fn obey(
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
     (mut editor, mut follow, mut clock): (ResMut<Editor>, ResMut<Follow>, ResMut<Clock>),
+    mut player: ResMut<Player>,
     camera: Single<Entity, With<Eye>>,
     mut to: Commands,
 ) {
@@ -297,6 +304,16 @@ fn obey(
                 // Only the marks go away.
                 _ => editor.let_go(),
             },
+            // Someone small goes into the tank, and out of it again.
+            "enter" => player.enter(),
+            "leave" => player.leave(),
+            // Every key that is held now, such as `keys w shift`.
+            "keys" => player.wish = Wish::of(rest),
+            "turn" => {
+                if let (Some(right), Some(down)) = (numbers.next(), numbers.next()) {
+                    player.look(right, down);
+                }
+            }
             "life" => match numbers.next() {
                 Some(speed) => clock.speed = speed.clamp(0.0, 1000.0),
                 None => clock.say = true,

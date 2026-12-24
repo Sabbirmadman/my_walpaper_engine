@@ -8,6 +8,7 @@ use bevy::{
 use crate::{
     materials::{SurfaceMaterial, WaterMaterial},
     physics::{Loose, Physics},
+    player::Player,
     relief::Relief,
     roam::{Around, Roamer},
     soil::Soil,
@@ -154,6 +155,7 @@ pub fn live(
     mut pool: ResMut<Pool>,
     mut roamers: Query<(&mut Transform, &mut Roamer)>,
     mut loose: Query<(&mut Transform, &Loose), Without<Roamer>>,
+    player: Option<ResMut<Player>>,
     mut checked: Local<f32>,
 ) {
     let seconds = time.delta_secs().min(0.1);
@@ -164,6 +166,7 @@ pub fn live(
     times::part("water", || pool.step(seconds, soil));
     let Some(mut physics) = physics else { return };
     let physics = &mut *physics;
+    let mut player = player;
     let steps = (seconds * 60.0).round().clamp(1.0, 6.0);
     let part = seconds / steps;
     for _ in 0..steps as u32 {
@@ -176,7 +179,13 @@ pub fn live(
         for (_, stone) in &loose {
             float(around.physics, around.pool, stone);
         }
+        if let Some(player) = &mut player {
+            player.act(physics, &mut pool, part);
+        }
         times::part("physics", || physics.step(part));
+        if let Some(player) = &mut player {
+            player.stay_above(physics, soil);
+        }
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
             if let Some(soil) = soil {

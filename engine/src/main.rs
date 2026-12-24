@@ -33,6 +33,7 @@ mod nature;
 mod pace;
 mod pack;
 mod physics;
+mod player;
 mod preview;
 mod relief;
 mod roam;
@@ -188,6 +189,7 @@ fn main() -> AppExit {
         follow::FollowPlugin,
         habits::HabitPlugin,
         life::LifePlugin,
+        player::PlayerPlugin,
         touch::TouchPlugin,
         upscale::UpscalePlugin,
     ));

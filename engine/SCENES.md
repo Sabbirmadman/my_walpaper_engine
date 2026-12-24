@@ -147,6 +147,9 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 - **Leaves** move by themselves: a gentle breeze, and they give way to animals and swing after them. `"breeze"` at the top of
   the file says how strong it is: 1 if left out, 0 for none, 5 at most. In a model of a plant or tree the first part is its
   wood, which stays still, unless it is cut out (alpha mask). All other parts are leaves that grow on it.
+- **Walking around in it:** in every tank someone small can walk about, seen through their eyes. `"person"` at the top of the
+  file says how tall they are: 0.7 if left out. It should fit the animals and stones, and there has to be a dry, open place
+  to stand on.
 - `climb` lets a walker go up trunks, stones and glass now and then:
   `{"often" (0 to 1), "speed", "animation", "stride"}`. All of it can be left out, as in `"climb": {}`.
 - Glowing dust: tiny glowing spheres with `scatter` and `roam`.

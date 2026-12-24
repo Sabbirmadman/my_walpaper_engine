@@ -55,6 +55,7 @@ use crate::{
     nature::{Afloat, Drawn},
     pace::Pace,
     physics::{FIXED, Loose, Physics},
+    player::Player,
     preview::Opened,
     relief::Relief,
     roam::{self, Around, Clips, Roamer},
@@ -611,6 +612,9 @@ fn put_up(world: &mut World, built: Built, new: bool) {
     world.insert_resource(looks.shelf);
     world.insert_resource(air);
     world.insert_resource(physics);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.tank_changed(scene.person, new);
+    }
     world.insert_resource(Sway::new(scene.breeze));
     world.insert_resource(pool);
     world.insert_resource(models);
