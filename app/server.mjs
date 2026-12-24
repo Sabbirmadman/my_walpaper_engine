@@ -65,9 +65,10 @@ function called(name) {
 
 /**
  * `root` holds the scenes, assets, skills and the database. Nothing is drawn
- * until `start(binary)` is called with the engine.
+ * until `start(binary)` is called with the engine. `developing` shows what it
+ * uses of the computer in View mode too.
  */
-export function createApp({ root, port = 0 }) {
+export function createApp({ root, port = 0, developing = false }) {
   const scenes = path.join(root, "scenes");
   const folder = path.join(root, "target", "live");
   const starters = path.join(import.meta.dirname, "starters");
@@ -108,7 +109,7 @@ export function createApp({ root, port = 0 }) {
 
   // --- What the page is told ---
 
-  const news = () => `data: ${JSON.stringify({ ...state, tools, work: working(), wallpaper: about() })}\n\n`;
+  const news = () => `data: ${JSON.stringify({ ...state, developing, tools, work: working(), wallpaper: about() })}\n\n`;
   let closed = false;
   const tell = () => {
     if (closed) return; // The database is gone by then.

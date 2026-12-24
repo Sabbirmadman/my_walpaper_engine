@@ -17,12 +17,12 @@ export function createEngine({ root, options, report, note, usage, build, check,
   let binary = "";
   let started = 0;
   let watched = true;
-  const programs = new Set();
+  const programs = new Map(); // With the order they were started in.
 
   function start(file, done = () => {}) {
     const number = ++started;
     const next = spawn(file, options(), { cwd: root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    programs.add(next);
+    programs.set(next, number);
     let pending = Buffer.alloc(0);
     let errors = "";
     let drawing = false;
@@ -68,7 +68,8 @@ export function createEngine({ root, options, report, note, usage, build, check,
           }
           shown = next;
           binary = file;
-          for (const other of programs) if (other !== next) other.stdin.end();
+          // A newer one may still be opening, and takes over when it is ready.
+          for (const [other, its] of programs) if (its < number) other.stdin.end();
           report("running");
         }
         if (shown !== next) return;
@@ -103,7 +104,7 @@ export function createEngine({ root, options, report, note, usage, build, check,
       flow();
     },
     close() {
-      for (const program of programs) program.stdin.end();
+      for (const program of programs.keys()) program.stdin.end();
     },
   };
 }

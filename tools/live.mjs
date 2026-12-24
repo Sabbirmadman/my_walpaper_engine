@@ -31,7 +31,7 @@ if (existsSync(copies)) {
 
 const app = flat
   ? await (await import("./flat.mjs")).createFlat({ root, port })
-  : await (await import("../app/server.mjs")).createApp({ root, port });
+  : await (await import("../app/server.mjs")).createApp({ root, port, developing: true });
 console.log(`Live view: ${app.url}`);
 
 function report(status, detail = "") {
@@ -88,11 +88,13 @@ function build() {
   });
 }
 
+const finished = path.join(root, "target", "debug", `${program}${exe}`);
+
 function start() {
   // Run a copy, because Windows won't let a running program be rebuilt.
   mkdirSync(copies, { recursive: true });
   const copy = path.join(copies, `${program}-${process.pid}-${++builds}${exe}`);
-  copyFileSync(path.join(root, "target", "debug", `${program}${exe}`), copy);
+  copyFileSync(finished, copy);
   app.start(copy, () => rmSync(copy, { force: true }));
 }
 
@@ -123,4 +125,7 @@ for (const place of watched) {
     waiting = setTimeout(buildIfChanged, 300);
   });
 }
+// Building can take minutes, and until then the last version is better than a
+// still picture.
+if (existsSync(finished)) start();
 build();

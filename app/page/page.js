@@ -655,11 +655,11 @@ function showUsage({ usage }) {
   if (!usage) return byId("usage").replaceChildren();
   const size = (mb) => (mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
   const rows = [
-    ["Processor", `${Math.round(usage.cpu)}%`],
-    ["Memory", size(usage.memory)],
+    ["CPU", `${Math.round(usage.cpu)}%`],
+    ["RAM", size(usage.memory)],
     // A Mac has one memory for everything, so it says nothing about the graphics'.
-    ...(usage.gpu === undefined ? [] : [["Graphics", `${Math.round(usage.gpu)}%`]]),
-    ...(usage.video === undefined ? [] : [["Graphics memory", size(usage.video)]]),
+    ...(usage.gpu === undefined ? [] : [["GPU", `${Math.round(usage.gpu)}%`]]),
+    ...(usage.video === undefined ? [] : [["GPU memory", size(usage.video)]]),
     ["Pictures a second", String(usage.fps)],
   ];
   byId("usage").replaceChildren(...rows.map(([name, value]) => make("div", {}, make("dt", {}, name), make("dd", {}, value))));
@@ -674,12 +674,13 @@ function notice(title, detail = "") {
 
 function showState() {
   const { status, detail, problem, wallpaper } = state;
-  // View mode stays free of words unless something is wrong.
+  // View mode of the finished app stays free of words unless something is wrong.
   const waiting = { starting: "Starting", building: "Building the latest change" }[status];
   if (status === "failed") notice("The engine could not start", detail);
   else if (problem) notice("This wallpaper has a mistake in it", problem);
-  else if (waiting && mode === "edit") notice(waiting);
+  else if (waiting && (mode === "edit" || state.developing)) notice(waiting);
   else notice("");
+  document.body.classList.toggle("developing", state.developing);
   showUsage(state);
   showPoster();
   showWork();
