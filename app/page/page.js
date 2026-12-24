@@ -284,6 +284,7 @@ function showWork() {
   const there = assistants.length > 0;
   byId("connected").textContent = there ? `${assistants.join(" and ")} ${assistants.length > 1 ? "are" : "is"} connected` : "No assistant is connected";
   byId("connected").classList.toggle("there", there);
+  byId("tab-assistant").classList.toggle("there", there);
   byId("connect-help").textContent = there
     ? "Ask for what you want in its own window, such as “add a small red frog on the log”. You see it here as it happens."
     : "Claude or ChatGPT can make and change wallpapers here, with tools for scenes, assets, files and skills.";
@@ -306,7 +307,7 @@ byId("copy").onclick = async () => {
     toast("Copied.");
   } catch {
     getSelection().selectAllChildren(byId("command"));
-    toast("Press Command C to copy it.");
+    toast(`Press ${/Mac/.test(navigator.platform) ? "Command" : "Ctrl"} C to copy it.`);
   }
 };
 byId("undo").onclick = () => tell("/undo");
@@ -472,7 +473,9 @@ const putOnDesktop = (on) => tell("/desktop", { on });
 
 function showDesktop() {
   const { desktop = {}, wallpaper } = state; // An older app may not know it.
-  byId("wallpaper").hidden = byId("on-desktop").hidden = !desktop.possible;
+  byId("tab-desktop").hidden = byId("on-desktop").hidden = !desktop.possible;
+  if (!desktop.possible && !byId("page-desktop").hidden) openTab("tank");
+  byId("wallpaper").hidden = !desktop.possible;
   if (!desktop.possible) return;
   const { file, rests, busy, screens, screen, battery, starts } = desktop;
   const same = Boolean(file) && file === wallpaper?.file;
@@ -495,12 +498,11 @@ function showDesktop() {
   }
   list.value = screens.some((one) => one.name === screen) ? screen : screens.find((one) => one.main)?.name;
   list.onchange = () => tell("/desktop", { screen: list.value });
-  byId("desktop-starts").checked = starts;
-  byId("desktop-starts").onchange = async ({ target }) => {
-    if (!(await tell("/desktop", { starts: target.checked }))) target.checked = state.desktop.starts;
-  };
-  byId("desktop-battery").checked = battery;
-  byId("desktop-battery").onchange = ({ target }) => tell("/desktop", { battery: target.checked });
+  for (const [name, on] of Object.entries({ starts, battery })) {
+    const button = byId(`desktop-${name}`);
+    button.setAttribute("aria-checked", on);
+    button.onclick = () => tell("/desktop", { [name]: !on });
+  }
 }
 
 const TOOLS = { grid: "Grid and problems", outline: "Outline everything", steps: "Show things being placed" };
@@ -612,6 +614,7 @@ function newCard() {
   start.onclick = () => {
     closeGallery();
     setMode("edit");
+    openTab("assistant");
     if (!state.work.assistants.length) byId("connect").open = true;
   };
   return make("li", { className: "card new" }, start);
@@ -839,6 +842,8 @@ function showLife() {
     for (const button of byId("time").children) button.setAttribute("aria-pressed", Number(button.dataset.time) === life.speed);
     byId("age").textContent = `${span(life.seconds)} old, ${life.born} born, ${life.died} died${life.eaten ? `, ${life.eaten} of them eaten` : ""}`;
   }
+  // One that was just clicked is shown, whatever part was open.
+  if (animal && byId("animal").hidden) openTab("tank");
   byId("animal").hidden = !animal;
   if (!animal) return;
   byId("animal-name").textContent = `${capital(animal.name)}${animal.copy > 1 ? ` ${animal.copy}` : ""}`;
@@ -852,6 +857,32 @@ function showLife() {
   byId("animal-is").replaceChildren(...rows.filter(([, what]) => what).map(([name, what]) => make("div", {}, make("dt", {}, name), make("dd", {}, what))));
 }
 for (const button of byId("time").children) button.onclick = () => tell("/input", { lines: [`time ${button.dataset.time}`] });
+
+// --- The tabs of the panel ---
+
+/** Shows one part of the panel, and remembers it. */
+function openTab(name) {
+  for (const tab of byId("tabs").children) {
+    const open = tab.dataset.tab === name;
+    tab.setAttribute("aria-selected", open);
+    tab.tabIndex = open ? 0 : -1;
+    byId(`page-${tab.dataset.tab}`).hidden = !open;
+  }
+  localStorage.setItem("tab", name);
+}
+byId("tabs").onclick = ({ target }) => target.dataset.tab && openTab(target.dataset.tab);
+byId("tabs").onkeydown = (event) => {
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  event.stopPropagation(); // The same keys go to another wallpaper.
+  const tabs = [...byId("tabs").children].filter((tab) => !tab.hidden);
+  const next = tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
+  openTab(next.dataset.tab);
+  next.focus();
+};
+const lastTab = localStorage.getItem("tab");
+openTab(byId(`tab-${lastTab}`) ? lastTab : "tank");
 
 /** A small sign on the picture while something is put in, taken out or opened. */
 function showBusy() {

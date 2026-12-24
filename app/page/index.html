@@ -66,84 +66,98 @@
       <p id="origin"></p>
     </header>
 
-    <section id="animal" aria-live="polite" hidden>
-      <h2 id="animal-name"></h2>
-      <p id="animal-does"></p>
-      <dl id="animal-is"></dl>
-      <p>Click it again to stop following it.</p>
-    </section>
+    <div class="modes" id="tabs" role="tablist" aria-label="What to edit">
+      <button type="button" role="tab" id="tab-tank" data-tab="tank" aria-controls="page-tank">Tank</button>
+      <button type="button" role="tab" id="tab-desktop" data-tab="desktop" aria-controls="page-desktop">Desktop</button>
+      <button type="button" role="tab" id="tab-graphics" data-tab="graphics" aria-controls="page-graphics">Graphics</button>
+      <button type="button" role="tab" id="tab-assistant" data-tab="assistant" aria-controls="page-assistant">Assistant</button>
+    </div>
 
-    <section id="wallpaper" hidden>
-      <h2>On the desktop</h2>
-      <p id="desktop-what" role="status"></p>
-      <div class="buttons">
-        <button type="button" id="desktop-put" class="lit">Set as wallpaper</button>
-        <button type="button" id="desktop-stop">Take it away</button>
-      </div>
-      <label class="choice" id="desktop-screens">Screen <select id="desktop-screen"></select></label>
-      <label class="choice">Start with Windows <input type="checkbox" id="desktop-starts"></label>
-      <label class="choice">Rest while on battery <input type="checkbox" id="desktop-battery"></label>
-    </section>
+    <div class="page" role="tabpanel" id="page-tank" aria-labelledby="tab-tank">
+      <section id="animal" aria-live="polite" hidden>
+        <h2 id="animal-name"></h2>
+        <p id="animal-does"></p>
+        <dl id="animal-is"></dl>
+        <p>Click it again to stop following it.</p>
+      </section>
 
-    <section id="assistant">
-      <h2 id="connected"></h2>
-      <p id="connect-help"></p>
-      <ul id="log" aria-label="What was done last"></ul>
-      <button type="button" id="undo" hidden>Undo the last change</button>
-      <details id="connect">
-        <summary><svg><use href="#right"/></svg>How to connect</summary>
-        <div class="modes" id="programs" role="group" aria-label="Which program">
-          <button type="button" data-program="desktop">Claude app</button>
-          <button type="button" data-program="code">Claude Code</button>
-          <button type="button" data-program="chatgpt">ChatGPT</button>
+      <section id="things">
+        <div class="heading">
+          <h2>In this wallpaper</h2>
+          <button type="button" id="show-all" class="plain" hidden>Show everything</button>
         </div>
-        <p id="how"></p>
-        <pre id="command" tabindex="0"></pre>
-        <button type="button" id="copy">Copy</button>
-      </details>
-    </section>
+        <div id="groups"></div>
+      </section>
 
-    <section id="things">
-      <div class="heading">
-        <h2>In this wallpaper</h2>
-        <button type="button" id="show-all" class="plain" hidden>Show everything</button>
-      </div>
-      <div id="groups"></div>
-    </section>
+      <section id="tools">
+        <h2>Look closer</h2>
+        <ul id="tool-list"></ul>
+        <div class="buttons">
+          <button type="button" id="check">Check for problems</button>
+          <button type="button" id="replay">Replay the building</button>
+        </div>
+        <p id="checked" role="status" hidden></p>
+        <ol id="problems"></ol>
+      </section>
+    </div>
 
-    <section id="graphics">
-      <h2 id="graphics-title">Graphics</h2>
-      <div class="modes" id="graphics-where" role="group" aria-label="For which picture">
-        <button type="button" data-where="page">In this page</button>
-        <button type="button" data-where="desktop">On the desktop</button>
-      </div>
-      <h3 id="presets-title">Quality</h3>
-      <div class="modes" id="presets" role="group" aria-labelledby="presets-title" aria-describedby="preset-what"></div>
-      <p id="preset-what"></p>
-      <h3 id="fps-title">Most pictures a second</h3>
-      <div class="modes" id="fps" role="group" aria-labelledby="fps-title" aria-describedby="fps-what">
-        <button type="button" data-fps="15">15</button>
-        <button type="button" data-fps="24">24</button>
-        <button type="button" data-fps="30">30</button>
-        <button type="button" data-fps="60">60</button>
-      </div>
-      <p id="fps-what">More looks smoother, and uses more of the processor and the graphics card.</p>
-      <details>
-        <summary><svg><use href="#right"/></svg>Every setting</summary>
-        <div id="settings"></div>
-      </details>
-    </section>
+    <div class="page" role="tabpanel" id="page-desktop" aria-labelledby="tab-desktop">
+      <section id="wallpaper" hidden>
+        <h2>Wallpaper</h2>
+        <p id="desktop-what" role="status"></p>
+        <div class="buttons">
+          <button type="button" id="desktop-put" class="lit">Set as wallpaper</button>
+          <button type="button" id="desktop-stop">Take it away</button>
+        </div>
+        <label class="choice" id="desktop-screens">Screen <select id="desktop-screen"></select></label>
+        <div class="choice"><span id="starts-title">Start with Windows</span> <button type="button" class="switch" role="switch" id="desktop-starts" aria-labelledby="starts-title"></button></div>
+        <div class="choice"><span id="battery-title">Rest while on battery</span> <button type="button" class="switch" role="switch" id="desktop-battery" aria-labelledby="battery-title"></button></div>
+      </section>
+    </div>
 
-    <section id="tools">
-      <h2>Look closer</h2>
-      <ul id="tool-list"></ul>
-      <div class="buttons">
-        <button type="button" id="check">Check for problems</button>
-        <button type="button" id="replay">Replay the building</button>
-      </div>
-      <p id="checked" role="status" hidden></p>
-      <ol id="problems"></ol>
-    </section>
+    <div class="page" role="tabpanel" id="page-graphics" aria-labelledby="tab-graphics">
+      <section id="graphics">
+                <div class="modes" id="graphics-where" role="group" aria-label="For which picture">
+          <button type="button" data-where="page">In this page</button>
+          <button type="button" data-where="desktop">On the desktop</button>
+        </div>
+        <h3 id="presets-title">Quality</h3>
+        <div class="modes" id="presets" role="group" aria-labelledby="presets-title" aria-describedby="preset-what"></div>
+        <p id="preset-what"></p>
+        <h3 id="fps-title">Most pictures a second</h3>
+        <div class="modes" id="fps" role="group" aria-labelledby="fps-title" aria-describedby="fps-what">
+          <button type="button" data-fps="15">15</button>
+          <button type="button" data-fps="24">24</button>
+          <button type="button" data-fps="30">30</button>
+          <button type="button" data-fps="60">60</button>
+        </div>
+        <p id="fps-what">More looks smoother, and uses more of the processor and the graphics card.</p>
+        <details>
+          <summary><svg><use href="#right"/></svg>Every setting</summary>
+          <div id="settings"></div>
+        </details>
+      </section>
+    </div>
+
+    <div class="page" role="tabpanel" id="page-assistant" aria-labelledby="tab-assistant">
+      <section id="assistant">
+        <h2 id="connected"></h2>
+        <p id="connect-help"></p>
+        <ul id="log" aria-label="What was done last"></ul>
+        <button type="button" id="undo" hidden>Undo the last change</button>
+        <details id="connect">
+          <summary><svg><use href="#right"/></svg>How to connect</summary>
+          <div class="modes" id="programs" role="group" aria-label="Which program">
+            <button type="button" data-program="desktop">Claude app</button>
+            <button type="button" data-program="code">Claude Code</button>
+            <button type="button" data-program="chatgpt">ChatGPT</button>
+          </div>
+          <p id="how"></p>
+          <pre id="command" tabindex="0"></pre>
+          <button type="button" id="copy">Copy</button>
+        </details>
+      </section>
+    </div>
   </aside>
 </div>
 
