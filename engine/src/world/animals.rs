@@ -6,6 +6,7 @@ use bevy::{ecs::system::SystemState, platform::collections::HashMap, prelude::*}
 use super::{Builder, Looks, Store, filling, shelf::Models};
 use crate::{
     check::Tag,
+    life::Pod,
     physics::Physics,
     roam::Roamer,
     scene::{Object, Scene},
@@ -30,9 +31,9 @@ pub fn only(before: &Scene, after: &Scene) -> bool {
     filling::fits(before, after) && rest(before) == rest(after)
 }
 
-/// How many copies of an object there are.
+/// How many copies of an object there are, with those that are not born yet.
 fn count(object: &Object) -> usize {
-    object.scatter.as_ref().map_or(1, |scatter| scatter.count)
+    object.room()
 }
 
 /// Whether two objects are the same kind of animal, however many there are.
@@ -152,6 +153,15 @@ fn take_out(world: &mut World, physics: &mut Physics, stays: &[Option<(usize, us
         }
         world.despawn(animal);
         physics.remove(body);
+        let eggs: Vec<_> = world
+            .query::<(Entity, &Pod)>()
+            .iter(world)
+            .filter(|(_, pod)| pod.of == animal)
+            .map(|(egg, _)| egg)
+            .collect();
+        for egg in eggs {
+            world.despawn(egg);
+        }
     }
 }
 

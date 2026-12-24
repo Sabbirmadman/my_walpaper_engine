@@ -1,7 +1,8 @@
 //! What lives in the tank feeds itself. Plants and wood have food that comes
 //! back with the light, and grow. Animals go there when they are hungry, get
 //! old and die. Bodies are carried away or rot, which feeds what grows around
-//! them, and young come out where there is enough for them to grow up on.
+//! them. Two grown ones lay eggs, more often the fewer of them are left, and
+//! what hatches grows up.
 
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use bevy::{platform::collections::HashMap, prelude::*, time::TimeUpdateStrategy}
 use serde_json::json;
 
 use crate::{
-    physics::{FIXED, Physics},
+    physics::{FIXED, LOOSE, Physics},
     roam::Roamer,
     scene::{Food, Life},
     shapes::Random,
@@ -59,10 +60,14 @@ pub struct Census {
     /// How long everything has lived, and how many days of the tank that is.
     pub seconds: f64,
     pub days: f32,
+    pub laid: u32,
     pub born: u32,
     pub died: u32,
-    /// By a hunter.
+    /// Of those that died, how many found nothing to eat for too long.
+    pub starved: u32,
+    /// By a hunter, and eggs by anyone.
     pub eaten: u32,
+    pub robbed: u32,
     pub meals: u32,
     /// Pieces of bodies that were carried away or eaten.
     pub pieces: u32,
@@ -124,6 +129,35 @@ impl Table {
     }
 }
 
+/// How far a life has got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    Egg,
+    Young,
+    Grown,
+    Old,
+}
+
+/// An egg that lies somewhere, and the seconds until it hatches.
+struct Egg {
+    at: Vec3,
+    left: f32,
+    whole: f32,
+}
+
+/// Why it is on its way.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+enum Reason {
+    #[default]
+    Food,
+    /// To eat a body or an egg that lay there when it set off.
+    Body,
+    Egg,
+    /// To lay its eggs, and to meet the one that does.
+    Lay,
+    Meet,
+}
+
 /// On an animal that has a life.
 #[derive(Component)]
 pub struct Living {
@@ -138,9 +172,20 @@ pub struct Living {
     trip: f32,
     /// Of its body, once it is dead.
     left: f32,
-    /// Days until a young one can take its place, once it is gone.
-    expecting: Option<f32>,
+    /// What it still is in, before it has hatched.
+    egg: Option<Egg>,
+    /// Seconds until it can lay eggs again, and whether it has met another one.
+    ripe: f32,
+    mated: bool,
+    /// How many places in a row it could not get to.
+    missed: u8,
+    errand: Reason,
+    /// Whether it was there from the start, and whether it has lived.
+    first: bool,
+    lived: bool,
     nest: Option<Vec3>,
+    /// Where it can lay its eggs if that isn't at food, and how wide that is.
+    homes: Vec<(Vec3, f32)>,
     /// Seconds that one of the land has been under water.
     wet: f32,
     /// What it found no way to, and leaves alone until it has eaten.
@@ -149,25 +194,38 @@ pub struct Living {
 }
 
 impl Living {
-    pub fn new(life: &Life, nest: Option<Vec3>, seed: u32) -> Self {
+    pub fn new(life: &Life, nest: Option<Vec3>, homes: Vec<(Vec3, f32)>, seed: u32) -> Self {
         let mut random = Random::new(seed ^ 0x51fe);
         let until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
-        let age = if until.is_finite() { until * random.between(0.05, 0.85) } else { 1.0 };
-        let trip = life.meal;
+        let age = if until.is_finite() { until * random.between(0.05, 0.6) } else { 1.0 };
         let appetite = life.hungry * random.unit();
         Self {
             age,
             until,
             appetite,
             hungry: 0.0,
-            trip,
+            trip: life.meal,
             left: 1.0,
-            expecting: None,
+            egg: None,
+            ripe: every(life) * random.unit(),
+            // The first ones met others before they came here.
+            mated: true,
+            missed: 0,
+            errand: Reason::Food,
+            first: true,
+            lived: true,
             nest,
+            homes,
             wet: 0.0,
             shuns: Vec::new(),
             random,
         }
+    }
+
+    /// One that is not born yet, for whom there is room later.
+    pub fn unborn(mut self) -> Self {
+        (self.first, self.lived) = (false, false);
+        self
     }
 
     /// How fast it gets hungry when life goes this fast. No faster than its
@@ -178,12 +236,25 @@ impl Living {
         speed.min(most.max(1.0))
     }
 
-    /// How large it is at its age. It is full-grown after a sixth of its life.
+    /// How large it is at its age.
     pub fn size(&self, life: &Life) -> f32 {
         if self.until.is_infinite() {
             return 1.0;
         }
-        life.young + (1.0 - life.young) * (self.age / (self.until / 6.0)).clamp(0.0, 1.0)
+        life.young + (1.0 - life.young) * (self.age / (self.until * life.grown)).clamp(0.0, 1.0)
+    }
+
+    pub fn stage(&self, life: &Life) -> Stage {
+        let part = if self.until.is_infinite() { 0.5 } else { self.age / self.until };
+        if self.egg.is_some() {
+            Stage::Egg
+        } else if part < life.grown {
+            Stage::Young
+        } else if part < OLD {
+            Stage::Grown
+        } else {
+            Stage::Old
+        }
     }
 }
 
@@ -197,12 +268,12 @@ impl Plugin for LifePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Clock>()
             .init_resource::<Census>()
-            .add_systems(Update, (go_on, tell).chain().before(crate::hunt::watch));
+            .add_systems(Update, (go_on, tell, show_eggs).chain().before(crate::hunt::watch));
     }
 }
 
 /// Lets a tank live for some days without drawing it, as fast as that goes, and
-/// says how everyone is ten times on the way.
+/// says how everyone is again and again on the way.
 pub struct TrialPlugin {
     pub days: f32,
 }
@@ -222,15 +293,18 @@ impl Plugin for TrialPlugin {
     }
 }
 
+/// How often a trial says how everyone is, on its way.
+const SAYS: u32 = 40;
+
 fn run_trial(
     mut trial: ResMut<Trial>,
     census: Res<Census>,
     mut clock: ResMut<Clock>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if trial.said > 10 {
+    if trial.said > SAYS {
         exit.write(AppExit::Success);
-    } else if census.days >= trial.days * trial.said as f32 / 10.0 {
+    } else if census.days >= trial.days * trial.said as f32 / SAYS as f32 {
         trial.said += 1;
         clock.say = true;
     }
@@ -240,6 +314,8 @@ fn run_trial(
 const LOOKS: f32 = 0.25;
 /// The time between two meals is at least so many times what one trip takes.
 const TRIPS: f32 = 3.0;
+/// It starves after going without so many meals.
+const STARVES: f32 = 8.0;
 /// Hours until a body that nobody finds has rotted.
 const ROTS: f32 = 24.0;
 /// Seconds under water after which one that lives on land is dead.
@@ -249,11 +325,127 @@ const SMELL: f32 = 2.6;
 /// How many go to the same place at once, and to the same body.
 const GUESTS: usize = 2;
 const HELPERS: usize = 5;
+/// The last part of a life, in which nobody has young any more.
+const OLD: f32 = 0.8;
 
-struct Body {
+/// How far it is to a good place for eggs, about.
+const WAY: f32 = 1.0;
+/// The part of its life after which it no longer needs to meet another one.
+const ALONE: f32 = 0.55;
+
+/// Something that lies there and can be eaten: a body or an egg.
+struct Lying {
     entity: Entity,
     at: Vec3,
     wide: f32,
+    /// Whose egg it is.
+    egg: Option<String>,
+}
+
+struct Grown {
+    entity: Entity,
+    name: String,
+    at: Vec3,
+}
+
+/// Eggs that were just laid.
+struct Clutch {
+    /// Who comes out of them.
+    name: String,
+    at: Vec3,
+    long: f32,
+    count: usize,
+    seconds: f32,
+}
+
+/// Everyone at one moment, before anybody does anything.
+#[derive(Default)]
+struct Crowd {
+    /// The grown kind that the young of another object belong to.
+    kin: HashMap<String, String>,
+    /// How many of a kind there are, with their young and their eggs.
+    many: HashMap<String, usize>,
+    /// How many there were when the scene was opened.
+    wanted: HashMap<String, usize>,
+    /// Animals that are not born yet.
+    free: HashMap<String, Vec<Entity>>,
+    grown: Vec<Grown>,
+    lying: Vec<Lying>,
+    guests: HashMap<Entity, usize>,
+}
+
+impl Crowd {
+    fn of(animals: &Query<(Entity, &mut Roamer, &mut Living)>, physics: &Physics) -> Self {
+        let mut crowd = Self::default();
+        for (_, roamer, _) in animals {
+            let Some(life) = roamer.life() else { continue };
+            if let Some(young) = &life.eggs.hatches {
+                crowd.kin.entry_ref(young.as_str()).or_insert_with(|| roamer.name.clone());
+            }
+            if let Some(grown) = &life.becomes {
+                crowd.kin.entry_ref(roamer.name.as_str()).or_insert_with(|| grown.clone());
+            }
+        }
+        for (entity, roamer, living) in animals {
+            let family = crowd.family(&roamer.name).to_string();
+            if let Some(errand) = &roamer.errand {
+                *crowd.guests.entry(errand.to).or_default() += 1;
+            }
+            *crowd.wanted.entry_ref(&*family).or_default() += usize::from(living.first);
+            if let Some(egg) = &living.egg {
+                let egg = Lying { entity, at: egg.at, wide: 0.0, egg: Some(format!("{} eggs", roamer.name)) };
+                crowd.lying.push(egg);
+            } else if roamer.is_away() {
+                crowd.free.entry_ref(roamer.name.as_str()).or_default().push(entity);
+                continue;
+            }
+            let at = physics.body(roamer.body).translation();
+            if roamer.is_dead() && !roamer.is_away() {
+                if living.left > 0.05 {
+                    crowd.lying.push(Lying { entity, at, wide: roamer.length() * 0.5, egg: None });
+                }
+                continue;
+            }
+            *crowd.many.entry(family).or_default() += 1;
+            if roamer.life().is_some_and(|life| living.stage(life) == Stage::Grown) && !roamer.is_away() {
+                crowd.grown.push(Grown { entity, name: roamer.name.clone(), at });
+            }
+        }
+        crowd
+    }
+
+    fn family<'a>(&'a self, name: &'a str) -> &'a str {
+        self.kin.get(name).map_or(name, String::as_str)
+    }
+
+    /// How much sooner than usual there are eggs again: more than twice if the
+    /// kind is nearly gone, and hardly ever once there are far more than at the
+    /// start. They get in each other's way long before the food runs out.
+    fn room(&self, name: &str) -> f32 {
+        let family = self.family(name);
+        let many = self.many.get(family).copied().unwrap_or(0) as f32;
+        let wanted = self.wanted.get(family).copied().unwrap_or(1).max(1) as f32;
+        (2.5 - 1.5 * many / wanted).clamp(0.05, 2.5)
+    }
+
+    fn mate(&self, own: Entity, name: &str, at: Vec3) -> Option<&Grown> {
+        let others = self.grown.iter().filter(|other| other.entity != own && other.name == name);
+        others.min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)))
+    }
+}
+
+/// A place in shallow water with nothing over it, not farther than this from
+/// `near`.
+fn shallows(physics: &Physics, pool: &Pool, near: Vec3, far: f32, random: &mut Random) -> Option<Vec3> {
+    (0..40).find_map(|_| {
+        let way = Quat::from_rotation_y(random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
+        let at = near + way * far * random.unit().sqrt();
+        let (level, floor) = (pool.level(at.x, at.z)?, pool.floor_at(at.x, at.z)?);
+        let is_open = physics
+            .below(at.with_y(level + 0.8), 2.0, FIXED | LOOSE)
+            .is_none_or(|top| top.height < level - 0.03);
+        ((0.04..1.0).contains(&(level - floor)) && is_open).then(|| at.with_y(floor + 0.02))
+    })
 }
 
 /// One look at everything that lives.
@@ -294,37 +486,30 @@ pub fn go_on(
         }
     }
 
-    // Who is where, and who is going where.
-    let mut guests: HashMap<Entity, usize> = HashMap::new();
-    let mut bodies = Vec::new();
-    for (entity, roamer, living) in &animals {
-        if let Some(errand) = &roamer.errand {
-            *guests.entry(errand.to).or_default() += 1;
-        }
-        if roamer.is_dead() && !roamer.is_away() && living.left > 0.05 {
-            let at = physics.body(roamer.body).translation();
-            bodies.push(Body { entity, at, wide: roamer.length() * 0.5 });
-        }
-    }
-
+    let mut crowd = Crowd::of(&animals, physics);
     let mut bitten: Vec<Entity> = Vec::new();
     let mut rotted: Vec<Vec3> = Vec::new();
+    let mut clutches: Vec<Clutch> = Vec::new();
+    // Who is asked to come where.
+    let mut asked: Vec<(Entity, Vec3)> = Vec::new();
+    // Who turns into something else: into what, where, how long it is and how it faces.
+    let mut changes: Vec<(Entity, String, Vec3, f32, Quat)> = Vec::new();
     for (own, mut roamer, mut living) in &mut animals {
         let Some(life) = roamer.life().cloned() else { continue };
         let living = &mut *living;
         if roamer.is_away() {
-            be_born(&mut roamer, living, &life, days, physics, (soil, &pool), &mut tables, &mut census);
+            living.hatch(&mut roamer, &life, seconds, physics, (soil, &pool), &mut census);
             continue;
         }
-        living.expecting = None;
         if roamer.is_dead() {
             living.left -= days * 24.0 / ROTS;
-            if living.left <= 0.0 {
+            if living.left <= 0.01 {
                 rotted.push(physics.body(roamer.body).translation());
                 roamer.leave(physics);
                 continue;
             }
-            let size = living.size(&life) * (0.4 + 0.6 * living.left);
+            // Nothing of it is left to be seen in the end.
+            let size = living.size(&life) * living.left.sqrt();
             roamer.grow(physics, size);
             continue;
         }
@@ -333,9 +518,17 @@ pub fn go_on(
         let is_under =
             roamer.is_of_the_land(&pool, at) && pool.level(at.x, at.z).is_some_and(|level| at.y < level);
         living.wet = if is_under { living.wet + LOOKS } else { 0.0 };
-        if (living.age > living.until || living.wet > DROWNS) && roamer.can_die() {
+        let faster = living.appetite_for(life.hungry, clock.speed);
+        let starves = !life.eats.is_empty() && living.hungry * faster > STARVES * life.hungry.max(15.0);
+        if (living.age > living.until || living.wet > DROWNS || starves) && roamer.can_die() {
+            if let Some(other) = life.becomes.as_ref().filter(|_| !starves && living.wet <= DROWNS) {
+                changes.push((own, other.clone(), at, roamer.length(), roamer.facing));
+                continue;
+            }
             census.died += 1;
+            census.starved += u32::from(starves && living.age <= living.until);
             living.left = 1.0;
+            living.errand = Reason::Food;
             roamer.die(physics);
             continue;
         }
@@ -344,60 +537,153 @@ pub fn go_on(
             // It gets hungry by itself as well, as fast as it moves.
             roamer.get_hungry(moment * (living.appetite_for(every, clock.speed) - 1.0));
         }
-        let faster = living.appetite_for(life.hungry, clock.speed);
 
+        let more = crowd.room(&roamer.name).max(1.0);
         if let Some(place) = roamer.done.take() {
-            if place == own {
-                // Home, where all of them eat it.
-                roamer.carries = false;
-                living.appetite = 1.0;
-            } else {
-                census.meals += 1;
-                living.shuns.clear();
-                living.appetite = life.hungry * living.random.between(0.7, 1.3);
-                living.trip += (std::mem::take(&mut living.hungry) - living.trip) * 0.3;
-                if let Ok((_, mut table, _)) = tables.get_mut(place) {
-                    table.eat(clock.speed / faster);
-                } else {
-                    bitten.push(place);
-                    if let Some(nest) = living.nest {
-                        roamer.carries = true;
-                        let near = roamer.length();
-                        roamer.go_to(physics, own, nest, near, 0.6);
-                        continue;
+            match std::mem::take(&mut living.errand) {
+                Reason::Lay => {
+                    let long = roamer.length();
+                    let mate = crowd.mate(own, &roamer.name, at);
+                    // Once is enough: what she got from him lasts her whole life.
+                    living.mated |= mate.is_some_and(|mate| mate.at.distance(at) < (long * 4.0).max(0.8));
+                    living.missed = 0;
+                    if living.mated {
+                        let foot = at - Vec3::Y * roamer.sits();
+                        clutches.push(living.lay(&roamer, &life, foot, more));
+                    } else {
+                        living.ripe = living.random.between(2.0, 6.0) * clock.speed;
+                    }
+                }
+                Reason::Meet => {}
+                Reason::Body | Reason::Food if place == own => {
+                    // Home, where all of them eat it.
+                    roamer.carries = false;
+                    living.appetite = 1.0;
+                }
+                why @ (Reason::Body | Reason::Egg)
+                    if !crowd
+                        .lying
+                        .iter()
+                        .any(|one| one.entity == place && one.egg.is_some() == (why == Reason::Egg)) =>
+                {
+                    // Somebody else was faster.
+                    living.appetite = 0.0;
+                }
+                Reason::Food | Reason::Body | Reason::Egg => {
+                    census.meals += 1;
+                    living.shuns.clear();
+                    living.appetite = life.hungry * living.random.between(0.7, 1.3);
+                    living.trip += (std::mem::take(&mut living.hungry) - living.trip) * 0.3;
+                    if let Ok((_, mut table, _)) = tables.get_mut(place) {
+                        table.eat(clock.speed / faster);
+                    } else {
+                        bitten.push(place);
+                        if let Some(nest) = living.nest {
+                            roamer.carries = true;
+                            let near = roamer.length();
+                            roamer.go_to(physics, own, nest, near, 0.6);
+                            continue;
+                        }
                     }
                 }
             }
         }
-        if roamer.carries && roamer.errand.is_none() {
-            // It could not get home, so it eats that here.
-            roamer.carries = false;
+        if roamer.errand.is_none() {
+            if roamer.carries {
+                // It could not get home, so it eats that here.
+                roamer.carries = false;
+            }
+            if std::mem::take(&mut living.errand) == Reason::Lay {
+                // It could not get there.
+                living.ripe = living.random.between(3.0, 8.0) * clock.speed;
+                living.missed += 1;
+                if living.missed > 3 && living.mated && !roamer.flies() {
+                    // Then this place has to do.
+                    living.missed = 0;
+                    clutches.push(living.lay(&roamer, &life, at, more));
+                }
+            }
         }
         if let Some(place) = roamer.refused.take() {
             living.shuns.push(place);
             living.appetite = living.appetite.max(living.random.between(1.0, 4.0));
         }
         living.appetite -= moment * faster;
-        if living.appetite > 0.0 {
-            living.hungry = 0.0;
+        // Hunters see to that themselves, and some don't eat at all.
+        let is_full = living.appetite > 0.0 || life.eats.is_empty();
+        living.hungry = if is_full { 0.0 } else { living.hungry + moment };
+
+        // Young ones, as long as it is well.
+        // Old ones only have some if hardly anyone is left.
+        let stage = living.stage(&life);
+        if (stage == Stage::Grown || stage == Stage::Old && more > 1.5) && life.born.is_some() {
+            // One that has been alone for so long has young all the same, as
+            // snails do. Otherwise a kind would end with one missed meeting.
+            living.mated |= living.age > living.until * ALONE;
+            living.ripe -= seconds * crowd.room(&roamer.name);
+            let young = life.eggs.hatches.as_ref().unwrap_or(&roamer.name);
+            let is_well = living.hungry * faster < life.hungry * 2.0;
+            let has_room = crowd.free.get(young.as_str()).is_some_and(|free| !free.is_empty());
+            if living.ripe <= 0.0 && is_well && has_room {
+                let mate = crowd.mate(own, &roamer.name, at).map(|mate| (mate.entity, mate.at));
+                // At high speed its life is over before it gets anywhere.
+                let trip = 4.0 + WAY / roamer.roam.speed.max(0.01);
+                let is_late = living.mated && !is_hopper(&roamer) && trip * clock.speed > lasts(&life) * 0.15;
+                if is_late {
+                    clutches.push(living.lay(&roamer, &life, at, more));
+                } else if roamer.is_free() && (living.mated || mate.is_some()) {
+                    let spot = living.place_for_eggs(&roamer, &life, at, physics, (soil, &pool), &tables);
+                    if let Some((spot, wide)) = spot {
+                        let near = roamer.length() * 0.5 + if roamer.walks() { wide.min(0.3) } else { 0.0 };
+                        let spot = spot + Vec3::Y * roamer.sits();
+                        roamer.go_to(physics, own, spot, near, 5.0);
+                        living.errand = Reason::Lay;
+                        if let Some((mate, _)) = mate.filter(|_| !living.mated) {
+                            asked.push((mate, spot));
+                        }
+                        continue;
+                    }
+                    living.ripe = 5.0 * clock.speed;
+                    if living.mated && !roamer.flies() {
+                        clutches.push(living.lay(&roamer, &life, at, more));
+                    }
+                } else if is_hopper(&roamer) {
+                    // Nobody can send it anywhere yet, so it waits until it
+                    // sits by the water with another one not far away.
+                    let far = roamer.length() * 3.0;
+                    living.mated |= mate.is_some_and(|(_, mate)| mate.distance(at) < far * 3.0);
+                    let spot = shallows(physics, &pool, at, far, &mut living.random).filter(|_| living.mated);
+                    living.ripe = if let Some(spot) = spot {
+                        clutches.push(living.lay(&roamer, &life, spot, more));
+                        living.ripe
+                    } else {
+                        clock.speed
+                    };
+                }
+            }
+        }
+        if living.appetite > 0.0 || !roamer.is_free() {
             continue;
         }
-        living.hungry += moment;
-        if !roamer.is_free() {
-            continue;
-        }
+
         let stay = life.meal * living.random.between(0.7, 1.3);
-        let body = bodies
+        let guests = &mut crowd.guests;
+        let lying = crowd
+            .lying
             .iter()
-            .filter(|_| life.eats.iter().any(|kind| kind == "bodies"))
-            .filter(|body| !living.shuns.contains(&body.entity))
-            .filter(|body| guests.get(&body.entity).copied().unwrap_or(0) < HELPERS)
-            .filter(|body| body.at.distance(at) < SMELL && roamer.can_eat_at(soil, &pool, body.at))
+            .filter(|one| life.eats.iter().any(|kind| kind == one.egg.as_deref().unwrap_or("bodies")))
+            .filter(|one| !living.shuns.contains(&one.entity))
+            .filter(|one| {
+                let most = if one.egg.is_some() { 1 } else { HELPERS };
+                guests.get(&one.entity).copied().unwrap_or(0) < most
+            })
+            .filter(|one| one.at.distance(at) < SMELL && roamer.can_eat_at(soil, &pool, one.at))
             .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)));
-        if let Some(body) = body {
+        if let Some(body) = lying {
             *guests.entry(body.entity).or_default() += 1;
             let near = roamer.length() * 0.5 + body.wide * 0.8;
             roamer.go_to(physics, body.entity, body.at, near, stay);
+            living.errand = if body.egg.is_some() { Reason::Egg } else { Reason::Body };
             continue;
         }
         let mut best: Option<(f32, Entity, Vec3, f32)> = None;
@@ -422,24 +708,81 @@ pub fn go_on(
             }
         }
         let Some((_, entity, spot, wide)) = best else {
-            living.appetite = 5.0;
+            living.appetite = living.appetite.max(-1.0);
             living.shuns.clear();
             continue;
         };
         let spot = spot + Vec3::Y * roamer.sits();
         if roamer.flies() && !roamer.can_land(physics, spot) {
-            living.appetite = 0.5;
             continue;
         }
         *guests.entry(entity).or_default() += 1;
-        let near = roamer.length() * 0.5 + if roamer.walks() { wide.min(0.3) } else { 0.0 };
+        // Tiny ones are content with being at the plant.
+        let near = (roamer.length() * 0.5).max(0.07) + if roamer.walks() { wide.min(0.3) } else { 0.0 };
         roamer.go_to(physics, entity, spot, near, stay);
     }
 
+    for (mate, spot) in asked {
+        let Ok((own, mut roamer, mut living)) = animals.get_mut(mate) else { continue };
+        if roamer.is_free() {
+            let side = Quat::from_rotation_y(living.random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
+            let spot = spot + side * roamer.length() + Vec3::Y * roamer.sits();
+            let near = roamer.length();
+            roamer.go_to(physics, own, spot, near, 5.0);
+            living.errand = Reason::Meet;
+        }
+    }
+    for clutch in clutches {
+        let Some(free) = crowd.free.get_mut(clutch.name.as_str()) else { continue };
+        let under =
+            |at: Vec3| physics.below(at + Vec3::Y * 0.15, 6.0, FIXED | LOOSE).map(|ground| ground.height);
+        let Some(floor) = under(clutch.at) else { continue };
+        // Some room is left for later. With all of it taken at once, everyone
+        // would be of one age, too old for more when the first of them make room.
+        for i in 0..clutch.count.min(free.len().div_ceil(2)) {
+            let Some((_, _, mut living)) = free.pop().and_then(|one| animals.get_mut(one).ok()) else {
+                break;
+            };
+            // Side by side in a spiral, on whatever is under them.
+            let turn = Quat::from_rotation_y(i as f32 * 2.4) * Vec3::Z;
+            let aside = turn * clutch.long * 1.1 * (i as f32).sqrt();
+            // Closer together where they would roll off an edge, or lie on
+            // something else.
+            let lies = |part: f32| {
+                let at = clutch.at + aside * part;
+                under(at).filter(|height| (height - floor).abs() < 0.08).map(|height| at.with_y(height))
+            };
+            let at = [1.0, 0.7, 0.45].into_iter().find_map(lies).unwrap_or(clutch.at.with_y(floor));
+            let whole = clutch.seconds * living.random.between(0.9, 1.1);
+            living.egg = Some(Egg { at, left: whole, whole });
+            census.laid += 1;
+        }
+    }
+    for (own, name, at, long, facing) in changes {
+        let Some(new) = crowd.free.get_mut(name.as_str()).and_then(Vec::pop) else { continue };
+        let Ok([mut old, mut new]) = animals.get_many_mut([own, new]) else { continue };
+        let Some(life) = new.1.life().cloned() else { continue };
+        new.1.grow(physics, 1.0);
+        let size = (long / new.1.length()).min(1.0);
+        old.1.leave(physics);
+        new.1.facing = facing;
+        if new.1.come(physics, at, size) {
+            new.2.start(&life);
+            (new.2.lived, old.2.lived) = (true, false);
+            new.2.age = new.2.age_of(size, &life);
+        } else {
+            // No room for the new one just now, so it stays as it is.
+            old.1.come(physics, at, old.2.size(&life));
+        }
+    }
     for body in bitten {
         if let Ok((_, _, mut living)) = animals.get_mut(body) {
-            living.left -= 0.13;
-            census.pieces += 1;
+            if living.egg.take().is_some() {
+                census.robbed += 1;
+            } else {
+                living.left -= 0.13;
+                census.pieces += 1;
+            }
         }
     }
     // What rots makes the plants around it grow.
@@ -454,62 +797,211 @@ pub fn go_on(
     }
 }
 
-/// Another one grows up where there is enough for it, and comes out.
-#[expect(clippy::too_many_arguments, reason = "all of it decides where")]
-fn be_born(
-    roamer: &mut Roamer,
-    living: &mut Living,
-    life: &Life,
-    days: f32,
-    physics: &mut Physics,
-    (soil, pool): (Option<&Soil>, &Pool),
-    tables: &mut Query<(Entity, &mut Table, &mut Transform), Without<Roamer>>,
-    census: &mut Census,
-) {
-    let size = living.size(life);
-    let random = &mut living.random;
-    let Some(left) = &mut living.expecting else {
-        if !roamer.is_dead() {
-            census.eaten += 1;
+impl Living {
+    /// The first day of a new life.
+    fn start(&mut self, life: &Life) {
+        let random = &mut self.random;
+        self.until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
+        self.appetite = life.hungry * random.between(0.2, 0.8);
+        self.ripe = every(life) * random.between(0.1, 0.6);
+        (self.age, self.left, self.wet, self.hungry, self.mated) = (0.0, 1.0, 0.0, 0.0, false);
+        (self.egg, self.errand, self.missed) = (None, Reason::Food, 0);
+        self.shuns.clear();
+    }
+
+    /// The age at which one is this large.
+    fn age_of(&self, size: f32, life: &Life) -> f32 {
+        if self.until.is_infinite() || life.young >= 1.0 {
+            return 0.0;
         }
-        living.expecting = Some(random.between(0.05, 0.2));
-        // The next one, as old as those that come by themselves are.
-        living.until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
-        living.age = if life.born.is_some() { 0.0 } else { living.until.min(1e6) / 6.0 };
-        (living.left, living.wet) = (1.0, 0.0);
-        return;
-    };
-    *left -= days;
-    if *left > 0.0 {
-        return;
+        let part = ((size - life.young) / (1.0 - life.young)).clamp(0.0, 1.0);
+        part * life.grown * self.until
     }
-    let Some(food) = &life.born else { return };
-    let enough = |table: &Table| table.kind == *food && table.left > 0.5;
-    let count = tables.iter().filter(|(_, table, _)| enough(table)).count();
-    let which = (random.unit() * count as f32) as usize;
-    let Some((_, mut table, place)) = tables.iter_mut().filter(|(_, table, _)| enough(table)).nth(which)
-    else {
-        return;
-    };
-    let spot = (random.unit() * table.spots.len() as f32) as usize;
-    let mut at = table.spots.get(spot).map_or(place.translation, |&spot| place.transform_point(spot));
-    if roamer.walks() {
-        let way = Quat::from_rotation_y(random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
-        at = place.translation + way * (table.wide + 0.1);
-    }
-    if !roamer.swims() {
-        let Some(ground) = physics.below(at + Vec3::Y * 0.6, 3.0, FIXED) else { return };
+
+    /// Lets time go by for an egg, and lets the young one out of it.
+    fn hatch(
+        &mut self,
+        roamer: &mut Roamer,
+        life: &Life,
+        seconds: f32,
+        physics: &mut Physics,
+        (soil, pool): (Option<&Soil>, &Pool),
+        census: &mut Census,
+    ) {
+        let Some(egg) = &mut self.egg else {
+            if self.lived {
+                // It was alive a moment ago, and no body is left.
+                self.lived = false;
+                census.eaten += u32::from(!roamer.is_dead());
+            }
+            return;
+        };
+        egg.left -= seconds;
+        if egg.left > 0.0 {
+            return;
+        }
+        // Somebody may be sitting on it. Then it comes out beside it, later.
+        let beside = (-egg.left / seconds.max(0.01) * 0.02 - 0.02).clamp(0.0, 1.0) * 0.5;
+        let side = Quat::from_rotation_y(self.random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
+        let mut at = egg.at + side * beside;
+        if beside > 0.0 {
+            let ground = physics.below(at + Vec3::Y * 0.3, 1.0, FIXED | LOOSE);
+            at = ground.map_or(at, |ground| at.with_y(ground.height));
+        }
         // Not by the size it has now: the one before it shrank while it rotted.
-        roamer.grow(physics, size);
-        at.y = ground.height + roamer.sits() * 1.2;
+        roamer.grow(physics, life.young);
+        at.y += roamer.sits() * 1.2 + if roamer.flies() { beside } else { 0.0 };
+        // What flies has crept up to the surface by then.
+        if let Some(level) = pool.level(at.x, at.z).filter(|level| roamer.flies() && at.y < *level) {
+            at.y = level + roamer.sits() * 1.2 + beside;
+        }
+        let is_wet = roamer.swims() == pool.level(at.x, at.z).is_some_and(|level| at.y < level);
+        if (roamer.swims() && !is_wet) || (roamer.walks() && !roamer.can_eat_at(soil, pool, at)) {
+            return;
+        }
+        if roamer.come(physics, at, life.young) {
+            self.start(life);
+            self.lived = true;
+            census.born += 1;
+        }
     }
-    if !roamer.can_eat_at(soil, pool, at) || !roamer.come(physics, at, size) {
-        return;
+
+    /// Where it could lay its eggs now, and how wide what is there is.
+    fn place_for_eggs(
+        &mut self,
+        roamer: &Roamer,
+        life: &Life,
+        at: Vec3,
+        physics: &Physics,
+        (soil, pool): (Option<&Soil>, &Pool),
+        tables: &Query<(Entity, &mut Table, &mut Transform), Without<Roamer>>,
+    ) -> Option<(Vec3, f32)> {
+        let born = life.born.as_ref()?;
+        if born == "water" {
+            let spot = shallows(physics, pool, at, 2.5, &mut self.random)?;
+            return roamer.can_eat_at(soil, pool, spot).then_some((spot, 0.0));
+        }
+        let random = &mut self.random;
+        let foods = tables.iter().filter(|(_, table, _)| table.kind == *born).map(|(_, table, place)| {
+            let spot = (random.unit() * table.spots.len() as f32) as usize;
+            let spot = table.spots.get(spot).filter(|_| roamer.flies());
+            (spot.map_or(place.translation, |&spot| place.transform_point(spot)), table.wide)
+        });
+        // Who comes from above sits down on top of it.
+        let on_top = |(spot, wide): (Vec3, f32)| {
+            let top = physics.below(spot + Vec3::Y, 1.5, FIXED).filter(|_| roamer.flies());
+            (0.0, (top.map_or(spot, |top| spot.with_y(top.height.max(spot.y))), wide))
+        };
+        let mut places: Vec<_> = foods.chain(self.homes.iter().copied()).map(on_top).collect();
+        // Not always the nearest, but seldom one at the other end of the tank.
+        for (far, (spot, _)) in &mut places {
+            *far = spot.distance(at) * self.random.between(0.4, 1.6);
+        }
+        places.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let sits = Vec3::Y * roamer.sits();
+        let is_good = |spot: Vec3| {
+            roamer.can_eat_at(soil, pool, spot) && (!roamer.flies() || roamer.can_land(physics, spot + sits))
+        };
+        places.into_iter().map(|(_, place)| place).find(|(spot, _)| is_good(*spot))
     }
-    table.left -= 0.4;
-    living.expecting = None;
-    living.appetite = life.hungry * random.between(0.3, 1.0);
-    census.born += 1;
+
+    /// Its eggs, at the place it came to. `more` of them if few are left.
+    fn lay(&mut self, roamer: &Roamer, life: &Life, at: Vec3, more: f32) -> Clutch {
+        // Who was busy or went a long way has more of them at once.
+        let every = every(life);
+        let late = 1.0 + (-self.ripe / every).clamp(0.0, 3.0);
+        self.ripe = every * self.random.between(0.8, 1.2);
+        Clutch {
+            name: life.eggs.hatches.clone().unwrap_or_else(|| roamer.name.clone()),
+            at,
+            long: egg_size(life) * roamer.length(),
+            count: (life.eggs.count as f32 * late * more).round() as usize,
+            seconds: hatching(life),
+        }
+    }
+}
+
+fn is_hopper(roamer: &Roamer) -> bool {
+    !roamer.walks() && !roamer.swims() && !roamer.flies()
+}
+
+/// How many seconds one of middling age lives.
+fn lasts(life: &Life) -> f32 {
+    let days = life.days.map_or(1000.0, |[least, most]| (least + most) / 2.0);
+    life.minutes.unwrap_or_else(|| minutes(days)) * 60.0
+}
+
+/// The part of a life that so many days are.
+fn part_of(days: f32, life: &Life) -> f32 {
+    days / life.days.map_or(1000.0, |[least, most]| (least + most) / 2.0)
+}
+
+/// Seconds between two times that it lays eggs.
+fn every(life: &Life) -> f32 {
+    lasts(life) * life.eggs.every.map_or(0.2, |days| part_of(days, life).clamp(0.04, 1.0))
+}
+
+/// Seconds until an egg hatches. Short times are stretched, or the eggs of what
+/// lives for years would be gone before anyone sees them.
+fn hatching(life: &Life) -> f32 {
+    lasts(life) * life.eggs.days.map_or(0.1, |days| (part_of(days, life).sqrt() * 0.7).clamp(0.03, 0.6))
+}
+
+/// How long an egg is, compared to a full-grown animal.
+pub fn egg_size(life: &Life) -> f32 {
+    life.eggs.size.unwrap_or(life.young * 0.6)
+}
+
+/// What is seen of an egg, on its own in the scene.
+#[derive(Component)]
+pub struct Pod {
+    /// The animal that comes out of it.
+    pub of: Entity,
+    pub size: Vec3,
+    /// From 0 to 1, while it is laid and while it is left.
+    pub there: f32,
+}
+
+/// Seconds in which an egg is laid, or an empty one falls apart.
+const LAYS: f32 = 1.5;
+
+/// Shows the eggs that lie somewhere.
+fn show_eggs(
+    time: Res<Time>,
+    animals: Query<&Living>,
+    mut pods: Query<(&mut Pod, &mut Transform, &mut Visibility)>,
+) {
+    let step = time.delta_secs() / LAYS;
+    for (mut pod, mut place, mut shown) in &mut pods {
+        let egg = animals.get(pod.of).ok().and_then(|living| living.egg.as_ref());
+        shown.set_if_neq(if egg.is_some() || pod.there > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if egg.is_none() && pod.there == 0.0 {
+            continue;
+        }
+        let there = (pod.there + if egg.is_some() { step } else { -step }).clamp(0.0, 1.0);
+        let grows = there != pod.there;
+        pod.bypass_change_detection().there = there;
+        let mut wanted = *place;
+        let scale = pod.size * there.max(1e-3);
+        if let Some(egg) = egg {
+            // It swells a little until it hatches.
+            wanted.scale = scale * (0.8 + 0.2 * (1.0 - egg.left / egg.whole).clamp(0.0, 1.0));
+            wanted.rotation = Quat::from_rotation_y((egg.at.x * 91.0 + egg.at.z * 57.0) % 6.3);
+            wanted.translation = egg.at;
+        } else {
+            wanted.translation.y -= wanted.scale.y * 0.45;
+            wanted.scale = scale;
+        }
+        wanted.translation.y += wanted.scale.y * 0.45;
+        // Written only when that can be seen.
+        if grows || (wanted.scale.x - place.scale.x).abs() > 0.004 * pod.size.x {
+            *place = wanted;
+        }
+    }
 }
 
 fn short(number: f32) -> f64 {
@@ -531,8 +1023,9 @@ fn tell(
     if census.days != fewest.0 {
         fewest.0 = census.days;
         let mut now: HashMap<&str, u32> = HashMap::new();
-        for (roamer, ..) in &animals {
-            *now.entry(&roamer.name).or_default() += u32::from(!roamer.is_away() && !roamer.is_dead());
+        for (roamer, living, _) in &animals {
+            let is_there = living.egg.is_some() || !roamer.is_away() && !roamer.is_dead();
+            *now.entry(&roamer.name).or_default() += u32::from(is_there);
         }
         for (name, count) in now {
             let least = fewest.1.entry_ref(name).or_insert(count);
@@ -546,23 +1039,27 @@ fn tell(
     if !std::mem::take(&mut clock.bypass_change_detection().say) {
         return;
     }
-    let mut kinds: std::collections::BTreeMap<&str, [u32; 4]> = default();
-    let mut bodies = Vec::new();
+    let mut kinds: std::collections::BTreeMap<&str, [u32; 6]> = default();
+    let (mut bodies, mut eggs) = (Vec::new(), Vec::new());
     for (roamer, living, place) in &animals {
-        if roamer.is_dead() && !roamer.is_away() {
+        if let Some(egg) = &living.egg {
+            let at = egg.at.to_array().map(short);
+            eggs.push(json!({ "name": roamer.name, "at": at, "seconds": egg.left.round() }));
+        }
+        let is_there = !roamer.is_away();
+        if roamer.is_dead() && is_there {
             let at = place.translation.to_array().map(short);
             bodies.push(json!({ "name": roamer.name, "at": at, "left": short(living.left) }));
         }
         let count = kinds.entry(&roamer.name).or_default();
-        let young = roamer.life().is_some_and(|life| living.size(life) < 0.95);
-        count[if roamer.is_away() {
-            3
-        } else if roamer.is_dead() {
-            2
-        } else if young {
-            1
-        } else {
-            0
+        let stage = roamer.life().map_or(Stage::Grown, |life| living.stage(life));
+        count[match stage {
+            Stage::Egg => 0,
+            _ if !is_there => 5,
+            _ if roamer.is_dead() => 4,
+            Stage::Young => 1,
+            Stage::Grown => 2,
+            Stage::Old => 3,
         }] += 1;
     }
     let mut food: std::collections::BTreeMap<&str, Vec<f32>> = default();
@@ -571,10 +1068,10 @@ fn tell(
     }
     let animals: serde_json::Map<_, _> = kinds
         .into_iter()
-        .map(|(name, [grown, young, dead, unborn])| {
+        .map(|(name, [egg, young, grown, old, dead, unborn])| {
             (
                 name.to_string(),
-                json!({ "grown": grown, "young": young, "dead": dead, "unborn": unborn,
+                json!({ "egg": egg, "young": young, "grown": grown, "old": old, "dead": dead, "unborn": unborn,
                 "fewest": fewest.1.get(name) }),
             )
         })
@@ -587,9 +1084,10 @@ fn tell(
         })
         .collect();
     let about = json!({
-        "seconds": census.seconds.round(), "days": short(census.days), "born": census.born, "died": census.died,
+        "seconds": census.seconds.round(), "days": short(census.days), "laid": census.laid, "born": census.born, "died": census.died,
+        "starved": census.starved, "robbed": census.robbed,
         "eaten": census.eaten, "meals": census.meals, "pieces": census.pieces, "rotted": census.rotted,
-        "animals": animals, "bodies": bodies, "food": food,
+        "animals": animals, "bodies": bodies, "eggs": eggs, "food": food,
     });
     eprintln!("@life {about}");
 }
@@ -600,7 +1098,7 @@ mod tests {
     use crate::{
         nature,
         roam::Around,
-        scene::{Hill, Roam, Terrain},
+        scene::{Eggs, Hill, Roam, Terrain},
     };
     use std::time::Duration;
 
@@ -647,7 +1145,11 @@ mod tests {
             dying: None,
             rolls: 170.0,
             born: Some("wood".into()),
+            eggs: Eggs { count: 3, ..default() },
             young: 0.7,
+            grown: 0.2,
+            becomes: None,
+            most: None,
             nest: None,
             carrying: None,
         };
@@ -675,7 +1177,7 @@ mod tests {
             }),
             ..default()
         };
-        for i in 0..12 {
+        for i in 0..22 {
             let (roam, size, name) = if i < 5 {
                 (&ant, Vec3::new(0.05, 0.03, 0.08), "ants")
             } else {
@@ -685,8 +1187,12 @@ mod tests {
             let life = roam.life.as_ref().unwrap();
             let nest = life.nest.as_ref().map(|_| on(0.0, 0.0));
             let mut roamer = Roamer::new(roam, size, &mut around, i).named(name);
-            let living = Living::new(life, nest, i);
+            let mut living = Living::new(life, nest, vec![], i);
             roamer.grow(around.physics, living.size(life));
+            if i >= 12 {
+                living = living.unborn();
+                roamer.leave(around.physics);
+            }
             world.spawn((Transform::default(), Visibility::default(), roamer, living));
             physics.step(1.0 / 60.0);
         }

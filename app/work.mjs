@@ -69,11 +69,11 @@ export function createWork({ root, wallpapers, assets, files, studio, current, o
   async function lived(scene, days) {
     if (!scene.objects?.some((one) => one.roam?.life)) return "Nothing in it has a life yet. SCENES.md says how, under Things that live.";
     const { speed, animals, food, ...all } = await studio.live(scene, days);
-    const kinds = Object.entries(animals).map(([name, { grown, young, dead, unborn, fewest }]) =>
-      `- ${name}: ${grown} grown, ${young} young, ${dead} dead, ${unborn} not born yet. Never fewer than ${fewest ?? grown + young}${grown + young ? "" : ". THEY DIED OUT"}`);
+    const kinds = Object.entries(animals).map(([name, { egg = 0, young, grown, old = 0, dead, fewest }]) =>
+      `- ${name}: ${egg} eggs, ${young} young, ${grown} grown, ${old} old, ${dead} dead. Never fewer than ${fewest ?? young + grown + old}, eggs included${egg + young + grown + old ? "" : ". THEY DIED OUT"}`);
     const left = Object.entries(food).map(([kind, { places, left }]) => `- ${kind}: ${Math.round(left * 100)}% there, in ${places} places`);
-    return `After ${all.days} days: ${all.born} born, ${all.died} died of age, ${all.eaten} eaten by hunters, ${all.meals} meals, ${all.pieces} pieces of bodies carried off, ${all.rotted} rotted.
-Life went ${speed} times as fast as they move${speed > 1 ? ", so they miss more meals than they really would" : ""}.${all.days < days * 0.95 ? ` There was not enough time for all ${days} days.` : ""}
+    return `After ${all.days} days: ${all.born} born, ${all.died} died of age or hunger, ${all.eaten} eaten by hunters, ${all.meals} meals, ${all.pieces} pieces of bodies carried off, ${all.rotted} rotted.
+Life went ${speed} times as fast as they move${speed > 1 ? ", so they eat less often and more at once, and hunters catch less than they really would" : ""}.${all.days < days * 0.95 ? ` There was not enough time for all ${days} days.` : ""}
 
 ${kinds.join("\n")}
 
