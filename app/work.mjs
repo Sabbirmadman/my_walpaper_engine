@@ -65,6 +65,22 @@ export function createWork({ root, wallpapers, assets, files, studio, current, o
     return `${count} problems in ${things} things, the worst first:\n${lines.join("\n")}`;
   }
 
+  /** How a wallpaper gets on by itself, and which kinds do not last. */
+  async function lived(scene, days) {
+    if (!scene.objects?.some((one) => one.roam?.life)) return "Nothing in it has a life yet. SCENES.md says how, under Things that live.";
+    const { speed, animals, food, ...all } = await studio.live(scene, days);
+    const kinds = Object.entries(animals).map(([name, { grown, young, dead, unborn, fewest }]) =>
+      `- ${name}: ${grown} grown, ${young} young, ${dead} dead, ${unborn} not born yet. Never fewer than ${fewest ?? grown + young}${grown + young ? "" : ". THEY DIED OUT"}`);
+    const left = Object.entries(food).map(([kind, { places, left }]) => `- ${kind}: ${Math.round(left * 100)}% there, in ${places} places`);
+    return `After ${all.days} days: ${all.born} born, ${all.died} died of age, ${all.eaten} eaten by hunters, ${all.meals} meals, ${all.pieces} pieces of bodies carried off, ${all.rotted} rotted.
+Life went ${speed} times as fast as they move${speed > 1 ? ", so they miss more meals than they really would" : ""}.${all.days < days * 0.95 ? ` There was not enough time for all ${days} days.` : ""}
+
+${kinds.join("\n")}
+
+Food:
+${left.join("\n") || "- none"}`;
+  }
+
   /** What an asset is, short enough for a list of all of them. */
   function brief({ file, name, kind, what, length, size, pieces, movements, triangles, by, licence, usedIn, ...more }) {
     const extra = Object.fromEntries(["origin", "animations", "scale for its true size"].filter((key) => more[key]).map((key) => [key, more[key]]));
@@ -117,6 +133,7 @@ export function createWork({ root, wallpapers, assets, files, studio, current, o
       return say("The last change is undone.");
     },
     check_scene: async ({ file }) => say(await problems(read(known(file)))),
+    check_life: async ({ file, days = 20 }) => say(await lived(read(known(file)), Math.min(100, Math.max(1, days)))),
     async look({ file, camera }) {
       const name = known(file);
       const seen = !camera && name === current() && view();

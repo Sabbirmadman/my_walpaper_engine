@@ -47,6 +47,9 @@ export const TOOLS = [
   tool("check_scene", "Check a wallpaper",
     "Lists everything that clips, floats, hangs over, is buried or sticks out of the glass, the worst first, in mm. Use it after placing things.",
     { file: wallpaper }, [], true),
+  tool("check_life", "Check the life in a wallpaper",
+    "Lets a wallpaper live for some days without showing it, which takes up to a minute, and says how many of each animal are left, what was eaten and whether a kind died out. Use it after changing who eats what, how many there are or how long they live.",
+    { file: wallpaper, days: { type: "number", description: "How many days of the scene, from 1 to 100. 20 if left out" } }, [], true),
   tool("look", "Look at a wallpaper",
     "A picture of a wallpaper. Without a camera it shows what is on the person's screen now if that wallpaper is open. With one it looks from there, which is good for checking the back and close by.",
     {
@@ -98,7 +101,7 @@ export const INSTRUCTIONS = `Terrarium shows living 3D terrariums as wallpapers,
 1. Call overview first, and read the skills that fit the work with read_skill.
 2. Read SCENES.md with read_file before you write a scene.
 3. Use what the asset gallery has: find_assets, and look_at_asset when you are not sure.
-4. After placing things, call check_scene and look, and mend what is wrong before you say it is done.
+4. After placing things, call check_scene and look, and mend what is wrong before you say it is done. Call check_life too when animals live in it.
 5. When something new worked, and was tested, keep it with save_skill.
 
 1 unit is 10 cm. Nothing may stick through anything else.`;
