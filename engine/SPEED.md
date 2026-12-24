@@ -166,13 +166,14 @@ In the dinosaur valley on the M5, while someone only looks:
 
 | | Before | After |
 |---|---|---|
-| Pictures a second | 18 | 24 |
-| Of one core | 123 % | 81 % |
-| Longest wait for a picture | 190 to 250 ms | 88 ms |
+| Pictures a second | 20 to 21 | 24 |
+| Of one core | 117 to 120 % | 81 % |
+| Longest wait for a picture | 190 to 230 ms | 86 ms |
 | Own work for a picture | about 30 ms | 6 ms |
 | Physics in that | 7 to 9 ms | 4.2 ms |
 
-The forest is as it was: 24 pictures and 77 % of one core.
+The forest is as it was: 24 pictures and 77 % of one core. Let the Mac rest for
+half a minute before each run: without that, the old version came to only 18.
 
 - **A heavy stone on small ones needs more rounds.** With the 4 that Rapier takes,
   pebbles under a stone a thousand times as heavy trembled and crept up to 5 cm
