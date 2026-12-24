@@ -822,7 +822,7 @@ function showUsage({ usage }) {
 /** A small sign on the picture while something is put in, taken out or opened. */
 function showBusy() {
   const { changing, opening, status } = state;
-  const busy = status === "running" && byId("notice").hidden && (changing || (opening && "Opening") || (asked && "Changing the scene"));
+  const busy = status === "running" && !state.problem && (changing || (opening && "Opening") || (asked && "Changing the scene"));
   byId("busy").hidden = !busy;
   if (busy) byId("busy").lastElementChild.textContent = busy;
 }
@@ -832,16 +832,19 @@ function notice(title, detail = "") {
   box.hidden = !title;
   box.firstElementChild.textContent = title;
   box.lastElementChild.textContent = detail;
-  box.classList.toggle("calm", state.status === "waiting");
+  box.classList.toggle("calm", Boolean(state.renewing));
 }
 
 function showState() {
-  const { status, detail, problem, wallpaper } = state;
+  const { status, renewing, detail, problem, wallpaper, changing, opening } = state;
   // View mode of the finished app stays free of words unless something is wrong.
-  const waiting = { starting: "Starting", building: "Building the latest change", waiting: "The engine file is in use" }[status];
+  const waiting = { starting: "Starting", building: "Building the latest change", waiting: "The engine file is in use" }[renewing || status];
+  const before = renewing === "building" && status === "running" ? "Until it is ready, this is the version before." : "";
   if (status === "failed") notice("The engine could not start", detail);
   else if (problem) notice("This wallpaper has a mistake in it", problem);
-  else if (waiting && (mode === "edit" || state.developing)) notice(waiting, detail);
+  // Both have the same place, and what someone just did comes first.
+  else if (status === "running" && (changing || opening || asked)) notice("");
+  else if (waiting && (mode === "edit" || state.developing)) notice(waiting, detail || before);
   else notice("");
   showBusy();
   document.body.classList.toggle("developing", state.developing);

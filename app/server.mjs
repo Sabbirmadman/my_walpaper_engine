@@ -90,8 +90,9 @@ export function createApp({ root, port = 0, developing = false }) {
   // `inside` is true while the person walks around in the tank, and `nowhere` if
   // there is no place in it for that. `opening` lasts until the first picture of
   // the wallpaper that was picked, and `changing` says what is being done until
-  // the picture shows it.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
+  // the picture shows it. `renewing` is building or waiting while a new engine is
+  // made, and the one before may still draw until then.
+  let state = { status: "starting", renewing: "", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
@@ -136,7 +137,15 @@ export function createApp({ root, port = 0, developing = false }) {
   };
   function report(status, detail = "") {
     // Only a new engine says that it runs, and nobody is in its tank yet.
-    state = { ...state, status, detail, inside: state.inside && status !== "running" };
+    state = { ...state, status, detail: detail || (state.renewing && state.detail), inside: state.inside && status !== "running" };
+    if (status === "failed") state.renewing = "";
+    tell();
+  }
+  /** What tools/live.mjs says of the engine it builds. */
+  function renewing(status, detail) {
+    const makes = status === "building" || status === "waiting";
+    if (!makes) return report(status, detail);
+    state = { ...state, renewing: status, detail };
     tell();
   }
   function working() {
@@ -535,7 +544,16 @@ export function createApp({ root, port = 0, developing = false }) {
       const url = `http://localhost:${server.address().port}`;
       rmSync(place, { force: true });
       writeFileSync(place, JSON.stringify({ url, token, pid: process.pid }), { mode: 0o600 });
-      resolve({ start, report, close, url });
+      resolve({
+        start(...program) {
+          state = { ...state, renewing: "", detail: "" };
+          start(...program);
+          tell();
+        },
+        report: renewing,
+        close,
+        url,
+      });
     });
   });
 }

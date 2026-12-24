@@ -87,8 +87,6 @@ function buildWhenFree() {
   report("waiting", detail);
   looking = setInterval(() => {
     if (!inUse()) build();
-    // The version before may only just have opened, and said that it runs.
-    else app.report("waiting", detail);
   }, 2000);
 }
 
