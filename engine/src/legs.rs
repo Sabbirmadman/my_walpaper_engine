@@ -89,6 +89,8 @@ struct Leg {
     slack: Vec3,
     /// Where the foot was last, in the world.
     last: Option<Vec3>,
+    /// The place under it that touches the ground.
+    sole: Option<Vec3>,
     /// The slope under the foot, seen from the animal.
     slope: Vec3,
     /// How far it is from where it should stand, and for how long.
@@ -168,12 +170,13 @@ impl Legs {
         self.legs.iter().map(|leg| !leg.idle)
     }
 
-    /// Where each foot is that carries weight and isn't taking a step, and how
-    /// often one had to be let go before the animation lifted it, for the check.
-    pub fn planted(&self) -> impl Iterator<Item = (Option<Vec3>, u32)> {
+    /// Where the sole of each foot is that carries weight and isn't taking a
+    /// step, which way the ground faces there, and how often one had to be let
+    /// go before the animation lifted it, for the check.
+    pub fn planted(&self) -> impl Iterator<Item = (Option<[Vec3; 2]>, u32)> {
         self.legs.iter().map(|leg| {
-            let stands = leg.held.is_some() && leg.step.is_none();
-            (leg.last.filter(|_| stands && !leg.idle), leg.pulled)
+            let held = leg.held.filter(|_| leg.step.is_none() && !leg.idle);
+            (held.zip(leg.sole).map(|(held, sole)| [sole, held.up]), leg.pulled)
         })
     }
 
@@ -182,9 +185,12 @@ impl Legs {
         let legs = self.legs.iter().map(|leg| {
             let raised: Vec<_> = leg.parts.iter().map(|part| (part.raised * 57.3).round() as i32).collect();
             format!(
-                "held {} miss {:.1} slope {:.2} {raised:?}",
+                "held {} miss {:.1} slack {:.1} drawn {:.1} step {} slope {:.2} {raised:?}",
                 leg.held.is_some(),
                 leg.miss.0 * 100.0,
+                leg.slack.length() * 100.0,
+                leg.drawn.length() * 100.0,
+                leg.step.is_some(),
                 leg.slope.y
             )
         });
@@ -360,6 +366,7 @@ fn prepare(
                     step: None,
                     slack: Vec3::ZERO,
                     last: None,
+                    sole: None,
                     slope: Vec3::Y,
                     miss: (0.0, 0.0),
                     waits: 0.0,
@@ -759,6 +766,7 @@ impl Legs {
         // First, where every foot should be.
         let mut goals = Vec::with_capacity(self.legs.len());
         for (i, leg) in self.legs.iter_mut().enumerate() {
+            leg.sole = None;
             let foot = pose[leg.foot].translation;
             let lowest = leg.lowest(pose);
             let tread: Vec<_> = leg
@@ -812,6 +820,7 @@ impl Legs {
                 if leg.held.as_ref().is_some_and(|held| goes || far(held) || leg.miss.1 > 0.25) {
                     if alone && leg.step.is_none() {
                         leg.step = leg.last.map(|from| (from, 0.0));
+                        leg.slack = Vec3::ZERO;
                     }
                     leg.pulled += u32::from(!alone && !is_high);
                     leg.waits = leg.waits.max(0.3);
@@ -833,12 +842,20 @@ impl Legs {
                     });
                     // What comes down beside a good place goes on to that in the
                     // air. It never slides there.
-                    if let (Some(held), Some(from), false) = (&leg.held, leg.last, alone || still)
+                    if let (Some(held), Some(from), false) = (&mut leg.held, leg.last, alone || still)
                         && leg.step.is_none()
                     {
-                        let to = held.at + held.up * own * feels.size();
-                        if (to - from).with_y(0.0).length() > leg.long * 0.05 * feels.size() {
-                            leg.step = Some((from, 0.3));
+                        let up = if held.up.y > 0.5 { Vec3::Y / held.up.y } else { held.up };
+                        let to = held.at + up * own * feels.size();
+                        let off = (from - to).reject_from_normalized(held.up);
+                        if off.length() > leg.long * 0.08 * feels.size() {
+                            leg.step = Some((from, 0.0));
+                            leg.slack = Vec3::ZERO;
+                        } else {
+                            // Where it touches is where it stays. Only what it
+                            // is too high or too low still fades.
+                            held.at += off;
+                            leg.slack = feels.seen(from) - feels.seen(to + off);
                         }
                     }
                 }
@@ -864,6 +881,7 @@ impl Legs {
                 // Away from the surface, which on a steep one isn't above it.
                 let off = if ground.up.y > 0.5 { Vec3::Y / ground.up.y } else { ground.up };
                 let to = ground.at + off * own;
+                leg.sole = Some(off * own);
                 let Some((from, part)) = &mut leg.step else {
                     return (to, ground, if planted { 1.0 } else { 0.1 });
                 };
@@ -938,7 +956,8 @@ impl Legs {
                 None => (c.translation, 0.0, Vec3::Y),
             };
             // Where the goal jumps, the foot goes there quickly, but doesn't jump.
-            if let Some(last) = leg.last {
+            // A step is quick by itself, and must not end beside its place.
+            if let Some(last) = leg.last.filter(|_| leg.step.is_none()) {
                 let off = feels.seen(last) - (to + leg.slack);
                 if off.length() > leg.long * 0.06 {
                     leg.slack += off;
@@ -982,6 +1001,7 @@ impl Legs {
             let knee = a.translation + turn_a * (b.translation - a.translation);
             let foot = knee + turn_b * (c.translation - b.translation);
             leg.last = Some(feels.body.transform_point(foot));
+            leg.sole = leg.sole.map(|above| feels.body.transform_point(foot - above));
             let miss = if goal.is_some_and(|(.., weight)| weight > 0.5) { foot.distance(to) } else { 0.0 };
             leg.miss.0 = miss;
             leg.miss.1 = if still && miss > leg.long * 0.03 { leg.miss.1 + seconds } else { 0.0 };
