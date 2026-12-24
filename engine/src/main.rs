@@ -16,6 +16,7 @@ mod check;
 mod edit;
 mod fall;
 mod fit;
+mod follow;
 mod hud;
 mod hunt;
 mod legs;
@@ -156,7 +157,7 @@ fn main() -> AppExit {
     if !inspect {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
-    app.add_plugins(upscale::UpscalePlugin);
+    app.add_plugins((follow::FollowPlugin, upscale::UpscalePlugin));
     if preview {
         app.add_plugins(preview::PreviewPlugin { measure });
     }

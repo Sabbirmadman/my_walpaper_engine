@@ -54,6 +54,7 @@ use crate::{
     camera::{Eye, Orbit},
     check::{Checks, Say},
     edit::{Around, Editor},
+    follow::Follow,
     pace::Pace,
     times, usage,
     world::SceneFile,
@@ -231,7 +232,7 @@ fn obey(
     mut orbit: ResMut<Orbit>,
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
-    mut editor: ResMut<Editor>,
+    (mut editor, mut follow): (ResMut<Editor>, ResMut<Follow>),
 ) {
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
@@ -265,6 +266,14 @@ fn obey(
             "outline" => editor.around = if rest == "all" { Around::All } else { Around::Needed },
             "pick" => match (numbers.next(), numbers.next()) {
                 (Some(x), Some(y)) => editor.pick = Some(Vec2::new(x, y)),
+                _ => {
+                    editor.let_go();
+                    follow.let_go();
+                }
+            },
+            "follow" => match (numbers.next(), numbers.next()) {
+                (Some(x), Some(y)) => follow.spot = Some(Vec2::new(x, y)),
+                // Only the marks go away.
                 _ => editor.let_go(),
             },
             "build" if rest == "again" => editor.again(),

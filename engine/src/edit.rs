@@ -36,6 +36,7 @@ use bevy::{
 use crate::{
     camera::Eye,
     check::{Checks, Drawn, Kind, Known, Tag, Trouble},
+    follow::{self, Animals, Follow},
     hud::{self, Paint},
     library::Part,
     materials::SurfaceMaterial,
@@ -348,6 +349,7 @@ fn choose(
     tags: Query<(Entity, &Tag)>,
     drawn: Drawn,
     soil: Option<Res<Soil>>,
+    (mut follow, animals): (ResMut<Follow>, Animals),
 ) {
     let (Some(spot), Some(camera)) = (editor.pick.take(), camera) else { return };
     let (camera, eye) = *camera;
@@ -365,7 +367,14 @@ fn choose(
             (far < ground).then_some((far, tag.key()))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
-    editor.chosen = nearest.map(|(_, thing)| thing).filter(|&thing| editor.chosen != Some(thing));
+    // Animals first, as most are small and don't sit still.
+    let animal = animals.at(spot, camera, eye, follow::SLACK / 2.0);
+    let thing = animal.or(nearest.map(|(_, thing)| thing));
+    editor.chosen = thing.filter(|&thing| editor.chosen != Some(thing));
+    match animal {
+        Some(animal) if editor.chosen.is_some() => follow.start(animal),
+        _ => follow.let_go(),
+    }
 }
 
 /// The colour for things of a kind, if all of them have a line around them.

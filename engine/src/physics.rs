@@ -248,6 +248,18 @@ impl Physics {
             .map_or(1.0, |(_, hit)| hit.time_of_impact)
     }
 
+    /// How much of a line is clear of soil, stones and wood, from 0 to 1, for a
+    /// ball of this size. Glass doesn't count.
+    pub fn free_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        // It may start in the ground that an animal lies on.
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let shape = SharedShape::ball(radius.max(0.002));
+        self.world
+            .cast_shape(&Pose::from_translation(from), to - from, &*shape.0, options, filter(FIXED))
+            .map_or(1.0, |(_, hit)| hit.time_of_impact)
+    }
+
     /// The way off another animal that this one is standing on.
     pub fn standing_on_animal(&self, handle: RigidBodyHandle) -> Option<Vec3> {
         let body = &self.world.bodies[handle];

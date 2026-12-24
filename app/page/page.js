@@ -174,10 +174,11 @@ canvas.onpointerdown = (event) => {
   canvas.setPointerCapture(event.pointerId);
 };
 canvas.onpointerup = (event) => {
-  if (mode !== "edit" || event.button !== 0 || far > 5) return;
+  if (event.button !== 0 || far > 5) return;
   const box = canvas.getBoundingClientRect();
   picked = true;
-  tell("/input", { lines: [`pick ${(event.clientX - box.left) / box.width} ${(event.clientY - box.top) / box.height}`] });
+  // Both follow an animal that was clicked. Edit mode also says what it is.
+  tell("/input", { lines: [`${mode === "edit" ? "pick" : "follow"} ${(event.clientX - box.left) / box.width} ${(event.clientY - box.top) / box.height}`] });
 };
 // The browser would scroll by itself with the middle button, and open a menu
 // with the right one.
@@ -199,8 +200,8 @@ canvas.addEventListener("wheel", (event) => {
   send();
 }, { passive: false });
 byId("reset").onclick = () => {
-  tell("/input", { lines: ["reset"] });
-  turned = false;
+  tell("/input", { lines: ["pick", "reset"] });
+  turned = picked = false;
   takePicture();
 };
 
@@ -211,7 +212,6 @@ function setMode(next) {
   document.body.classList.replace(next === "edit" ? "view" : "edit", next);
   byId("panel").inert = next === "view";
   byId("dock").inert = next === "edit";
-  if (next === "view") picked = false;
   tell("/tools", { editing: next === "edit" });
   if (state.work) showState();
   stir();
@@ -247,6 +247,10 @@ byId("favourite").onclick = () => favourite(state.wallpaper);
 addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !byId("asset").hidden) return closeAsset();
   if (event.key === "Escape" && !byId("gallery").hidden) return closeGallery();
+  if (event.key === "Escape" && picked) {
+    picked = false;
+    tell("/input", { lines: ["pick"] });
+  }
   if (event.target.matches("input, textarea") || event.metaKey || event.ctrlKey || event.altKey || !byId("gallery").hidden) return;
   if (event.key === "g") openGallery();
   else if (event.key === "e") setMode(mode === "view" ? "edit" : "view");
@@ -702,7 +706,7 @@ events.onmessage = (event) => {
   const last = newest(state);
   state = JSON.parse(event.data);
   const { wallpaper } = state;
-  if (before?.file !== wallpaper?.file) turned = false;
+  if (before?.file !== wallpaper?.file) turned = picked = false;
   const key = (one) => one && `${one.file} ${one.changed} ${one.pictured}`;
   if (key(before) !== key(wallpaper) || newest(state) !== last) refresh();
   showState();

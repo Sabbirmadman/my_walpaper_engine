@@ -30,6 +30,17 @@ pub struct Orbit {
     vivid: f32,
     from_file: Option<scene::Camera>,
     jump: bool,
+    along: Option<Along>,
+}
+
+/// While it goes along with an animal.
+struct Along {
+    /// Target, turn, tilt and distance from before.
+    back: (Vec3, f32, f32, f32),
+    /// How far to the side and how much higher up it has to look from, and
+    /// which part of the distance is free.
+    off: Vec2,
+    room: f32,
 }
 
 impl Default for Orbit {
@@ -44,6 +55,7 @@ impl Default for Orbit {
             vivid: 1.0,
             from_file: None,
             jump: true,
+            along: None,
         }
     }
 }
@@ -68,6 +80,7 @@ impl Orbit {
     }
 
     pub fn reset(&mut self) {
+        self.along = None;
         let Some(camera) = &self.from_file else { return };
         let from = camera.position - camera.target;
         self.target = camera.target;
@@ -93,9 +106,63 @@ impl Orbit {
     /// Slides the view sideways, up and down by a part of the picture's height,
     /// so that what is under the mouse stays under it.
     pub fn pan(&mut self, x: f32, y: f32) {
+        // From here on it stays where it is.
+        (self.turn, self.tilt, self.distance) = self.seen();
+        self.along = None;
         let high = 2.0 * self.distance * (self.fov.to_radians() / 2.0).tan();
         let around = Quat::from_euler(EulerRot::YXZ, self.turn, -self.tilt, 0.0);
         self.target = (self.target + around * Vec3::new(-x, y, 0.0) * high).clamp_length_max(40.0);
+    }
+
+    /// Starts to go along with an animal, this far away from it.
+    pub fn approach(&mut self, distance: f32) {
+        let back = (self.target, self.turn, self.tilt, self.distance);
+        let back = self.along.take().map_or(back, |along| along.back);
+        self.along = Some(Along { back, off: Vec2::ZERO, room: 1.0 });
+        self.distance = distance;
+    }
+
+    /// Goes to where the animal is now, `part` of the way to a freer view.
+    pub fn go_along(&mut self, at: Vec3, off: Vec2, room: f32, part: f32) {
+        let Some(along) = &mut self.along else { return };
+        self.target = at;
+        along.off += (off - along.off) * part;
+        // Out of a stone at once, and back again slowly.
+        along.room = if room < along.room { room } else { along.room + (room - along.room) * part };
+    }
+
+    /// Returns to the view from before.
+    pub fn go_back(&mut self) {
+        if let Some(along) = self.along.take() {
+            (self.target, self.turn, self.tilt, self.distance) = along.back;
+        }
+    }
+
+    pub fn is_along(&self) -> bool {
+        self.along.is_some()
+    }
+
+    pub fn distance(&self) -> f32 {
+        self.distance
+    }
+
+    /// How far beside and above its own view it looks from now.
+    pub fn off(&self) -> Vec2 {
+        self.along.as_ref().map_or(Vec2::ZERO, |along| along.off)
+    }
+
+    /// The way from what it looks at to the camera, if that is so far beside
+    /// and above its own view.
+    pub fn way(&self, off: Vec2) -> Vec3 {
+        Quat::from_euler(EulerRot::YXZ, self.turn + off.x, -(self.tilt + off.y).min(1.5), 0.0) * Vec3::Z
+    }
+
+    /// The turn, the tilt and the distance that leave the view free.
+    fn seen(&self) -> (f32, f32, f32) {
+        self.along.as_ref().map_or((self.turn, self.tilt, self.distance), |along| {
+            let distance = (self.distance * along.room).max(self.distance.min(0.35));
+            (self.turn + along.off.x, (self.tilt + along.off.y).min(1.5), distance)
+        })
     }
 
     /// Moves nearer (positive) or further away.
@@ -224,14 +291,14 @@ fn steer(
 }
 
 #[derive(Default)]
-struct Now {
+pub struct Now {
     target: Vec3,
     turn: f32,
     tilt: f32,
     distance: f32,
 }
 
-fn glide(
+pub fn glide(
     mut orbit: ResMut<Orbit>,
     mut pace: ResMut<Pace>,
     camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Eye>>,
@@ -243,19 +310,20 @@ fn glide(
     if orbit.jump {
         orbit.jump = false;
     }
+    let (turn, tilt, distance) = orbit.seen();
     let left = (orbit.target - now.target).length()
-        + (orbit.turn - now.turn).abs()
-        + (orbit.tilt - now.tilt).abs()
-        + (orbit.distance - now.distance).abs();
+        + (turn - now.turn).abs()
+        + (tilt - now.tilt).abs()
+        + (distance - now.distance).abs();
     // Too little to be seen, so it has arrived.
     let part = if left < 0.0005 { 1.0 } else { part };
     if left > 0.0005 {
         pace.touch();
     }
     now.target = now.target.lerp(orbit.target, part);
-    now.turn = now.turn.lerp(orbit.turn, part);
-    now.tilt = now.tilt.lerp(orbit.tilt, part);
-    now.distance = now.distance.lerp(orbit.distance, part);
+    now.turn = now.turn.lerp(turn, part);
+    now.tilt = now.tilt.lerp(tilt, part);
+    now.distance = now.distance.lerp(distance, part);
 
     let around = Quat::from_euler(EulerRot::YXZ, now.turn, -now.tilt, 0.0);
     // Written only if it is new, because a view that stands still needs no pictures.
@@ -276,5 +344,26 @@ fn glide(
             // apart leaves a line in the picture where one ends.
             ..default()
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn view_returns_after_following() {
+        let mut orbit = Orbit::default();
+        let before = (orbit.target, orbit.turn, orbit.tilt, orbit.distance);
+        orbit.approach(1.0);
+        orbit.go_along(Vec3::new(3.0, 1.0, 0.0), Vec2::new(0.3, 0.4), 0.5, 1.0);
+        assert_eq!((orbit.target, orbit.seen().2), (Vec3::new(3.0, 1.0, 0.0), 0.5));
+        orbit.drag(0.2, 0.1);
+        // Another animal: the view from before both is kept.
+        orbit.approach(2.0);
+        orbit.go_back();
+        assert_eq!((orbit.target, orbit.turn, orbit.tilt, orbit.distance), before);
+        orbit.approach(1.0);
+        orbit.pan(0.1, 0.0);
+        assert!(!orbit.is_along(), "sliding the view lets go");
     }
 }

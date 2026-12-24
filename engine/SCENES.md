@@ -156,7 +156,8 @@ The running preview takes these lines on its input:
 | `check`, `check json` | the same list from the picture as it is now, in lines that start with `@check` |
 | `grid on`, `grid off` | floor grid, axes, list of problems, and a red outline around everything that is wrong. Animals are followed and looked at again every second |
 | `outline all`, `outline off` | a line around everything: blue stone and wood, green plants, yellow animals |
-| `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows. `pick` alone lets go of it |
+| `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows. An animal is followed as well. `pick` alone lets go of it |
+| `follow X Y` | goes along with the animal at that part of the picture. Beside all animals it returns to the view from before. Alone, it only takes the marks of `pick` away |
 | `build on`, `build off` | whether what is new in a scene file is shown one thing after the other |
 | `build again` | shows once more how the whole scene is put together |
 
