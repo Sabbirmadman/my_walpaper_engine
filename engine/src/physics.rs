@@ -570,6 +570,15 @@ impl Physics {
         }
     }
 
+    /// How far the middle of the nearest other animal is from here.
+    pub fn nearest_animal(&self, own: RigidBodyHandle, at: Vec3) -> f32 {
+        let all = self.world.colliders.iter();
+        all.filter(|(_, collider)| collider.is_enabled() && collider.parent() != Some(own))
+            .filter(|(_, collider)| collider.collision_groups().memberships == ANIMAL)
+            .map(|(_, collider)| collider.position().translation.distance(at))
+            .fold(f32::MAX, f32::min)
+    }
+
     /// Both ends of every animal's body and how thick it is, the largest first.
     pub fn animals(&self) -> Vec<(Vec3, Vec3, f32)> {
         let mut all: Vec<_> = self

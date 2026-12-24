@@ -648,6 +648,9 @@ pub fn go_on(
         // Hunters see to that themselves, and some don't eat at all.
         let is_full = living.appetite > 0.0 || life.eats.is_empty();
         living.hungry = if is_full { 0.0 } else { living.hungry + moment };
+        if living.hungry * faster > life.hungry * 2.0 {
+            roamer.rouse(crate::triggers::HUNGRY);
+        }
         let stage = living.stage(&life);
         // It hunts because it is hungry, and has found nothing that lies there.
         if !life.eats.is_empty() && (is_full || roamer.errand.is_some() || stage == Stage::Young) {

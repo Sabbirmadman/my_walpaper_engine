@@ -510,6 +510,29 @@ pub struct Roam {
     /// What it does when something happens to it, before what all do anyway.
     #[serde(default)]
     pub reacts: Vec<Reaction>,
+    /// For walkers: grows tired, and then lies down somewhere and sleeps.
+    #[serde(default)]
+    pub sleep: Option<Sleep>,
+}
+
+/// Rest as a need. Walking, hunting and eating make it grow, and lying down
+/// takes it away.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields, default)]
+pub struct Sleep {
+    /// Lying down, sleeping and getting up. Each starts how the one before ends.
+    /// A model without them stands and rests for as long.
+    pub animations: [String; 3],
+    /// After how many seconds of walking it is tired.
+    pub every: f32,
+    /// How long it sleeps then.
+    pub seconds: f32,
+}
+
+impl Default for Sleep {
+    fn default() -> Self {
+        Self { animations: ["lie", "sleep", "rise"].map(String::from), every: 360.0, seconds: 120.0 }
+    }
 }
 
 /// Flying by one's own speed: banking to turn, flapping to climb, gliding. With
@@ -596,12 +619,18 @@ impl Roam {
             clips.extend([flight.walk.clone(), flight.stand.clone(), flight.takeoff.clone()]);
         }
         clips.extend(self.reacts.iter().map(|reaction| reaction.animation.clone()));
+        clips.extend(self.sleep.iter().flat_map(|sleep| sleep.animations.clone().map(Some)));
         clips
     }
 
     /// Which of those belongs to one of its reactions.
     pub fn reaction_clip(&self, reaction: usize) -> usize {
         self.habits.len() + if self.flight.is_some() { 6 } else { 3 } + reaction
+    }
+
+    /// Which of those is for lying down. Sleeping and getting up come after it.
+    pub fn bed_clip(&self) -> Option<usize> {
+        self.sleep.as_ref().map(|_| self.reaction_clip(self.reacts.len()))
     }
 }
 
@@ -1304,6 +1333,16 @@ impl Scene {
                     return Err(format!(
                         "{label} has habits, but only an animal with \"walk\" or \"flight\" can"
                     ));
+                }
+                if let Some(sleep) = &roam.sleep {
+                    if !roam.walk {
+                        return Err(format!("{label} has \"sleep\", but only an animal with \"walk\" can"));
+                    }
+                    if !(sleep.every >= 1.0 && sleep.seconds >= 1.0) {
+                        return Err(format!(
+                            "{label}: \"every\" and \"seconds\" of \"sleep\" are at least 1"
+                        ));
+                    }
                 }
                 let named = |name: &str| self.objects.iter().any(|other| other.name == name);
                 let walks = |name: &str| {

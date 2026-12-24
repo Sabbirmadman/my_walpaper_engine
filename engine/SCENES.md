@@ -180,8 +180,9 @@ Physics says how each animal is and what has just happened to it, and `reacts` i
   number suits an ant and a T. rex. A push of less than 0.3 is a `touched`, a harder one a `hit`.
 - `"do": "go limp"` leaves its body and legs to physics until it lies still, and then it gets up. All that walk or leap do that when they
   fall or are hit harder than 0.5. `"do": "nothing"` stops that. It needs legs whose `feet` are known.
-- Not sent yet, and refused until they are: `reached food`, `reached water`, `reached nest`, `prey in reach`, `startled`, `attacked`,
-  `step`.
+- What its mind sends: `startled` when it has to flee, and `hungry` when it is too hungry to sleep. Both wake it, as a `hit` does:
+  that is `"do": "wake up"`, and `"do": "nothing"` lets it sleep on.
+- Not sent yet, and refused until they are: `reached food`, `reached water`, `reached nest`, `prey in reach`, `attacked`, `step`.
 
 ### Things that live
 
@@ -232,6 +233,11 @@ they shouldn't.
 
 Walkers can also live together. All of this goes inside `roam`:
 
+- `sleep`: it grows tired, looks for a flat, dry and quiet place, lies down, sleeps and gets up again:
+  `"sleep": {"every": 360, "seconds": 120}`. `every` is how many seconds of walking make it tired. Standing counts half, eating
+  twice and running three times. `seconds` is how long it then sleeps. Its model needs the animations `lie`, `sleep` and `rise`,
+  each starting how the one before ends; other names go in `"animations": ["sit down", "nap", "get up"]`. A model without them
+  stands still for as long. A hit, fear or great hunger wakes it earlier.
 - `habits`: things it does between trips, each `{"animation", "often", "seconds", "at"}`. `often` is compared with an
   ordinary rest, which is 1. `at` is `"water"`, to walk to a shore and drink, or the name of an object to walk to and
   stop at, such as a carcass or a bush. Without `at` it does it where it stands (graze, call).

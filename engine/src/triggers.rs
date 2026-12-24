@@ -85,13 +85,17 @@ const ALL: [Event; 9] = [
 ];
 const EVENTS: usize = ALL.len();
 
+/// What an animal's mind sends: something frightened it, or it is so hungry that
+/// it can't sleep.
+pub const STARTLED: &str = "startled";
+pub const HUNGRY: &str = "hungry";
+
 /// Names that needs and senses will send, once they are there.
-const RESERVED: [&str; 7] = [
+const RESERVED: [&str; 6] = [
     "reached food",
     "reached water",
     "reached nest",
     "prey in reach",
-    "startled",
     "attacked",
     // As hard as the weight that comes down.
     "step",
@@ -112,6 +116,9 @@ pub fn add(name: &'static str) {
 
 /// The same name as it was added, if it was.
 fn added(name: &str) -> Option<&'static str> {
+    if let Some(sent) = [STARTLED, HUNGRY].into_iter().find(|sent| *sent == name) {
+        return Some(sent);
+    }
     let added = ADDED.read().unwrap_or_else(|broken| broken.into_inner());
     added.iter().copied().find(|one| *one == name)
 }
@@ -302,6 +309,9 @@ pub enum Deed {
     /// Its body is left to physics until it lies still.
     #[serde(rename = "go limp")]
     Limp,
+    /// It gets up from where it sleeps.
+    #[serde(rename = "wake up")]
+    Wake,
     /// Nothing, instead of what all do.
     Nothing,
 }
@@ -352,9 +362,12 @@ pub struct Reaction {
 }
 
 /// What every animal on foot does, unless its scene says otherwise.
-pub const USUAL: [Reaction; 2] = [
+pub const USUAL: [Reaction; 5] = [
     Reaction { when: When::Is(State::Falling), harder: 0.0, animation: None, deed: Some(Deed::Limp) },
     Reaction { when: When::Happens(Event::Hit), harder: 0.5, animation: None, deed: Some(Deed::Limp) },
+    Reaction { when: When::Happens(Event::Hit), harder: 0.0, animation: None, deed: Some(Deed::Wake) },
+    Reaction { when: When::Told(STARTLED), harder: 0.0, animation: None, deed: Some(Deed::Wake) },
+    Reaction { when: When::Told(HUNGRY), harder: 0.0, animation: None, deed: Some(Deed::Wake) },
 ];
 
 impl Reaction {

@@ -11,6 +11,7 @@ use crate::{
     scene::Habit,
     shapes::Random,
     soil::Soil,
+    triggers,
     water::Pool,
 };
 
@@ -40,6 +41,11 @@ pub enum Task {
         clip: usize,
         left: f32,
         face: Option<Vec3>,
+    },
+    /// On the way to where it will sleep, or standing there already.
+    ToBed {
+        to: Vec3,
+        there: bool,
     },
     Chasing {
         prey: Entity,
@@ -187,6 +193,12 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
                     }
                     _ => roamer.wander(),
                 },
+                // While it sleeps only a much larger hunger counts.
+                _ if roamer.is_abed() => {
+                    if roamer.mind.hungry < -2.0 * chase.every {
+                        roamer.rouse(triggers::HUNGRY);
+                    }
+                }
                 Task::Free | Task::Busy { .. } if roamer.mind.hungry <= 0.0 => {
                     let prey = everyone
                         .iter()

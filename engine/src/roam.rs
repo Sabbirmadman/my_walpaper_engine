@@ -119,6 +119,12 @@ pub struct Roamer {
     climbed: Option<Vec3>,
     /// What physics finds out about it.
     pub senses: Senses,
+    /// How much it needs to sleep: from 1 on it looks for a place.
+    tired: f32,
+    /// Seconds that lying down and getting up take, if its model can do that.
+    bed: Option<[f32; 2]>,
+    /// Something has roused it, so it gets up.
+    woken: bool,
     /// Its legs have given way: its body and legs are left to physics.
     limp: bool,
     /// Which way it faced before the last step.
@@ -307,6 +313,8 @@ impl Roamer {
         let body = around.physics.add_animal(build, middle);
         let wings = roam.flight.as_ref().filter(|_| kind == Kind::Flies);
         let wings = wings.map(|flight| Box::new(Wings::new(flight, roam.speed, &mut random)));
+        // Not all of them get tired at the same time.
+        let tired = if roam.sleep.is_some() { random.between(0.0, 0.7) } else { 0.0 };
         let after = roam.chase.as_ref().map_or(0.0, |chase| random.between(0.1, 1.0) * chase.every);
         let mut roamer = Self {
             roam: roam.clone(),
@@ -368,6 +376,9 @@ impl Roamer {
             reacting: None,
             reacted: 0,
             mind: Mind { hungry: after, spots: vec![None; roam.habits.len()], ..default() },
+            tired,
+            bed: None,
+            woken: false,
         };
         let start = roamer.somewhere(around, None);
         let body = around.physics.body_mut(body);
@@ -413,6 +424,7 @@ impl Roamer {
                 }
                 Task::Chasing { .. } => "chases".into(),
                 Task::Fleeing { .. } => "flees".into(),
+                Task::ToBed { there, .. } => if there { "stops to lie down" } else { "goes to sleep" }.into(),
                 Task::Free => "wanders".into(),
             };
             eprintln!("@time {} {does}", self.name);
@@ -440,6 +452,12 @@ impl Roamer {
         if !matches!(self.kind, Kind::Walks) {
             return;
         }
+        if self.is_abed() {
+            // First it has to get up.
+            self.rouse(triggers::STARTLED);
+            return;
+        }
+        self.senses.tell(triggers::STARTLED, 1.0);
         let at = around.physics.body(self.body).translation();
         let good = |to: Vec3| to.xz().distance(from.xz()) - 0.4 * to.xz().distance(at.xz());
         let leader = self.mind.leader.take();
@@ -470,7 +488,7 @@ impl Roamer {
             Task::Busy { clip, .. } => Some(clip),
             Task::Chasing { .. } => Some(first),
             Task::Fleeing { .. } => Some(first + 2),
-            Task::Free | Task::Going { .. } => None,
+            Task::Free | Task::Going { .. } | Task::ToBed { .. } => None,
         }
     }
 
@@ -488,8 +506,119 @@ impl Roamer {
         })
     }
 
+    /// Whether it lies down, sleeps or gets up from that.
+    pub fn is_abed(&self) -> bool {
+        self.bed_stage().is_some()
+    }
+
+    /// 0 while it lies down, 1 while it sleeps and 2 while it gets up.
+    fn bed_stage(&self) -> Option<usize> {
+        let Task::Busy { clip, .. } = self.mind.task else { return None };
+        clip.checked_sub(self.roam.bed_clip()?).filter(|stage| *stage < 3)
+    }
+
+    /// Tells it once that something disturbs its sleep. What then happens is up
+    /// to how it reacts to that.
+    pub fn rouse(&mut self, by: &'static str) {
+        if !self.woken && self.bed_stage().is_some_and(|stage| stage < 2) {
+            self.senses.tell(by, 1.0);
+        }
+    }
+
+    /// Whether its model can lie down, and how long that and getting up take.
+    pub fn knows_its_bed(&mut self, bed: Option<[f32; 2]>) {
+        self.bed = bed;
+    }
+
+    /// Being up makes it tired, the more it does, and lying down takes that away.
+    fn gets_tired(&mut self, seconds: f32) {
+        let Some(sleep) = &self.roam.sleep else { return };
+        if self.bed_stage().is_some_and(|stage| stage < 2) {
+            self.tired -= seconds / sleep.seconds;
+            return;
+        }
+        let eats = match self.mind.task {
+            Task::Busy { clip, .. } => {
+                let habit = self.roam.habits.get(clip);
+                habit.and_then(|habit| habit.at.as_deref()).is_some_and(|at| at != "water")
+            }
+            _ => self.errand.is_some_and(|errand| errand.there),
+        };
+        let effort = match self.mind.task {
+            Task::Chasing { .. } | Task::Fleeing { .. } => 3.0,
+            // A full belly makes sleepy.
+            _ if eats => 2.0,
+            _ if self.speed > self.roam.speed * 0.2 => 1.0,
+            _ => 0.5,
+        };
+        self.tired = (self.tired + effort * seconds / sleep.every).min(1.5);
+    }
+
+    /// Somewhere flat and dry where it can lie, away from the others.
+    fn bed(&mut self, around: &Around, at: Vec3) -> Option<Vec3> {
+        let half = self.length * 0.45;
+        let mut best = None;
+        for _ in 0..16 {
+            let place = self.somewhere(around, Some(at));
+            let ground = |off: Vec3| {
+                let ground = around.physics.below(place + off + Vec3::Y * half, half * 3.0, FIXED)?;
+                Some(ground.height)
+            };
+            let Some(middle) = ground(Vec3::ZERO) else { continue };
+            let is_flat = (0..8).all(|i| {
+                let way = Quat::from_rotation_y(i as f32 * std::f32::consts::FRAC_PI_4) * Vec3::Z;
+                let [near, far] = [0.5, 1.0].map(|part| ground(way * half * part));
+                near.zip(far).is_some_and(|(near, far)| {
+                    (near - middle).abs().max((far - middle).abs()) < self.length * 0.06
+                })
+            });
+            let is_dry = around.pool.level(place.x, place.z).is_none_or(|level| level < middle);
+            if !is_flat || !is_dry {
+                continue;
+            }
+            // Three lengths away from anybody is quiet enough, and nearer is better.
+            let quiet = (around.physics.nearest_animal(self.body, place) / self.length).min(3.0);
+            let good = quiet - place.distance(at) / self.length * 0.1;
+            if best.is_none_or(|(before, _)| good > before) {
+                best = Some((good, place));
+            }
+        }
+        best.map(|(_, place)| place)
+    }
+
+    /// Goes to sleep if it is tired, and says whether it does.
+    fn turns_in(&mut self, around: &Around) -> bool {
+        if self.tired < 1.0 {
+            return false;
+        }
+        let Some(sleep) = &self.roam.sleep else { return false };
+        if self.bed.is_none() {
+            // It can't lie down, so it dozes standing.
+            (self.rest, self.tired) = (sleep.seconds, 0.0);
+            return true;
+        }
+        let at = around.physics.body(self.body).translation();
+        let Some(to) = self.bed(around, at) else { return false };
+        self.set_off(Task::ToBed { to, there: false });
+        true
+    }
+
+    /// Lies down, sleeps or gets up, each once the one before is over.
+    fn next_stage(&mut self, stage: usize) {
+        let (Some(first), Some([lie, rise])) = (self.roam.bed_clip(), self.bed) else {
+            self.wander();
+            return;
+        };
+        let left = [lie, f32::INFINITY, rise][stage.min(2)];
+        self.set_off(Task::Busy { clip: first + stage, left, face: None });
+        self.woken &= stage > 0;
+    }
+
     /// At the end of a trip: a rest, or one of its habits.
     fn arrive(&mut self, around: &Around) {
+        if self.turns_in(around) {
+            return;
+        }
         let rest = self.random.between(0.0, self.roam.rest).max(0.001);
         let Some(i) = habits::choose(&self.roam.habits, &mut self.random) else {
             self.rest = rest;
@@ -520,8 +649,12 @@ impl Roamer {
             self.turn_to((face - at).with_y(0.0), seconds);
         }
         self.speed *= (-6.0 * seconds).exp();
-        if left > seconds {
+        let stage = self.bed_stage();
+        let has_slept = stage == Some(1) && (self.woken || self.tired <= 0.0);
+        if left > seconds && !has_slept {
             self.mind.task = Task::Busy { clip, left: left - seconds, face };
+        } else if let Some(stage) = stage.filter(|stage| *stage < 2) {
+            self.next_stage(stage + 1);
         } else {
             self.wander();
         }
@@ -563,6 +696,17 @@ impl Roamer {
                     self.wander();
                 }
                 done
+            }
+            Task::ToBed { to, .. } => {
+                let there = far < self.build.radius * 2.0;
+                if there {
+                    // It comes to a stand before it lies down.
+                    self.set_off(Task::ToBed { to, there });
+                    self.rest = 1.0;
+                } else if held {
+                    self.wander();
+                }
+                there || held
             }
             Task::Free | Task::Busy { .. } => {
                 // Its nose may be there already, in front of something.
@@ -1363,18 +1507,20 @@ impl Roamer {
     /// Does what fits to what has happened. The scene's own reactions come
     /// first, then those that all have.
     fn react(&mut self) {
+        // One that lies there has to get up before it plays anything else.
+        let is_up = !self.is_abed();
         let playing = self
             .roam
             .reacts
             .iter()
-            .position(|reaction| reaction.animation.is_some() && reaction.answers(&self.senses));
+            .position(|reaction| is_up && reaction.animation.is_some() && reaction.answers(&self.senses));
         match playing.map(|i| (i, self.roam.reacts[i].when)) {
             Some((i, When::Happens(_) | When::Told(_))) => {
                 (self.reacting, self.reacted) = (Some(i), self.reacted + 1)
             }
             Some((i, _)) => self.reacting = Some(i),
             // The clip of an event goes on to its end.
-            None if self.reaction().is_some_and(|(_, once)| once.is_some()) => {}
+            None if is_up && self.reaction().is_some_and(|(_, once)| once.is_some()) => {}
             None => self.reacting = None,
         }
         let deeds = self.roam.reacts.iter().filter(|reaction| reaction.deed.is_some());
@@ -1386,9 +1532,16 @@ impl Roamer {
             .find(|usual| usual.answers(&self.senses));
         // One whose legs aren't known has nothing that could give way.
         let can = self.on_foot() && !self.stance.is_empty() && !self.senses.is(State::InWater);
-        if can && own.or(usual).and_then(|reaction| reaction.deed) == Some(Deed::Limp) {
-            self.limp = true;
-            self.speed = 0.0;
+        match own.or(usual).and_then(|reaction| reaction.deed) {
+            Some(Deed::Limp) if can => {
+                self.limp = true;
+                self.speed = 0.0;
+                if !is_up {
+                    self.wander();
+                }
+            }
+            Some(Deed::Limp | Deed::Wake) if !is_up => self.woken = true,
+            _ => {}
         }
     }
 
@@ -1700,6 +1853,7 @@ impl Roamer {
     fn walk(&mut self, around: &Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
         let stay = (Some(Vec3::ZERO), 1.0, 20.0);
         self.feels_ground(around, at, seconds);
+        self.gets_tired(seconds);
         if self.busy(at, seconds) {
             return stay;
         }
@@ -1709,8 +1863,12 @@ impl Roamer {
         if self.rest > 0.0 {
             self.rest -= seconds;
             self.speed *= (-6.0 * seconds).exp();
-            if self.rest <= 0.0 && !self.wants_to_climb(around, at) {
-                self.next_goal(around, at);
+            if self.rest <= 0.0 {
+                if matches!(self.mind.task, Task::ToBed { there: true, .. }) {
+                    self.next_stage(0);
+                } else if !self.wants_to_climb(around, at) {
+                    self.next_goal(around, at);
+                }
             }
             return stay;
         }
@@ -1727,7 +1885,14 @@ impl Roamer {
             self.go_ashore(around, at);
         }
         let goal = match self.mind.task {
-            Task::Going { to, .. } | Task::Chasing { to, .. } | Task::Fleeing { to, .. } if !astray => to,
+            Task::Going { to, .. }
+            | Task::ToBed { to, .. }
+            | Task::Chasing { to, .. }
+            | Task::Fleeing { to, .. }
+                if !astray =>
+            {
+                to
+            }
             _ => self.goal,
         };
         let off = (goal - at).with_y(0.0).length();
@@ -2687,7 +2852,7 @@ pub fn connect(
     players: Query<(), With<AnimationPlayer>>,
     files: Res<Assets<Gltf>>,
     lengths: Res<Assets<AnimationClip>>,
-    (roamers, names, places): (Query<(&Roamer, Option<&Legs>)>, Query<&Name>, Query<&Transform>),
+    (mut roamers, names, places): (Query<(&mut Roamer, Option<&Legs>)>, Query<&Name>, Query<&Transform>),
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
     let Ok(clips) = clips.get(ready.entity) else { return };
@@ -2728,10 +2893,23 @@ pub fn connect(
     let carrying = carrying.unwrap_or(moving.clone());
     let has_death = dying.is_some();
     let dying = dying.unwrap_or(resting.clone());
+    let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
+    // A model that can't lie down is fine as it is, so nothing is said about it.
+    let first = roamers.get(owner).ok().and_then(|(roamer, _)| roamer.roam.bed_clip());
+    let bed = first.filter(|&first| {
+        let names = clips.others.iter().skip(first).flatten();
+        let mut unknown = names.filter(|name| !file.named_animations.contains_key(name.as_str()));
+        unknown.next().is_none()
+    });
+    let none_there = first.filter(|_| bed.is_none()).unwrap_or(usize::MAX);
     let others: Vec<_> = clips
         .others
         .iter()
-        .map(|name| name.as_ref().and_then(|_| find(name)).unwrap_or(moving.clone()))
+        .enumerate()
+        .map(|(i, name)| {
+            let found = if i < none_there && name.is_some() { find(name) } else { None };
+            found.unwrap_or(moving.clone())
+        })
         .collect();
     let long: Vec<_> =
         others.iter().map(|clip| lengths.get(clip).map_or(1.0, AnimationClip::duration)).collect();
@@ -2739,7 +2917,9 @@ pub fn connect(
     let all = all.into_iter().chain(others);
     let (graph, nodes) = AnimationGraph::from_clips(all);
     let graph = graphs.add(graph);
-    let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
+    if let Ok((mut roamer, _)) = roamers.get_mut(owner) {
+        roamer.knows_its_bed(bed.map(|first| [long[first], long[first + 2]]));
+    }
     if let Ok((roamer, before)) = roamers.get(owner)
         && let Ok(&place) = places.get(ready.entity)
     {
@@ -2881,11 +3061,12 @@ fn animate(
             // Copies start at different moments, so they don't move in step.
             // What it does on purpose starts at the start.
             let start = if other.is_some() { 0.0 } else { entity.to_bits() as f32 * 0.618 % 3.0 };
-            transitions
-                .play(&mut player, wanted, Duration::from_millis(300))
-                .set_speed(1.0)
-                .repeat()
-                .seek_to(start);
+            let clip = transitions.play(&mut player, wanted, Duration::from_millis(300));
+            clip.set_speed(1.0).seek_to(start);
+            // Lying down and getting up end how the next one starts.
+            if !matches!(roamer.and_then(Roamer::bed_stage), Some(0 | 2)) {
+                clip.repeat();
+            }
             playing.now = Some(wanted);
         }
         let Some(roamer) = roamer else { continue };
@@ -3095,6 +3276,88 @@ pub(crate) mod tests {
             let place = animal.freed(&around, lost).expect("it is lost");
             assert!(place.x > 2.5 && place.y > 0.0, "it was put at {place}");
         }
+    }
+
+    /// One that is tired already, and what it does from then on.
+    fn tired(around: &mut Around, bed: Option<[f32; 2]>) -> Roamer {
+        let sleep = crate::scene::Sleep { every: 30.0, seconds: 10.0, ..default() };
+        let roam = Roam {
+            walk: true,
+            sleep: Some(sleep),
+            ..area(Vec3::new(-3.8, 0.0, -1.8), Vec3::new(-0.6, 1.5, 1.8))
+        };
+        let mut animal = Roamer::new(&roam, Vec3::new(0.15, 0.12, 0.3), around, 3);
+        around.physics.step(1.0 / 60.0);
+        animal.knows_its_bed(bed);
+        (animal.tired, animal.rest) = (1.0, 0.1);
+        animal
+    }
+
+    /// Lets it live until it is at this stage of sleeping, or up again.
+    fn until(animal: &mut Roamer, around: &mut Around, stage: Option<usize>, most: f32) -> f32 {
+        for i in 0..(most * 60.0) as u32 {
+            if animal.bed_stage() == stage {
+                return i as f32 / 60.0;
+            }
+            lives(animal, around, 1.0 / 60.0, &[]);
+        }
+        panic!("it isn't at {stage:?} after {most} s, but at {:?}", animal.mind.task);
+    }
+
+    #[test]
+    fn a_tired_one_lies_down_sleeps_and_gets_up() {
+        let (mut physics, soil, mut pool) = course();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animal = tired(&mut around, Some([2.0, 1.5]));
+        until(&mut animal, &mut around, Some(0), 60.0);
+        assert!(animal.speed < 0.01, "it still walks while it lies down");
+        let place = around.physics.body(animal.body).translation();
+        let lies = until(&mut animal, &mut around, Some(1), 3.0);
+        assert!((lies - 2.0).abs() < 0.1, "it lay down in {lies} s");
+        let sleeps = until(&mut animal, &mut around, Some(2), 20.0);
+        assert!((7.0..14.0).contains(&sleeps), "it slept {sleeps} s");
+        let rises = until(&mut animal, &mut around, None, 3.0);
+        assert!((rises - 1.5).abs() < 0.1, "it got up in {rises} s");
+        let moved = around.physics.body(animal.body).translation().distance(place);
+        assert!(moved < 0.02, "it moved {moved} in its sleep");
+        assert!(animal.tired < 0.2, "it is still tired");
+        lives(&mut animal, &mut around, 20.0, &[]);
+        assert!(animal.tired > 0.2, "walking doesn't make it tired");
+    }
+
+    #[test]
+    fn fear_wakes_it_but_first_it_gets_up() {
+        let (mut physics, soil, mut pool) = course();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animal = tired(&mut around, Some([1.0, 1.0]));
+        until(&mut animal, &mut around, Some(1), 60.0);
+        let from = around.physics.body(animal.body).translation() + Vec3::X * 0.5;
+        let mut stages = Vec::new();
+        for _ in 0..90 {
+            if !matches!(animal.mind.task, Task::Fleeing { .. }) {
+                animal.flee_from(&around, from);
+            }
+            stages.push(animal.bed_stage());
+            lives(&mut animal, &mut around, 1.0 / 60.0, &[]);
+        }
+        assert!(stages[..5].contains(&Some(2)), "it goes on sleeping");
+        assert!(matches!(animal.mind.task, Task::Fleeing { .. }), "it is {:?}", animal.mind.task);
+        let up = stages.iter().filter(|stage| **stage == Some(2)).count();
+        assert!((55..70).contains(&up), "it got up in {up} steps");
+    }
+
+    #[test]
+    fn what_cannot_lie_down_rests_on_its_feet() {
+        let (mut physics, soil, mut pool) = course();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animal = tired(&mut around, None);
+        let mut longest = 0.0f32;
+        for _ in 0..60 * 60 {
+            lives(&mut animal, &mut around, 1.0 / 60.0, &[]);
+            assert!(!animal.is_abed());
+            longest = longest.max(animal.rest);
+        }
+        assert!(longest > 9.0, "it only rested for {longest} s");
     }
 
     /// Flat ground with a wall across it that has one gap, and nests of eggs on
