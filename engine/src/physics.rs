@@ -345,7 +345,7 @@ impl Physics {
 }
 
 /// On something that is moved by physics alone.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct Loose {
     pub body: RigidBodyHandle,
     pub volume: f32,

@@ -34,8 +34,13 @@ card named in the file; on another one, compare before and after instead.
   few as the scene needs.
 - **Leave alone what did not change.** When only animals of the scene file did,
   `world/animals.rs` takes those out or puts them in, and the tank stays. In the
-  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s (mostly
-  reading the model files of the new ones).
+  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s. The sky
+  stays as well when the next scene has the same one. It took 4 s, and is
+  painted by all cores now.
+- **Never let the picture wait.** `world.rs` works out a changed scene in a thread
+  of its own, while the old one goes on, and puts it up in one go. In the forest
+  no picture comes for about 1 s, instead of 12, mostly until the new things have
+  reached the card. Both are in memory for that time.
 - **Do nothing for what is not there.** A dry tank has no water to work out.
 - **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
   each side, so less than half of the points, and puts several pictures together
@@ -136,10 +141,10 @@ runs.
 
 Measured parts say what is worth doing, so measure before starting one.
 
-1. Change only what changed, for more than animals. Any other change makes
-   `world.rs` build the whole tank again, about 12 s for the forest, while no
-   picture is drawn: sky 4.3, settling 2.7, plants 2.7, hard things 1.5, the
-   rest 1.2.
+1. Open a scene sooner. For the forest it takes 7 to 12 s before a changed one is
+   there, though the old one goes on meanwhile: settling 2.7, plants 2.7, hard
+   things 1.5, the rest 1.2. Without the settling, or with only what is near the
+   change, it would be much less.
 2. Take work off the processor: physics, and the number of drawing steps.
 3. Join models into new ones, such as two or three rocks into one boulder. A
    scene can already put them into each other; joining them once when the scene
