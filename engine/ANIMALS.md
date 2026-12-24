@@ -647,6 +647,30 @@ Clip names are suggestions. "Once" means played once, not looped.
 | 17 | Grub | `burrow` (once), `curl` (once) | Head goes down and the body follows in waves until gone. Curl: closes into a C |
 | 18 | Dragonfly | `lay_eggs` | Sits on a floating leaf, tail bent down into the water, dabbing |
 
+## Who makes what
+
+One animator session per animal, as each needs that animal's Blender file to itself. What only moves bones that are there already, in a simple way, is
+made on the Mac with a script. Numbers are those of the table above.
+
+| Animator session | Clips | Why a session of its own |
+|---|---|---|
+| Gecko | 1, 6 and its `die` | Has a body and a tongue, but not one movement yet. The most work, and the largest gain |
+| Frog | 3, 10, 16 and its `die` | Gripping hands, closing eyes and a throat that swells |
+| Shrimp, then a dwarf shrimp | 5, 15 and its `die` | Many small legs that work apart from each other |
+| Spider | 7 and its `die` | Eight legs around something it caught |
+| Butterfly and dragonfly | 8, 9, 18 and their `die` | The butterfly needs a tongue. Both land with their legs |
+| Snail | 11 and its `die` | The body has to go into the shell without sticking through it |
+
+| On the Mac, by script | Clips | How |
+|---|---|---|
+| Fish | 4 and `die` | The skeleton is ours, and `fish.py` makes its clips from numbers |
+| Fly, beetle, ant | `die` | Legs fold in and the body rolls over: one script for all three |
+| Fly | 12 | One small trunk with two bones, and dabbing |
+| Ant | 14 | `pull` is `walk` backwards with the jaws of `carry`. `greet` is `idle` with drumming feelers |
+| Grub | 17 and `die` | A row of 13 bones: a wave and a curl |
+
+Order: the Mac's `die` clips and the gecko first. The ants cannot clean up before something can die, and the gecko cannot be shown before it moves.
+
 **In the models already, but not used:** beetle takeoff, fly, land, eat and groom; dragonfly `rest`; butterfly `rest` and `land`; fly `walk`; fish `dart`;
 every ant clip, as the scene has no ants; snail and grub, which are not in the scene either.
 
