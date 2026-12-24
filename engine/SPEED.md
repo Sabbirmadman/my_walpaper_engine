@@ -65,6 +65,9 @@ card named in the file; on another one, compare before and after instead.
   was no leak, what the program holds stays at about 340 MB. What was freed was
   kept, in gaps too small to use again. Now 25 changes end at 1,180 MB, and the
   last ones add 2 to 5 MB each. Before, 7 changes ended at 1,410.
+- **Never leave more than two pictures unfinished.** What the driver needs to take
+  orders for a picture is only used again, never given back, so memory follows the
+  most that were ever unfinished at once. See "Unfinished pictures" below.
 - **Do nothing for what is not there.** A dry tank has no water to work out.
 - **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
   each side, so less than half of the points, and puts several pictures together
@@ -612,6 +615,43 @@ times, and at 60 pictures a second, since 24 hide the difference.
 
 An animal's place is also written only when it moves, which spares the joints of
 those that rest.
+
+## Unfinished pictures
+
+The live view once held 7.9 GB after a new build. What the program itself holds
+(290 MB) and what it asks of the card (420 MB) stayed the same all the time. The
+rest was the driver's: wgpu keeps every list of orders it ever needed, each with
+memory of its own, and gives none back. While a tank loads, pictures were drawn
+but nobody got them, so nothing waited for the card. On a busy card hundreds piled
+up, most of all with a new build, whose shaders the driver first has to prepare.
+
+Now `preview.rs` waits when two are unfinished, also while a tank loads. Measured
+with the dinosaur valley, Normal, 30 a second, a program name the driver doesn't
+know, and four other engines on the card:
+
+| most unfinished | at the first picture | 20 s later, in use | pictures a second |
+|---|---|---|---|
+| no limit while loading, then 3 (before) | 3,222 MB | 2,765 MB | 16 |
+| 3 | 1,573 MB | 1,404 MB | 18 |
+| 2 (now) | 1,449 MB | 953 MB | 17 |
+
+- Two instead of three costs 0 to 0.4 ms a picture when it draws as fast as it can
+  (17.6 and 17.6 ms in the valley, 16.4 and 16.2 in the forest, 10.9 and 10.6 in
+  the jar, taking turns every second in the same run), and nothing at 30 a second.
+- In ten minutes, what is in use went from 928 to 934 MB with Normal and from 898
+  to 894 with Light.
+- After four changes of tank it is 800 to 950 MB.
+- The driver keeps the shaders it prepared by the whole path of the program, not by
+  what is in it. For a path it doesn't know it prepares them all again: the valley
+  then takes 9 to 12 s to start instead of 5, and about 200 MB more until it ends.
+  So the live view and the wallpaper use the same few names again for new builds.
+  The live view held 948 MB the first time and 742 the second. Only that first
+  time goes over 1 GB when tanks are changed too, to 1.1 or 1.2.
+- Windows counts what is on the card as the program's private memory as well. So
+  compare what is in use.
+- Asking Windows to give back unused parts of all heaps (`HeapOptimizeResources`)
+  freed nothing.
+- To find such a thing, make the card busy. On a free one it never showed.
 
 ## Why not AMD's own FSR
 

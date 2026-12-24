@@ -4,7 +4,7 @@
 // app later can still change or stop it.
 
 import { execFile, spawn } from "node:child_process";
-import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** So often it looks whether the wallpaper is still there, while there is one. */
@@ -94,14 +94,27 @@ export function createDesktop({ root, folder, settings, engine, drawn, changed }
     }
   }
 
-  /** The program under a name of its own, as the engine may be built again. */
+  /**
+   * A copy of the program, as the engine may be built again. Two names take
+   * turns: the driver keeps its prepared shaders by the name of a program, and
+   * prepares them all again for one it doesn't know.
+   */
   function program() {
     const from = engine();
     if (!from) throw new Error("The engine is still starting. Try again in a moment.");
     const { mtimeMs, size } = statSync(from);
-    const name = `desktop-${Math.round(mtimeMs)}-${size}${path.extname(from)}`;
+    const names = [1, 2].map((number) => `desktop-${number}${path.extname(from)}`);
+    const same = names.find((name) => {
+      const about = statSync(path.join(folder, name), { throwIfNoEntry: false });
+      return about?.size === size && Math.abs(about.mtimeMs - mtimeMs) < 1;
+    });
+    const name = same ?? names.find((one) => one !== read()?.program);
     clear("desktop-", name);
-    if (!existsSync(path.join(folder, name))) copyFileSync(from, path.join(folder, name));
+    if (!same) {
+      const copy = path.join(folder, name);
+      copyFileSync(from, copy);
+      utimesSync(copy, new Date(), new Date(mtimeMs));
+    }
     return path.join(folder, name);
   }
 

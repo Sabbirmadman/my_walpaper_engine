@@ -6,7 +6,7 @@
 //   node tools/live.mjs 2d     the earlier flat version
 
 import { spawn, execFileSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, watch } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, watch } from "node:fs";
 import path from "node:path";
 
 const flat = process.argv[2] === "2d";
@@ -41,7 +41,6 @@ function report(status, detail = "") {
 
 let building = false;
 let buildAgain = false;
-let builds = 0;
 
 // Rust may have been installed after this terminal was opened, in which case
 // its folders are only in the saved user settings.
@@ -122,11 +121,21 @@ function build() {
 }
 
 function start() {
-  // Run a copy, because Windows won't let a running program be rebuilt.
+  // Run a copy, because Windows won't let a running program be rebuilt. It gets
+  // the first free name: the driver keeps its prepared shaders by the name of a
+  // program, and prepares them all again for one it doesn't know.
   mkdirSync(copies, { recursive: true });
-  const copy = path.join(copies, `${program}-${process.pid}-${++builds}${exe}`);
-  copyFileSync(finished, copy);
-  app.start(copy, () => rmSync(copy, { force: true }));
+  for (let number = 1; ; number++) {
+    const copy = path.join(copies, `${program}-${number}${exe}`);
+    try {
+      copyFileSync(finished, copy, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error.code === "EEXIST") continue;
+      throw error;
+    }
+    app.start(copy, () => rmSync(copy, { force: true }));
+    return;
+  }
 }
 
 // Windows also reports files that were only read, so look whether one changed.

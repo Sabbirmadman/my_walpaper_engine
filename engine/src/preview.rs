@@ -104,6 +104,8 @@ struct Output {
     free: Vec<Buffer>,
     /// Pictures on their way here from the graphics card, oldest first.
     coming: VecDeque<Coming>,
+    /// Those that the card still draws and nobody gets, oldest first.
+    unseen: VecDeque<SubmissionIndex>,
     /// Frames drawn before the first complete one.
     waited: Option<u32>,
     opened: Opened,
@@ -123,9 +125,11 @@ struct Coming {
 #[derive(Resource, Clone, Default)]
 pub struct Opened(pub Arc<AtomicBool>);
 
-/// So many pictures can be on their way while the next one is drawn, which
-/// saves waiting for each.
-const ON_THE_WAY: usize = 3;
+/// When so many pictures are unfinished, the oldest is waited for. So the next
+/// one is prepared while the card draws, and no more than that: what the driver
+/// needs to take orders for a picture is never given back, only used again. With
+/// no limit while a tank loads, that came to gigabytes on a busy card.
+const ON_THE_WAY: usize = 2;
 /// After so many pictures and two more, the first one is complete.
 const SETTLED: u32 = 8;
 /// How many are packed at the same time.
@@ -154,6 +158,7 @@ impl Plugin for PreviewPlugin {
             .insert_resource(Output {
                 free: Vec::new(),
                 coming: VecDeque::new(),
+                unseen: VecDeque::new(),
                 waited: Some(0),
                 opened,
                 frames: self.measure.is_none().then(write_output),
@@ -391,6 +396,8 @@ fn copy(
     if let Some(waited) = output.waited {
         let ready = waited > SETTLED + 2 && shaders.waiting_pipelines().next().is_none();
         output.waited = (!ready && waited < 600).then_some(waited + 1);
+        // It orders nothing, and only marks where this picture ends.
+        output.unseen.push_back(queue.submit([]));
         return;
     }
     let Some(image) = images.get(&picture.image) else { return };
@@ -424,6 +431,12 @@ fn copy(
 
 fn send(mut output: ResMut<Output>, picture: Res<Picture>, device: Res<RenderDevice>) {
     let _ = device.poll(PollType::Poll);
+    while output.unseen.len() >= ON_THE_WAY {
+        let wait = PollType::Wait { submission_index: output.unseen.pop_front(), timeout: None };
+        if device.poll(wait).is_err() {
+            return;
+        }
+    }
     while let Some(first) = output.coming.front() {
         if !first.here.load(Ordering::Acquire) {
             if output.coming.len() < ON_THE_WAY {
