@@ -915,7 +915,7 @@ impl Roamer {
     /// A free place to go, as the middle of the body. With `from`, one that it
     /// can go to in a straight line.
     fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
-        let [mut low, mut high] = self.roam.within;
+        let [mut low, mut high] = self.roam.wanders.unwrap_or(self.roam.within);
         // One that follows another keeps to where that one is.
         // On foot most trips are short ones.
         let near_here = from.filter(|_| self.on_foot() && self.random.unit() < 0.75);

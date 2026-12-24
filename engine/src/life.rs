@@ -444,6 +444,15 @@ impl Crowd {
         (2.5 - 1.5 * many / wanted).clamp(0.05, 2.5)
     }
 
+    /// How well hunters find one of these, from 0 to 1. They go after what there
+    /// is plenty of, and the last ones of a kind are never caught.
+    fn easy_to_find(&self, name: &str) -> f32 {
+        let family = self.family(name);
+        let many = self.many.get(family).copied().unwrap_or(0) as f32;
+        let wanted = self.wanted.get(family).copied().unwrap_or(0).max(2) as f32;
+        ((many - 1.0) / wanted).clamp(0.0, 1.0)
+    }
+
     fn mate(&self, own: Entity, name: &str, at: Vec3) -> Option<&Grown> {
         let others = self.grown.iter().filter(|other| other.entity != own && other.name == name);
         others.min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)))
@@ -538,7 +547,8 @@ pub fn go_on(
         // What was caught gets away, or not.
         let caught = roamer.mind.bitten.take().is_some_and(|catches| {
             let is_easy = matches!(living.stage(&life), Stage::Young | Stage::Old);
-            living.random.unit() < catches * if is_easy { EASY } else { 1.0 }
+            let is_easy = if is_easy { EASY } else { 1.0 };
+            living.random.unit() < catches * is_easy * crowd.easy_to_find(&roamer.name)
         });
         if caught && roamer.can_die() {
             census.eaten += 1;
@@ -570,10 +580,6 @@ pub fn go_on(
         if let Some(place) = roamer.done.take() {
             match std::mem::take(&mut living.errand) {
                 Reason::Lay => {
-                    let long = roamer.length();
-                    let mate = crowd.mate(own, &roamer.name, at);
-                    // Once is enough: what she got from him lasts her whole life.
-                    living.mated |= mate.is_some_and(|mate| mate.at.distance(at) < (long * 4.0).max(0.8));
                     living.missed = 0;
                     if living.mated {
                         // It stands beside its nest, and they go into it.
@@ -626,7 +632,8 @@ pub fn go_on(
                 // It could not get there.
                 living.ripe = living.random.between(3.0, 8.0) * clock.speed;
                 living.missed += 1;
-                if living.missed > 3 && living.mated && !roamer.flies() {
+                let is_fit = roamer.can_eat_at(soil, &pool, at);
+                if living.missed > 3 && living.mated && !roamer.flies() && is_fit {
                     // Then this place has to do.
                     living.missed = 0;
                     clutches.push(living.lay(&roamer, &life, at, more));
@@ -653,6 +660,13 @@ pub fn go_on(
             // One that has been alone for so long has young all the same, as
             // snails do. Otherwise a kind would end with one missed meeting.
             living.mated |= living.age > living.until * ALONE;
+            // Wherever two of them meet. Once is enough: what she got from him
+            // lasts her whole life.
+            let near = (roamer.length() * 4.0).max(0.8);
+            living.mated |= !is_hopper(&roamer)
+                && crowd.mate(own, &roamer.name, at).is_some_and(|mate| mate.at.distance(at) < near);
+            // Not in the pond or up on a rock, where the young could not live.
+            let is_fit = roamer.can_eat_at(soil, &pool, at);
             living.ripe -= seconds * crowd.room(&roamer.name);
             let young = life.eggs.hatches.as_ref().unwrap_or(&roamer.name);
             let is_well = living.hungry * faster < life.hungry * 2.0;
@@ -662,7 +676,9 @@ pub fn go_on(
                 // At high speed its life is over before it gets anywhere.
                 let trip = 4.0 + WAY.max(roamer.length() * 3.0) / roamer.roam.speed.max(0.01);
                 let is_late = living.mated && !is_hopper(&roamer) && trip * clock.speed > lasts(&life) * 0.15;
-                if is_late {
+                if is_late && !is_fit {
+                    living.ripe = clock.speed;
+                } else if is_late {
                     clutches.push(living.lay(&roamer, &life, at, more));
                 } else if roamer.is_free() && (living.mated || mate.is_some()) {
                     let spot = living.place_for_eggs(&roamer, &life, at, physics, (soil, &pool), &tables);
@@ -678,7 +694,7 @@ pub fn go_on(
                         continue;
                     }
                     living.ripe = 5.0 * clock.speed;
-                    if living.mated && !roamer.flies() {
+                    if living.mated && !roamer.flies() && is_fit {
                         clutches.push(living.lay(&roamer, &life, at, more));
                     }
                 } else if is_hopper(&roamer) {
@@ -891,7 +907,8 @@ impl Living {
             return;
         }
         // Somebody may be sitting on it. Then it comes out beside it, later.
-        let beside = (-egg.left / seconds.max(0.01) * 0.02 - 0.02).clamp(0.0, 1.0) * roamer.length().max(0.5);
+        // The nest may be in the way as well, so it looks farther and farther out.
+        let beside = (-egg.left / seconds.max(0.01) * 0.01 - 0.01).clamp(0.0, roamer.length().max(1.5));
         let side = Quat::from_rotation_y(self.random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
         let mut at = egg.at + side * beside;
         if beside > 0.0 {
@@ -1075,7 +1092,9 @@ fn tell(
         let mut now: HashMap<&str, u32> = HashMap::new();
         for (roamer, living, _) in &animals {
             let Some(life) = roamer.life().filter(|life| !life.dead) else { continue };
-            let is_there = living.egg.is_some() || !roamer.is_away() && !roamer.is_dead();
+            // Eggs don't count: a kind of which only eggs are left is gone if
+            // they never hatch.
+            let is_there = !roamer.is_away() && !roamer.is_dead();
             // The young belong to the kind that they become.
             let kind = life.becomes.as_ref().unwrap_or(&roamer.name);
             *now.entry(kind).or_default() += u32::from(is_there);
@@ -1301,6 +1320,20 @@ mod tests {
         assert!(fewest >= 2, "the flies died out: {census:?}");
         assert!(census.died <= census.born + 3, "the dead were not replaced: {census:?}");
         assert!(sunk < 0.005, "bodies sank {sunk} into the ground");
+    }
+
+    #[test]
+    fn the_last_of_a_kind_are_never_caught() {
+        let mut crowd = Crowd::default();
+        crowd.kin.insert("chick".into(), "hen".into());
+        crowd.wanted.insert("hen".into(), 4);
+        let mut easy = |many: usize, name: &str| {
+            crowd.many.insert("hen".into(), many);
+            crowd.easy_to_find(name)
+        };
+        assert_eq!(easy(1, "hen"), 0.0);
+        assert_eq!(easy(3, "chick"), 0.5, "the young belong to their parents' kind");
+        assert_eq!(easy(9, "hen"), 1.0);
     }
 
     #[test]

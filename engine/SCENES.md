@@ -186,7 +186,7 @@ two grown ones lay eggs, out of which young ones hatch and grow up.
 | `days` | the least and most days a real one lives. Without them it doesn't age. Here that goes by in minutes: about 10 for a fly, 20 for a frog or fish, 40 for a large dinosaur, and whoever lives longer there does here too |
 | `minutes` | how many minutes one of middling age lives here, if that should differ |
 | `dying`, `rolls` | the animation, or how many degrees it rolls over: 172 for beetles and flies, 88 for fish and butterflies |
-| `born` | where two grown ones lay their eggs: a kind of food, `"water"` for a shallow place, or the name of an object, such as a nest. Without it they have no young |
+| `born` | where two grown ones lay their eggs: a kind of food, `"water"` for a shallow place, or the name of an object, such as a nest on dry ground within their zone. Without it they have no young |
 | `eggs` | `{"count", "days", "every", "size", "thick", "color", "clear", "hatches"}`: how many at once, days until they hatch and until the next ones, how long one is compared to the grown animal, how thick for its length, its colour, and whether light goes through. `hatches` names another animal of the scene if the young have their own model. A chrysalis is an egg as well |
 | `young`, `grown` | how large it hatches (0.05 to 1), and after which part of its life it is full-grown (0.3 if left out). A butterfly comes out with small wings that spread quickly: 0.4 and 0.08 |
 | `becomes` | the name of another animal of the scene that it turns into at the end of its days, at the size it has then |
@@ -197,6 +197,7 @@ two grown ones lay eggs, out of which young ones hatch and grow up.
 `"day": 600` at the top of the file is how many seconds a day of the tank takes (3600 if left out). In it light brings food back, plants
 grow and bodies rot. Fliers need `"lands": true` to sit on
 flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
+`node tools/lives.mjs NAME` lets a tank live for two hours in a few minutes and says which kinds die out.
 `engine/ANIMALS.md` says how each animal really lives, and what it eats.
 
 ### Zones
@@ -204,16 +205,21 @@ flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 40
 A tank with different kinds of land or water gets `zones`: a name for each part, with its lowest and highest corner,
 such as `"zones": {"sea": [[-8, 0.4, 1], [-4, 1.4, 3]], "beach": [[-4, 1.9, -2], [2, 2.5, 3]], "forest": [...]}`.
 Then `"zone": "beach"` takes the place of `within` in `roam`, and of `area` in `scatter`. Give every animal a zone that
-suits it and plant each zone with what grows there. A hunter only goes after what is in its own zone or right at its
-edge, so let two zones overlap a little where hunters and prey should meet, and keep them apart where they shouldn't.
+suits it and plant each zone with what grows there. With `"prefers": "meadow"` it wanders only in that zone, and goes to
+the rest of its own just to eat or to lay eggs: large animals stay in the open, where they can be seen, and still find
+the ferns behind the trees. Food and nests have to be within its zone. A hunter only goes after what is in its own zone
+or right at its edge, so let two zones overlap a little where hunters and prey should meet, and keep them apart where
+they shouldn't.
 
 Walkers can also live together. All of this goes inside `roam`:
 
 - `habits`: things it does between trips, each `{"animation", "often", "seconds", "at"}`. `often` is compared with an
   ordinary rest, which is 1. `at` is `"water"`, to walk to a shore and drink, or the name of an object to walk to and
   stop at, such as a carcass or a bush. Without `at` it does it where it stands (graze, call).
-- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds", "catches"}`. `catches` (0.15) is how often a grown one with a life dies when it is caught, young and old ones three times as often. Now and then it
-  runs after the nearest of those it sees, and plays `attack` when it gets there.
+- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds", "catches"}`. Now and then
+  it runs after the nearest of those it sees, and plays `attack` when it gets there. One that eats does so only when it is
+  hungry. `catches` (0.15) is how often a grown one with a life dies when it is caught, young and old ones three times as
+  often, but the fewer there are of a kind, the more seldom, and the last one never.
 - `flee`: `{"speed", "animation", "stride"}`, how it runs when something comes after it. Without it, a little faster
   than it walks.
 - `follows`: the name of the walker it keeps close to and runs away with, as a young one does with its mother.
