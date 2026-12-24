@@ -1110,7 +1110,8 @@ impl<'a> Builder<'a> {
         let homes = self.homes(roam);
         // Those that are not born yet have a place as well.
         let (first, all) = (places.len(), object.room());
-        let is_first = |i: usize| i < first && there == 0 || there > 0 && (i - there) * all < (all - there) * first;
+        let is_first =
+            |i: usize| i < first && there == 0 || there > 0 && (i - there) * all < (all - there) * first;
         let mut around =
             Around { physics: &mut self.physics, soil: self.soil.as_ref(), pool: &mut self.pool };
         let mut copies = Vec::new();
@@ -1198,7 +1199,9 @@ impl<'a> Builder<'a> {
     fn show_eggs(&mut self, object: &Object, copies: &[Placed]) {
         let lays = |one: &&Object| {
             let life = one.roam.as_ref().and_then(|roam| roam.life.as_ref());
-            life.is_some_and(|life| life.born.is_some() && life.eggs.hatches.as_ref().unwrap_or(&one.name) == &object.name)
+            life.is_some_and(|life| {
+                life.born.is_some() && life.eggs.hatches.as_ref().unwrap_or(&one.name) == &object.name
+            })
         };
         let Some(mother) = self.scene.objects.iter().find(lays) else { return };
         let Some(life) = mother.roam.as_ref().and_then(|roam| roam.life.clone()) else { return };
@@ -1226,7 +1229,8 @@ impl<'a> Builder<'a> {
             for of in owners {
                 let pod = Pod { of, size: Vec3::new(thick, thick, long), there: 0.0 };
                 let parts = (PartOfScene, pod, Mesh3d(mesh.clone()), MeshMaterial3d(look.clone()));
-                let mut egg = commands.spawn((parts, Transform::from_scale(Vec3::splat(1e-4)), Visibility::Hidden));
+                let mut egg =
+                    commands.spawn((parts, Transform::from_scale(Vec3::splat(1e-4)), Visibility::Hidden));
                 if let Some(core) = &core {
                     let place = Transform::from_scale(Vec3::splat(0.5));
                     egg.with_child((Mesh3d(mesh.clone()), MeshMaterial3d(core.clone()), place));
