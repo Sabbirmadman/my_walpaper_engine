@@ -153,6 +153,15 @@ the processor. That is no difference. What keeps it cheap:
 `TERRARIUM_FEET=FILE` says how well they stand: how far each foot is from what is
 under it, and how deep anything is inside something else.
 
+Leaves that move (`sway.rs`, `bend.wesl`), in the forest, two runs each in turns: 7.3 and
+7.2 ms of the card for a picture before, 7.9 and 7.7 after. The processor showed no
+clear difference. It is the card that bends each leaf, so nothing is sent for a leaf:
+only one short list for all of them, with the breeze, at most 24 animals that are
+among leaves, and at most 48 pushes. Where each leaf is held is worked out once for
+a model, while the scene opens: 0.2 s for all 174 meshes of the forest, 0.05 of them
+for the old tree. A picture also needs to know where a leaf was in the last one, or
+`upscale.rs` would smear it, so the breeze is worked out twice.
+
 What life, ways and following cost together, on the M5 at 1920x1080, against
 af2f51a, which had none of them. Times are the processor's, in ms for a picture
 while someone only looks:

@@ -28,6 +28,9 @@ pub struct Scene {
     /// How strongly everything is pulled down, in units per second squared.
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// How strongly the air moves the leaves. 1 is a gentle breeze, 0 is none.
+    #[serde(default = "default_breeze")]
+    pub breeze: f32,
     /// How many seconds a day in the life of its animals and plants lasts.
     #[serde(default = "default_day")]
     pub day: f32,
@@ -932,6 +935,10 @@ fn default_clear_ground() -> f32 {
 fn default_sight() -> f32 {
     1.8
 }
+fn default_breeze() -> f32 {
+    1.0
+}
+
 fn default_day() -> f32 {
     3600.0
 }

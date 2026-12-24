@@ -1,12 +1,18 @@
 //! Models from files: single pieces of a file for scattering, and the size of
 //! each piece, which is needed before the file has finished loading.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::Arc,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
     camera::{primitives::MeshAabb, visibility::VisibilityRange},
-    gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode},
+    gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode, GltfPrimitive},
     image::ImageType,
     prelude::*,
     world_serialization::WorldInstanceReady,
@@ -18,6 +24,7 @@ use crate::{
     materials::{SceneLook, SurfaceMaterial},
     shell::{Mask, Sheet},
     simpler::Alone,
+    sway,
     upscale::Upscale,
 };
 
@@ -524,7 +531,11 @@ fn fill(
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut look: ResMut<SceneLook>,
     (orbit, windows, unseen): (Res<Orbit>, Query<&Window>, Res<Unseen>),
+    (mut shapes, mut hung): (ResMut<Assets<Mesh>>, Local<HashSet<AssetId<Mesh>>>),
 ) {
+    if !waiting.is_empty() {
+        hung.retain(|id| shapes.contains(*id));
+    }
     for (entity, part) in &waiting {
         let Some(file) = files.get(&part.file) else { continue };
         commands.entity(entity).remove::<Part>();
@@ -543,7 +554,24 @@ fn fill(
             whole.map(|(_, mesh)| mesh.primitives.iter().map(|part| part.mesh.clone()).collect());
         for (level, (node, mesh)) in versions.into_iter().enumerate() {
             let range = range(&borders, level);
-            for primitive in &mesh.primitives {
+            let is_cut_out = |part: &GltfPrimitive| {
+                let own = part.material.as_ref().and_then(|own| materials.get(own));
+                own.is_some_and(|own| matches!(own.alpha_mode, AlphaMode::Mask(_)))
+            };
+            // The first part of a plant is its wood, unless it is cut out, and all
+            // others grow on it. One part with nothing cut out is no plant, but a
+            // stone. `pieces` tells trees in the same way.
+            let is_plant = part.material.is_none()
+                && (mesh.primitives.len() > 1 || mesh.primitives.iter().any(is_cut_out));
+            let wood = mesh.primitives.first().filter(|first| is_plant && !is_cut_out(first));
+            for (number, primitive) in mesh.primitives.iter().enumerate() {
+                let is_leaves = is_plant && (number > 0 || wood.is_none());
+                if is_leaves && hung.insert(primitive.mesh.id()) {
+                    let wood = wood.and_then(|wood| shapes.get(&wood.mesh)).cloned();
+                    if let Some(mut leaves) = shapes.get_mut(&primitive.mesh) {
+                        sway::hang(&mut leaves, wood.as_ref());
+                    }
+                }
                 let own = primitive.material.as_ref();
                 let surface = match (&part.material, own.and_then(|own| materials.get(own))) {
                     (Some(chosen), _) => chosen.clone(),
@@ -551,6 +579,7 @@ fn fill(
                         let id = own.map(|own| own.id()).unwrap_or_default();
                         look.surface(
                             id,
+                            is_leaves,
                             || bevy::pbr::gltf::standard_material_from_gltf_material(material),
                             &mut surfaces,
                         )

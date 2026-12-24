@@ -198,6 +198,9 @@ enum Then {
 const TAKE_OFF: f32 = 0.25;
 const LANDING: f32 = 0.75;
 
+/// Where leaves cover its body more often than this, an animal has no room.
+const CROWDED: f32 = 1.5;
+
 /// What an animal can feel and see.
 pub struct Around<'a> {
     pub physics: &'a mut Physics,
@@ -2097,6 +2100,10 @@ impl Roamer {
         }
         let (height, up) = plane(&found);
         let off = |at: Vec3| ((at - Vec3::Y * height).dot(up)).abs();
+        // Not in the middle of a bush, or on top of one that wouldn't carry it.
+        if around.physics.leaves.crowd(self.build, at, facing) > CROWDED {
+            return None;
+        }
         if up.y < 0.6 || found.iter().any(|&(at, _)| off(at) > self.leg_now() * 0.3) {
             return None;
         }

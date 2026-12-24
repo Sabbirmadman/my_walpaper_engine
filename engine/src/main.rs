@@ -22,6 +22,7 @@ mod follow;
 mod habits;
 mod hud;
 mod hunt;
+mod leaves;
 mod legs;
 mod library;
 mod lie;
@@ -47,6 +48,7 @@ mod sources;
 #[cfg(any(target_os = "macos", windows))]
 mod spare;
 mod stages;
+mod sway;
 mod tide;
 mod times;
 mod touch;
@@ -175,7 +177,7 @@ fn main() -> AppExit {
         nature::NaturePlugin,
         pace::PacePlugin,
         roam::RoamPlugin,
-        shade::ShadePlugin,
+        (shade::ShadePlugin, sway::SwayPlugin),
         tide::TidePlugin,
         world::WorldPlugin(path),
     ));

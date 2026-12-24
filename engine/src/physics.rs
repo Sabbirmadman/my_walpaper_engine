@@ -12,7 +12,7 @@ use rapier3d::{
     },
 };
 
-use crate::{soil::Soil, solids::Inside};
+use crate::{leaves::Leaves, soil::Soil, solids::Inside};
 
 pub use rapier3d::prelude::Group;
 
@@ -38,6 +38,7 @@ pub struct Physics {
     pub world: PhysicsWorld,
     /// The room between the panes, which nothing ever leaves.
     pub inside: Option<Inside>,
+    pub leaves: Leaves,
     ground: Option<ColliderHandle>,
     soil_version: u32,
     /// Where the next loose things came to rest the last time.
@@ -110,7 +111,14 @@ impl Physics {
         let mut world = PhysicsWorld { gravity: Vec3::NEG_Y * gravity, ..PhysicsWorld::default() };
         // The things here are about this large, which sets how exact it has to be.
         world.integration_parameters.length_unit = 0.1;
-        Self { world, inside: None, ground: None, soil_version: 0, known: Vec::new().into_iter() }
+        Self {
+            world,
+            inside: None,
+            leaves: Leaves::default(),
+            ground: None,
+            soil_version: 0,
+            known: Vec::new().into_iter(),
+        }
     }
 
     pub fn gravity(&self) -> f32 {
