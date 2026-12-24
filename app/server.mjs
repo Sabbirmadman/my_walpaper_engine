@@ -188,6 +188,7 @@ export function createApp({ root, port = 0, developing = false }) {
     // In one go, so that it never reads half a file.
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
+    engine.command("look");
     settled = false;
     late = 0;
     state = { ...state, changing, build: null, check: null };

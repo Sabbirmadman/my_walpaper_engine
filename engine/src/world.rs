@@ -1,11 +1,13 @@
 //! Builds the 3D world from a scene file, and again whenever the file changes. If
-//! only its animals or how much water there is did, the rest of the tank stays as
-//! it is (`world/animals.rs` and `world/filling.rs`).
+//! only its animals, its light or how much water there is did, the rest of the
+//! tank stays as it is (`world/animals.rs`, `world/lighting.rs` and
+//! `world/filling.rs`).
 //! Otherwise a new one is worked out in a thread of its own, while the old one
 //! goes on, and takes its place in one go.
 
 mod animals;
 mod filling;
+mod lighting;
 pub mod shelf;
 
 use std::{
@@ -23,7 +25,7 @@ use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemState,
     image::ImageLoaderSettings,
-    light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
+    light::NotShadowCaster,
     prelude::*,
     render::{
         render_resource::{
@@ -39,7 +41,7 @@ use shelf::{Models, Shelf};
 
 use crate::{
     air::Air,
-    camera::{Eye, Orbit},
+    camera::Orbit,
     check::{self, Checks, Kind, Tag},
     edit::Editor,
     fit::{self, Near, Rooted, TOUCH},
@@ -55,7 +57,7 @@ use crate::{
     preview::Opened,
     relief::Relief,
     roam::{self, Around, Clips, Roamer},
-    scene::{self, Light, Object, Roam, Scene, Shape, Sky, Terrain, Texture},
+    scene::{self, Object, Roam, Scene, Shape, Sky, Terrain, Texture},
     shapes::{self, Random},
     shell::{Sheet, Shell, Spot},
     soil::Soil,
@@ -64,11 +66,6 @@ use crate::{
     tide::{Buffers, Tide},
     water::{Basin, Pool},
 };
-
-/// The light that a brightness of 1 stands for.
-const SUN: f32 = 9_000.0;
-const LAMP: f32 = 1_200_000.0;
-const SKY: f32 = 1_000.0;
 
 pub struct WorldPlugin(pub PathBuf);
 
@@ -83,6 +80,10 @@ pub struct SceneFile {
     shown: Option<Scene>,
     /// The sky that is there now, which another scene may share.
     sky: String,
+    /// Whether that may be another one than the open scene should have.
+    sky_differs: bool,
+    /// A sky that is being painted for the open scene.
+    painting: Option<(Sky, JoinHandle<[Image; 2]>)>,
     /// What comes next.
     making: Option<Making>,
 }
@@ -108,7 +109,48 @@ impl Drop for Making {
 impl SceneFile {
     pub fn open(&mut self, path: PathBuf) {
         let sky = std::mem::take(&mut self.sky);
-        *self = Self { path, changed: None, new: true, shown: None, sky, making: None };
+        *self = Self { sky, ..Self::of(path) };
+    }
+
+    fn of(path: PathBuf) -> Self {
+        Self {
+            path,
+            changed: None,
+            new: true,
+            shown: None,
+            sky: String::new(),
+            sky_differs: false,
+            painting: None,
+            making: None,
+        }
+    }
+
+    /// Has another sky painted for the open scene, and puts it up when it is
+    /// done. Until then the old one stays. One is painted at a time, however
+    /// often it changes meanwhile.
+    fn paint(&mut self, commands: &mut Commands) {
+        let Some(scene) = self.shown.as_ref().filter(|_| self.sky_differs) else { return };
+        if self.painting.as_ref().is_some_and(|(_, thread)| !thread.is_finished()) {
+            return;
+        }
+        let wanted = about(&scene.sky);
+        if let Some((sky, thread)) = self.painting.take()
+            && wanted != self.sky
+        {
+            self.sky = about(&sky);
+            let shown = Sky { brightness: scene.sky.brightness, ..sky };
+            match thread.join() {
+                Ok(made) => commands.queue(move |world: &mut World| lighting::hang(world, made, &shown)),
+                Err(_) => eprintln!("@problem This sky could not be painted"),
+            }
+        }
+        self.sky_differs = wanted != self.sky;
+        if self.sky_differs {
+            let sky = scene.sky.clone();
+            self.painting = Some((sky.clone(), std::thread::spawn(move || kept_sky(&sky))));
+        } else {
+            say(scene);
+        }
     }
 }
 
@@ -117,15 +159,7 @@ pub struct PartOfScene;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        let file = SceneFile {
-            path: self.0.clone(),
-            changed: None,
-            new: true,
-            shown: None,
-            sky: String::new(),
-            making: None,
-        };
-        app.insert_resource(file)
+        app.insert_resource(SceneFile::of(self.0.clone()))
             .insert_resource(GlobalAmbientLight::NONE)
             // Before everything else in a frame. A system that ran beside it would
             // still see the old scene, and add to what is just being removed.
@@ -159,8 +193,17 @@ impl Told<'_> {
         self.checks.forget();
         self.editor.opened(scene);
         self.orbit.follow(&scene.camera, new);
-        eprintln!("@scene {}: {}", scene.name, scene.description.replace('\n', " "));
     }
+}
+
+/// Tells the app that all of the scene is there.
+fn say(scene: &Scene) {
+    eprintln!("@scene {}: {}", scene.name, scene.description.replace('\n', " "));
+}
+
+/// What a sky looks like, however bright it is.
+fn about(sky: &Sky) -> String {
+    format!("{:?}", lighting::painted(sky))
 }
 
 fn reload(
@@ -169,7 +212,7 @@ fn reload(
     mut told: Told,
     old: Query<(), With<PartOfScene>>,
     opened: Option<Res<Opened>>,
-    (pace, models): (Option<ResMut<Pace>>, Option<Res<Models>>),
+    (mut pace, models): (Option<ResMut<Pace>>, Option<Res<Models>>),
     time: Res<Time<Real>>,
     mut next_look: Local<f32>,
 ) {
@@ -177,10 +220,17 @@ fn reload(
         *next_look = time.elapsed_secs() + 0.2;
         look(&mut commands, &mut file, &mut told, models.as_deref());
     }
+    if file.sky_differs {
+        file.paint(&mut commands);
+        // The picture goes on, so that it is seen as soon as it is there.
+        if let Some(pace) = &mut pace {
+            pace.wake();
+        }
+    }
     let Some(making) = &file.making else { return };
     // The first has nothing to wait beside.
     if !making.thread.as_ref().is_none_or(JoinHandle::is_finished) && !old.is_empty() {
-        if let Some(mut pace) = pace {
+        if let Some(pace) = &mut pace {
             pace.wake();
         }
         return;
@@ -199,6 +249,7 @@ fn reload(
         opened.0.store(true, Ordering::Relaxed);
     }
     told.tell(&scene, new);
+    say(&scene);
     file.shown = Some(scene);
 }
 
@@ -229,13 +280,23 @@ fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told, models: 
                 filling::change(world, &after);
             }
             animals::change(world, &before, &after);
+            lighting::put_lights(world, &after);
+            lighting::set_brightness(world, &after.sky);
+            if let Some(mut pace) = world.get_resource_mut::<Pace>() {
+                pace.wake();
+            }
         });
         told.tell(&scene, new);
+        file.sky_differs = file.painting.is_some() || about(&scene.sky) != file.sky;
+        if !file.sky_differs {
+            say(&scene);
+        }
         file.shown = Some(scene);
         return;
     }
     // It takes longer than anything else.
-    let sky = Some(format!("{:?}", scene.sky)).filter(|sky| *sky != file.sky);
+    (file.painting, file.sky_differs) = (None, false);
+    let sky = Some(about(&scene.sky)).filter(|sky| *sky != file.sky);
     let stop = Arc::new(AtomicBool::new(false));
     let models = models.cloned().unwrap_or_default();
     let (whole, with_sky, stopped) = (solids::fitted(&scene), sky.is_some(), stop.clone());
@@ -354,7 +415,7 @@ fn paint_sky(sky: &Sky) -> [Image; 2] {
 /// The same, from the last time if it was painted before.
 fn kept_sky(sky: &Sky) -> [Image; 2] {
     // How bright it is, only the lamps have to know.
-    let key = Key::default().with(Sky { brightness: 1.0, ..sky.clone() });
+    let key = Key::default().with(lighting::painted(sky));
     let key = sky.picture.iter().fold(key, |key, picture| key.file(picture));
     // What lights the scene is always as fine as this, and comes last.
     const LIGHT: usize = 256 * 256 * 6 * 8;
@@ -380,7 +441,7 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
     go_on()?;
     let mut builder = Builder::new(&scene, Physics::new(scene.gravity.max(0.1)));
     builder.models = models;
-    let mut air = Air::new(scene.sky.brightness * SKY);
+    let mut air = Air::new(scene.sky.brightness * lighting::SKY);
     for object in &scene.objects {
         if let Shape::Terrain(terrain) = &object.shape
             && builder.soil.is_none()
@@ -515,22 +576,13 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         looks.shelf.next_scene();
     }
     looks.shelf.next_round();
-    let mut state = SystemState::<(Commands, Store, Single<Entity, With<Eye>>)>::new(world);
-    if let Ok((mut commands, mut store, camera)) = state.get_mut(world) {
-        if let Some([backdrop, light]) = sky {
-            let brightness = scene.sky.brightness * SKY;
-            commands.entity(*camera).insert((
-                Skybox { image: Some(store.images.add(backdrop)), brightness, ..default() },
-                GeneratedEnvironmentMapLight {
-                    environment_map: store.images.add(light),
-                    intensity: brightness,
-                    ..default()
-                },
-            ));
-        }
-        for light in &scene.lights {
-            spawn_light(&mut commands, light);
-        }
+    match sky {
+        Some(made) => lighting::hang(world, made, &scene.sky),
+        None => lighting::set_brightness(world, &scene.sky),
+    }
+    lighting::put_lights(world, &scene);
+    let mut state = SystemState::<(Commands, Store)>::new(world);
+    if let Ok((mut commands, mut store)) = state.get_mut(world) {
         for step in steps {
             step(&mut commands, &mut store, &mut looks);
         }
@@ -576,61 +628,6 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         );
     });
     lap("animals");
-}
-
-fn spawn_light(commands: &mut Commands, light: &Light) {
-    match *light {
-        Light::Sun { direction, color, brightness, shadows } => {
-            commands.spawn((
-                PartOfScene,
-                DirectionalLight {
-                    color: color.0.into(),
-                    illuminance: brightness * SUN,
-                    shadow_maps_enabled: shadows,
-                    contact_shadows_enabled: shadows,
-                    ..default()
-                },
-                CascadeShadowConfigBuilder { num_cascades: 2, maximum_distance: 30.0, ..default() }.build(),
-                Transform::default().looking_to(direction.normalize_or(Vec3::NEG_Y), up_beside(direction)),
-            ));
-        }
-        Light::Lamp { position, color, brightness, shadows } => {
-            commands.spawn((
-                PartOfScene,
-                PointLight {
-                    color: color.0.into(),
-                    intensity: brightness * LAMP,
-                    range: 60.0,
-                    shadow_maps_enabled: shadows,
-                    contact_shadows_enabled: shadows,
-                    ..default()
-                },
-                Transform::from_translation(position),
-            ));
-        }
-        Light::Spot { position, target, angle, color, brightness, shadows } => {
-            let half = (angle / 2.0).clamp(1.0, 85.0).to_radians();
-            commands.spawn((
-                PartOfScene,
-                SpotLight {
-                    color: color.0.into(),
-                    intensity: brightness * LAMP,
-                    range: 60.0,
-                    outer_angle: half,
-                    inner_angle: half * 0.55,
-                    shadow_maps_enabled: shadows,
-                    contact_shadows_enabled: shadows,
-                    ..default()
-                },
-                Transform::from_translation(position).looking_at(target, up_beside(target - position)),
-            ));
-        }
-    }
-}
-
-/// Any upward direction that isn't the way it already points.
-fn up_beside(direction: Vec3) -> Vec3 {
-    if direction.normalize_or_zero().y.abs() > 0.99 { Vec3::Z } else { Vec3::Y }
 }
 
 /// One piece of an object, with the material it should have.
@@ -2086,7 +2083,7 @@ impl Looks<'_> {
             perceptual_roughness: material.roughness.clamp(0.05, 1.0),
             metallic: material.metallic,
             diffuse_transmission: material.translucency,
-            emissive: color * material.glow * SKY * 4.0,
+            emissive: color * material.glow * lighting::SKY * 4.0,
             double_sided: thin,
             cull_mode: (!thin).then_some(Face::Back),
             ..default()
@@ -2377,7 +2374,7 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32, small: bool) -
         .iter()
         .map(|panel| {
             let to = panel.direction.normalize_or(Vec3::Y);
-            let across = up_beside(to).cross(to).normalize();
+            let across = lighting::up_beside(to).cross(to).normalize();
             let half = panel.size.map(|degrees| (degrees / 2.0).clamp(0.5, 80.0).to_radians().tan());
             (to, across, to.cross(across), half, panel.color.0 * panel.brightness)
         })

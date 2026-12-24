@@ -17,18 +17,15 @@ use crate::{
 /// The others hardly move on while new ones look for a place.
 pub const MOMENT: f32 = 1e-4;
 
-/// Whether nothing but animals, how much water there is, words and the camera
-/// has changed.
+/// Whether nothing but animals, how much water there is, light, words and the
+/// camera has changed.
 pub fn only(before: &Scene, after: &Scene) -> bool {
     let rest = |scene: &Scene| {
         let water = filling::running(scene).map(|(i, ..)| i);
         let is_still = |(i, object): &(usize, &Object)| object.roam.is_none() && Some(*i) != water;
         let still: Vec<_> =
             scene.objects.iter().enumerate().filter(is_still).map(|(_, object)| object).collect();
-        format!(
-            "{:?} {:?} {:?} {} {} {still:?}",
-            scene.sky, scene.lights, scene.materials, scene.gravity, scene.day
-        )
+        format!("{:?} {} {} {still:?}", scene.materials, scene.gravity, scene.day)
     };
     filling::fits(before, after) && rest(before) == rest(after)
 }

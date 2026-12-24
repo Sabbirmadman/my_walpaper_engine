@@ -85,7 +85,7 @@ pub struct Air {
     blowers: Vec<Blower>,
     random: Random,
     /// Light that comes from everywhere.
-    around: f32,
+    pub around: f32,
     clock: f32,
 }
 
