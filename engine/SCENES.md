@@ -141,6 +141,11 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 - Fireflies: `firefly.glb` with `scatter` and `roam`, `"lands": true`, `"moving": "fly"` and `"resting": "idle"`. They flash by
   themselves, together, and show best in a dim scene. Any model flashes if a glowing material in its file has the extras
   `{"flash": 3}`, the seconds from one flash to the next.
+- **Legs** are found by themselves in the model, for any skeleton. Each foot looks for the real ground or stone, stays put
+  while it carries weight, and steps when it has to. Only when a model's feet aren't found, name the joints at their
+  ends in `feet`.
+- `climb` lets a walker go up trunks, stones and glass now and then:
+  `{"often" (0 to 1), "speed", "animation", "stride"}`. All of it can be left out, as in `"climb": {}`.
 - Glowing dust: tiny glowing spheres with `scatter` and `roam`.
 - Birds and pterosaurs: without `flight` a flier drifts from place to place. With it, its own speed holds it up: it banks
   to turn, flaps to climb and keeps its speed, and glides in between. `speed` is its cruising speed, `within` its sky,

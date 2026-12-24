@@ -141,6 +141,17 @@ difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
 it and without the ants, and that much from one run to the next. All animals
 together think for 0.1 ms.
 
+Legs that feel for the real ground (`legs.rs`) and animals that climb, in the
+forest: 10.5 ms of the card for a picture before and 10.6 after, 6.4 and 5.9 % of
+the processor. That is no difference. What keeps it cheap:
+
+- A foot that carries weight keeps its place and doesn't look for a new one.
+- Feet ask the physics, which knows the stones already, and `soil.rs`, which is a
+  grid. Nothing looks through the triangles of a model.
+
+`TERRARIUM_FEET=FILE` says how well they stand: how far each foot is from what is
+under it, and how deep anything is inside something else.
+
 ### What the live view costs on top
 
 The live view packs each picture as a JPEG, which a wallpaper never does. Colour

@@ -15,6 +15,7 @@ mod camera;
 mod check;
 mod edit;
 mod fall;
+mod feet_check;
 mod fit;
 mod flight;
 mod follow;
@@ -39,6 +40,7 @@ mod shade;
 mod shapes;
 mod shell;
 mod simpler;
+mod skeleton;
 mod soil;
 mod solids;
 mod sources;
@@ -192,6 +194,9 @@ fn main() -> AppExit {
     }
     if preview {
         app.add_plugins(preview::PreviewPlugin { measure });
+    }
+    if feet_check::wanted() {
+        app.add_plugins(feet_check::CheckPlugin);
     }
     if times::wanted() {
         app.add_plugins(times::TimesPlugin);

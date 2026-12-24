@@ -2,16 +2,19 @@
 //! open-source physics engine; this decides what goes into it.
 
 use bevy::prelude::*;
+use rapier3d::parry::query::RayCast;
 use rapier3d::{
     parry::{query::ShapeCastOptions, shape::HeightFieldFlags, utils::Array2},
     prelude::{
-        CoefficientCombineRule, Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+        CoefficientCombineRule, Collider, ColliderBuilder, ColliderHandle, InteractionGroups,
         InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray, RigidBody, RigidBodyBuilder,
         RigidBodyHandle, SharedShape, TriMeshFlags,
     },
 };
 
 use crate::{soil::Soil, solids::Inside};
+
+pub use rapier3d::prelude::Group;
 
 /// Ground, stones, wood and glass.
 pub const FIXED: Group = Group::GROUP_1;
@@ -41,7 +44,7 @@ pub struct Physics {
     known: std::vec::IntoIter<[u32; 7]>,
 }
 
-fn groups(own: Group, with: Group) -> InteractionGroups {
+pub fn groups(own: Group, with: Group) -> InteractionGroups {
     InteractionGroups::new(own, with, InteractionTestMode::And)
 }
 
@@ -160,6 +163,36 @@ impl Physics {
         if let Ok(collider) = ColliderBuilder::trimesh_with_flags(points, triangles, flags) {
             self.fixed(collider);
         }
+    }
+
+    /// How far a place is from the nearest thing it could stand on, below zero
+    /// inside of it.
+    pub fn away(&self, at: Vec3, soil: Option<&Soil>, reach: f32) -> f32 {
+        let ground = soil.map_or(reach, |soil| {
+            // Beside a slope the nearest soil is nearer than what is below, and
+            // beside a steep bank much nearer.
+            let below = (at.y - soil.height(at.x, at.z)) * soil.outward(at).y.max(0.3);
+            let nearest = soil.distance(at);
+            if nearest.abs() > below.abs() {
+                below
+            } else if nearest.abs() < soil.knows() * 0.95 {
+                nearest
+            } else {
+                // Further off than that the soil doesn't know.
+                let sides = [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z];
+                let hits =
+                    sides.iter().filter_map(|&side| self.touch_ground(&Ray::new(at, side), below.abs()));
+                hits.map(|(far, _)| far).fold(below.abs(), f32::min).copysign(below)
+            }
+        });
+        let not_soil = |handle: ColliderHandle, _: &Collider| Some(handle) != self.ground;
+        let filter = filter(FIXED | LOOSE | WALL).predicate(&not_soil);
+        let found = self.world.query_pipeline_with_filter(filter).project_point(at, reach, false);
+        let stone = found.map_or(reach, |(_, near)| {
+            let away = near.point.distance(at);
+            if near.is_inside { -away } else { away }
+        });
+        ground.min(stone)
     }
 
     /// Something without deep hollows, which nothing can ever be inside of.
@@ -290,6 +323,57 @@ impl Physics {
         Some(Footing { height: at.y - hit.time_of_impact, up })
     }
 
+    /// The first surface along a line, and which way it faces.
+    pub fn touch(&self, from: Vec3, way: Vec3, reach: f32, with: Group) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(from, way);
+        let mut filter = filter(with);
+        filter.exclude_collider = self.ground;
+        let hit = self.world.query_pipeline_with_filter(filter).cast_ray_and_get_normal(&ray, reach, true);
+        let hit = hit.map(|(_, hit)| (hit.time_of_impact, hit.normal));
+        let reach = hit.map_or(reach, |(far, _)| far);
+        let ground = if with.contains(FIXED) { self.touch_ground(&ray, reach) } else { None };
+        // The ground can be met from either side.
+        let (far, normal) = ground.or(hit)?;
+        Some((far, if normal.dot(way) > 0.0 { -normal } else { normal }))
+    }
+
+    /// Where a line meets the open ground. Rapier's own search misses it now and
+    /// then if the line is slanted, so this looks at every cell on the way.
+    fn touch_ground(&self, ray: &Ray, reach: f32) -> Option<(f32, Vec3)> {
+        let ground = self.world.colliders.get(self.ground?)?;
+        let field = ground.shape().as_heightfield()?;
+        let ray = ray.inverse_transform_by(ground.position());
+        let step =
+            field.unit_cell_width().min(field.unit_cell_height()) * field.scale().x.min(field.scale().z);
+        let level = ray.dir.with_y(0.0).length();
+        let steps = (reach * level / (step * 0.25)).ceil().min(4000.0) as u32;
+        let mut before = None;
+        for i in 0..=steps {
+            let at = ray.origin + ray.dir * reach * (i as f32 / steps.max(1) as f32);
+            let cell = field.cell_at_point(at.with_y(0.0));
+            if cell == before {
+                continue;
+            }
+            before = cell;
+            let Some((row, column)) = cell else { continue };
+            let (one, two) = field.triangles_at(row, column);
+            let hits = [one, two].into_iter().flatten();
+            let hits = hits.filter_map(|side| side.cast_local_ray_and_get_normal(&ray, reach, true));
+            if let Some(hit) = hits.min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact)) {
+                return Some((hit.time_of_impact, hit.normal));
+            }
+        }
+        None
+    }
+
+    /// Whether nothing is between two places. What starts inside of a stone
+    /// isn't free either, because its far side is in the way.
+    pub fn sees(&self, from: Vec3, to: Vec3, with: Group) -> bool {
+        let way = to - from;
+        let long = way.length();
+        long < 1e-5 || self.touch(from, way / long, long, with).is_none()
+    }
+
     /// Whether a body fits here without touching anything.
     pub fn fits(&self, build: Build, at: Vec3, turn: Quat, except: Option<RigidBodyHandle>) -> bool {
         let mut filter = filter(FIXED | WALL | ANIMAL | LOOSE);
@@ -311,6 +395,28 @@ impl Physics {
         self.world
             .cast_shape(&Pose::from_translation(from), to - from, &*shape.0, options, filter(FIXED | WALL))
             .map_or(1.0, |(_, hit)| hit.time_of_impact)
+    }
+
+    /// Whether an animal that is turned like this can fly from one place to
+    /// another without so much as its nose touching something.
+    pub fn flies_free(&self, build: Build, from: Vec3, to: Vec3, turn: Quat) -> bool {
+        // It leaves the ground that it still touches.
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let from = Pose::from_parts(from, turn);
+        let filter = filter(FIXED | WALL);
+        self.world.cast_shape(&from, to - from.translation, &*build.shape().0, options, filter).is_none()
+    }
+
+    /// Whether an animal's body rests on something, and not only against it.
+    pub fn touches_down(&self, handle: RigidBodyHandle) -> bool {
+        let body = &self.world.bodies[handle];
+        body.colliders().iter().any(|&own| {
+            self.world.contact_pairs_with(own).any(|pair| {
+                let below = pair.manifolds().iter().any(|manifold| manifold.data.normal.y.abs() > 0.35);
+                below && pair.has_any_active_contact()
+            })
+        })
     }
 
     /// How much of a line is clear of soil, stones and wood, from 0 to 1, for a

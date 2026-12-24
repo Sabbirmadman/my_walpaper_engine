@@ -1,0 +1,690 @@
+{
+ "name": "Climbing test",
+ "description": "Checks how animals stand",
+ "sky": {
+  "picture": "skies/forest.jpg",
+  "turn": 20,
+  "repeat": 3,
+  "brightness": 1.05,
+  "panels": [
+   {
+    "direction": [
+     -1.0,
+     0.8,
+     0.5
+    ],
+    "size": [
+     50,
+     60
+    ],
+    "color": "#dfe9f2",
+    "brightness": 1.6
+   },
+   {
+    "direction": [
+     0.2,
+     1.0,
+     0.1
+    ],
+    "size": [
+     90,
+     24
+    ],
+    "color": "#fff0d8",
+    "brightness": 3.0
+   }
+  ]
+ },
+ "camera": {
+  "position": [
+   0.6,
+   3.2,
+   7.0
+  ],
+  "target": [
+   0,
+   0.9,
+   0
+  ],
+  "fov": 30,
+  "exposure": 0.2,
+  "vivid": 1.35
+ },
+ "lights": [
+  {
+   "type": "spot",
+   "position": [
+    -1.5,
+    6,
+    3
+   ],
+   "target": [
+    0,
+    0.8,
+    0
+   ],
+   "angle": 70,
+   "color": "#fff2e0",
+   "brightness": 4.5
+  },
+  {
+   "type": "spot",
+   "position": [
+    4,
+    6,
+    1
+   ],
+   "target": [
+    0,
+    0.8,
+    0
+   ],
+   "angle": 70,
+   "color": "#ffe6c4",
+   "brightness": 2.5
+  }
+ ],
+ "materials": {
+  "glass": {
+   "color": "#cfe6dc",
+   "opacity": 0.03,
+   "roughness": 0.05
+  },
+  "glass edge": {
+   "color": "#6fa58d",
+   "opacity": 0.55,
+   "roughness": 0.15
+  },
+  "black": {
+   "color": "#0b0c0d",
+   "roughness": 0.42
+  },
+  "lamp": {
+   "color": "#fff1d6",
+   "glow": 5.0
+  },
+  "soil": {
+   "texture": {
+    "name": "brown_mud_leaves_01",
+    "size": 1.6
+   },
+   "color": "#ecd0b0",
+   "cover": {
+    "amount": 0.55,
+    "color": "#a2de60",
+    "texture": {
+     "name": "forrest_ground_01",
+     "size": 1.3
+    }
+   },
+   "steep": {
+    "amount": 0.55,
+    "color": "#b9b2a4",
+    "texture": {
+     "name": "mossy_rock",
+     "size": 1.8
+    }
+   }
+  },
+  "bark": {
+   "texture": {
+    "name": "bark_willow",
+    "size": 0.8
+   },
+   "color": "#e6d2bd",
+   "cover": {
+    "amount": 0.42,
+    "color": "#86b356",
+    "texture": {
+     "name": "forrest_ground_01",
+     "size": 0.8
+    }
+   }
+  },
+  "leaf": {
+   "color": "#4c8a22",
+   "roughness": 0.45,
+   "translucency": 0.45,
+   "detail": {
+    "color": "#8fbf3a",
+    "size": 0.5,
+    "amount": 0.6
+   }
+  },
+  "table": {
+   "color": "#4b3323",
+   "roughness": 0.35,
+   "detail": {
+    "color": "#2b1c12",
+    "size": 0.35,
+    "amount": 0.9,
+    "bump": 0.06,
+    "stretch": [
+     9,
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "objects": [
+  {
+   "name": "table",
+   "shape": {
+    "type": "box",
+    "size": [
+     60,
+     0.4,
+     22
+    ]
+   },
+   "position": [
+    0,
+    -0.42,
+    0
+   ],
+   "material": "table"
+  },
+  {
+   "name": "tank",
+   "shape": {
+    "type": "tank",
+    "size": [
+     4.2,
+     3.5,
+     3.2
+    ],
+    "thickness": 0.06,
+    "edges": "glass edge"
+   },
+   "material": "glass"
+  },
+  {
+   "name": "bank",
+   "material": "soil",
+   "shape": {
+    "type": "terrain",
+    "size": [
+     4.08,
+     3.08
+    ],
+    "height": 0.5,
+    "rough": 0.2,
+    "seed": 4,
+    "hills": [
+     {
+      "at": [
+       -1.6,
+       -1.0
+      ],
+      "radius": 2.2,
+      "height": 1.1
+     },
+     {
+      "at": [
+       1.6,
+       0.9
+      ],
+      "radius": 1.1,
+      "height": 0.5
+     }
+    ]
+   }
+  },
+  {
+   "name": "rock one",
+   "on": "bank",
+   "position": [
+    0.6,
+    -0.08,
+    -0.9
+   ],
+   "rotation": [
+    0,
+    30,
+    0
+   ],
+   "scale": 0.8,
+   "shape": {
+    "type": "model",
+    "file": "library/mossy-rocks.glb",
+    "parts": [
+     "a"
+    ]
+   }
+  },
+  {
+   "name": "rock two",
+   "on": "bank",
+   "position": [
+    -0.7,
+    -0.15,
+    0.5
+   ],
+   "rotation": [
+    0,
+    75,
+    0
+   ],
+   "scale": 0.6,
+   "shape": {
+    "type": "model",
+    "file": "library/mossy-rocks.glb",
+    "parts": [
+     "e"
+    ]
+   }
+  },
+  {
+   "name": "rock three",
+   "on": "bank",
+   "position": [
+    1.4,
+    -0.12,
+    -0.2
+   ],
+   "rotation": [
+    0,
+    10,
+    0
+   ],
+   "scale": 0.5,
+   "shape": {
+    "type": "model",
+    "file": "library/brown-rocks.glb",
+    "parts": [
+     "c"
+    ]
+   }
+  },
+  {
+   "name": "log",
+   "on": "bank",
+   "position": [
+    0.0,
+    0.0,
+    0.35
+   ],
+   "rotation": [
+    0,
+    20,
+    0
+   ],
+   "scale": 0.75,
+   "shape": {
+    "type": "model",
+    "file": "library/trunks.glb",
+    "parts": [
+     "a"
+    ]
+   }
+  },
+  {
+   "name": "tree 1",
+   "on": "bank",
+   "shape": {
+    "type": "model",
+    "file": "library/old-tree.glb",
+    "parts": [
+     "b"
+    ]
+   },
+   "scale": 0.7,
+   "position": [
+    1.0,
+    0,
+    0.4
+   ]
+  },
+  {
+   "name": "tree 0",
+   "on": "bank",
+   "shape": {
+    "type": "model",
+    "file": "library/old-tree.glb",
+    "parts": [
+     "a"
+    ]
+   },
+   "scale": 0.9,
+   "position": [
+    -0.9,
+    0,
+    -0.6
+   ]
+  },
+  {
+   "name": "shore stones",
+   "on": "bank",
+   "position": [
+    0,
+    -0.03,
+    0
+   ],
+   "scatter": {
+    "count": 8,
+    "area": [
+     3.6,
+     2.6
+    ],
+    "sizes": [
+     0.25,
+     0.7
+    ],
+    "tilt": 12,
+    "lie": true,
+    "heights": [
+     0,
+     3
+    ],
+    "seed": 3
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/mossy-rocks.glb"
+   }
+  },
+  {
+   "name": "pebbles",
+   "on": "bank",
+   "loose": true,
+   "position": [
+    0,
+    0.03,
+    0
+   ],
+   "scatter": {
+    "count": 40,
+    "area": [
+     3.4,
+     2.6
+    ],
+    "sizes": [
+     0.4,
+     1.5
+    ],
+    "tilt": 15,
+    "lie": true,
+    "heights": [
+     0,
+     3
+    ],
+    "seed": 2
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/river-stones.glb"
+   }
+  },
+  {
+   "name": "ferns",
+   "on": "bank",
+   "position": [
+    0,
+    -0.02,
+    0
+   ],
+   "scatter": {
+    "count": 3,
+    "area": [
+     3.4,
+     2.4
+    ],
+    "sizes": [
+     0.8,
+     1.2
+    ],
+    "tilt": 4,
+    "seed": 9
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/fern.glb"
+   }
+  },
+  {
+   "name": "calathea",
+   "on": "bank",
+   "position": [
+    0,
+    -0.02,
+    0
+   ],
+   "scatter": {
+    "count": 4,
+    "area": [
+     3.4,
+     2.4
+    ],
+    "sizes": [
+     0.8,
+     1.2
+    ],
+    "tilt": 4,
+    "seed": 6
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/calathea.glb",
+    "parts": [
+     "a",
+     "b",
+     "c"
+    ]
+   }
+  },
+  {
+   "name": "moss",
+   "on": "bank",
+   "position": [
+    0,
+    -0.02,
+    0
+   ],
+   "scatter": {
+    "count": 14,
+    "area": [
+     3.4,
+     2.6
+    ],
+    "sizes": [
+     0.6,
+     1.2
+    ],
+    "lie": true,
+    "seed": 12
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/moss.glb"
+   }
+  },
+  {
+   "name": "clover",
+   "on": "bank",
+   "position": [
+    0,
+    -0.01,
+    0
+   ],
+   "scatter": {
+    "count": 14,
+    "area": [
+     3.4,
+     2.6
+    ],
+    "sizes": [
+     0.8,
+     1.4
+    ],
+    "tilt": 6,
+    "seed": 14
+   },
+   "shape": {
+    "type": "model",
+    "file": "library/clover.glb"
+   }
+  },
+  {
+   "name": "frogs",
+   "on": "bank",
+   "shape": {
+    "type": "model",
+    "file": "frog.glb"
+   },
+   "scale": 0.95,
+   "scatter": {
+    "count": 5,
+    "area": [
+     1,
+     1
+    ],
+    "sizes": [
+     0.8,
+     1.1
+    ],
+    "seed": 8
+   },
+   "roam": {
+    "climb": {
+     "often": 1.0,
+     "animation": "walk",
+     "stride": 1.213
+    },
+    "within": [
+     [
+      -1.8,
+      0.45,
+      -1.3
+     ],
+     [
+      1.8,
+      2.4,
+      1.3
+     ]
+    ],
+    "speed": 0.5,
+    "turn": 240,
+    "rest": 4,
+    "hop": {
+     "length": 0.95,
+     "height": 0.24,
+     "seconds": 1.0
+    },
+    "moving": "hop",
+    "resting": "idle",
+    "swimming": "swim",
+    "feet": [
+     "wrist-1",
+     "wrist1",
+     "ankle-1",
+     "ankle1"
+    ]
+   }
+  },
+  {
+   "name": "beetles",
+   "on": "bank",
+   "scale": 1.0,
+   "scatter": {
+    "count": 1,
+    "area": [
+     1,
+     1
+    ],
+    "sizes": [
+     0.9,
+     1.1
+    ],
+    "seed": 21
+   },
+   "roam": {
+    "climb": {
+     "often": 1.0
+    },
+    "within": [
+     [
+      -1.8,
+      0.45,
+      -1.3
+     ],
+     [
+      1.8,
+      2.4,
+      1.3
+     ]
+    ],
+    "speed": 0.2,
+    "turn": 200,
+    "rest": 4,
+    "walk": true,
+    "stride": 0.41,
+    "moving": "walk",
+    "resting": "idle",
+    "feet": [
+     "meso_tarsus_1.L_5",
+     "meso_tarsus_1.R_15",
+     "meta_tarsus_1.L_25",
+     "meta_tarsus_1.R_35",
+     "pro_tarsus_1.L_85",
+     "pro_tarsus_1.R_95"
+    ]
+   },
+   "shape": {
+    "type": "model",
+    "file": "beetle.glb"
+   }
+  },
+  {
+   "name": "spider",
+   "on": "bank",
+   "scale": 0.95,
+   "scatter": {
+    "count": 1,
+    "area": [
+     1,
+     1
+    ],
+    "seed": 22
+   },
+   "roam": {
+    "climb": {
+     "often": 1.0
+    },
+    "within": [
+     [
+      -1.8,
+      0.45,
+      -1.3
+     ],
+     [
+      1.8,
+      2.4,
+      1.3
+     ]
+    ],
+    "speed": 0.4,
+    "turn": 200,
+    "rest": 4,
+    "walk": true,
+    "stride": 0.61,
+    "moving": "walk_fast",
+    "resting": "idle",
+    "feet": [
+     "LegSegmentF.L.001_end_085",
+     "LegSegmentF.L.002_end_086",
+     "LegSegmentF.L.003_end_087",
+     "LegSegmentF.L.004_end_088",
+     "LegSegmentF.R.001_end_092",
+     "LegSegmentF.R.002_end_093",
+     "LegSegmentF.R.003_end_094",
+     "LegSegmentF.R.004_end_095"
+    ]
+   },
+   "shape": {
+    "type": "model",
+    "file": "spider.glb"
+   }
+  }
+ ]
+}
