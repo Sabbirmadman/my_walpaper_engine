@@ -155,11 +155,38 @@ while someone only looks:
 - The search for a way itself is 0.5 to 0.8 ms of work a second in the forest.
 - Following cost 0.72 ms with an ant while something hid it: the camera tried up
   to 36 directions in every picture. Now it does that four times a second.
-- **The valley doesn't reach 24 pictures a second on the M5,** with or without
-  these three. There, `Relief::measure` keeps the main thread busy for three
-  quarters of the time. Flowing water pushes sea pebbles and a sea stone along by
-  a few millimetres a second without end, and each one that has moved 1.2 cm has
-  the ground around it measured again. Not solved yet.
+- The valley didn't reach 24 pictures a second on the M5, with or without these
+  three. That was the stones, see below.
+
+### Stones that never lay still
+
+In the dinosaur valley on the M5, while someone only looks:
+
+| | Before | After |
+|---|---|---|
+| Pictures a second | 18 | 24 |
+| Of one core | 123 % | 81 % |
+| Longest wait for a picture | 190 to 250 ms | 88 ms |
+| Own work for a picture | about 30 ms | 6 ms |
+| Physics in that | 7 to 9 ms | 4.2 ms |
+
+The forest is as it was: 24 pictures and 77 % of one core.
+
+- **A heavy stone on small ones needs more rounds.** With the 4 that Rapier takes,
+  pebbles under a stone a thousand times as heavy trembled and crept up to 5 cm
+  in half a minute. With 8 more (`EXACTLY` in `world.rs`) they lie, and physics
+  got lighter, because what lies costs nothing.
+- **The map for drops** (`relief.rs`) measured the ground again for each pebble that
+  had moved 1.2 mm, which took most of the main thread. Now it waits for a fifth
+  of a cell, joins what lies side by side, and finds at most 1000 distances for
+  one picture (`AT_ONCE`). The flat sides of a stone answer most of them.
+- **Not solved yet: animals keep stones awake.** Whoever turns an animal with
+  `set_rotation` moves it by hand for Rapier, which then wakes everything near it,
+  and with that whole piles, in every step. Turning it with a speed instead
+  (`set_angvel`) let all but 1 or 2 of 465 stones sleep while nobody bumped into
+  them. That is in `roam.rs`.
+- Tried, and worse: sending single stones to sleep in a pile that is awake. Rapier
+  then forgets what they touch, and they sank into each other and burst apart.
 
 ### How long a change takes
 

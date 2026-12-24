@@ -2,6 +2,8 @@
 //! card needs it, so that falling water, bubbles and fog can meet ground,
 //! stones and wood there. Below zero is inside of something.
 
+use std::collections::VecDeque;
+
 use bevy::{
     asset::RenderAssetUsages,
     platform::collections::HashMap,
@@ -25,6 +27,11 @@ const FAR: f32 = 3.0;
 /// More distances than this are not worth their room.
 const MOST: f32 = 3.0e6;
 
+/// A thing has to move so many cells before the map shows it.
+const MOVED: f32 = 0.2;
+/// At most so many distances are found again for one picture. The rest waits.
+pub const AT_ONCE: u32 = 1000;
+
 /// Distances in a part of the map that has changed.
 #[derive(Clone)]
 pub struct Patch {
@@ -45,6 +52,39 @@ pub struct Relief {
     seen: HashMap<RigidBodyHandle, Vec3>,
     /// Parts where the ground has changed: middle and radius.
     pub stale: Vec<(Vec3, f32)>,
+    /// Parts of the map that are still to be found again, the oldest first.
+    waiting: VecDeque<Part>,
+}
+
+/// First cell, and how many.
+#[derive(Clone, Copy, Debug)]
+struct Part {
+    first: UVec3,
+    size: UVec3,
+}
+
+impl Part {
+    fn cells(self) -> u32 {
+        self.size.element_product()
+    }
+
+    /// Both in one, if that is not more work than each on its own.
+    fn with(self, other: Self) -> Option<Self> {
+        let first = self.first.min(other.first);
+        let size = (self.first + self.size).max(other.first + other.size) - first;
+        let both = Self { first, size };
+        (both.cells() <= self.cells() + other.cells()).then_some(both)
+    }
+
+    /// Cuts off a half where it is longest.
+    fn halve(&mut self) -> Self {
+        let long = self.size.max_position();
+        let mut other = *self;
+        self.size[long] /= 2;
+        other.first[long] += self.size[long];
+        other.size[long] -= self.size[long];
+        other
+    }
 }
 
 impl Relief {
@@ -68,7 +108,15 @@ impl Relief {
         let cell = pool.cell().max((room.element_product() / MOST).cbrt());
         let size = (room / cell).ceil().as_uvec3() + 1;
         let closed = physics.inside.is_some() || pool.total_volume() > 0.0;
-        let mut map = Self { low, cell, size, closed, seen: HashMap::default(), stale: Vec::new() };
+        let mut map = Self {
+            low,
+            cell,
+            size,
+            closed,
+            seen: HashMap::default(),
+            stale: Vec::new(),
+            waiting: VecDeque::new(),
+        };
         let kept = kept.filter(|kept| kept.len() == size.element_product() as usize * 2);
         let values = kept.unwrap_or_else(|| {
             let all = map.measure(UVec3::ZERO, size, physics, soil);
@@ -94,14 +142,17 @@ impl Relief {
         image
     }
 
-    /// Finds the distances again wherever something has moved or was dug.
+    /// Finds the distances again wherever something has moved or was dug, a
+    /// little for each picture.
     pub fn changes(&mut self, physics: &Physics, soil: Option<&Soil>) -> Vec<Patch> {
+        let _timed = crate::times::rest_of("map for drops");
+        let least = MOVED * self.cell;
         let mut parts: Vec<_> = self.stale.drain(..).map(|(at, radius)| (at - radius, at + radius)).collect();
         for (handle, body) in physics.world.bodies.iter() {
             // Those that still roll are looked at again when they lie.
             let Some(before) = self.seen.get_mut(&handle) else { continue };
             let at = body.translation();
-            if at.distance_squared(*before) < 0.012 * 0.012 || body.linvel().length_squared() > 0.09 {
+            if at.distance_squared(*before) < least * least || body.linvel().length_squared() > 0.09 {
                 continue;
             }
             let Some(&collider) = body.colliders().first() else { continue };
@@ -114,17 +165,44 @@ impl Relief {
             parts.push((bounds.mins.min(bounds.mins + moved), bounds.maxs.max(bounds.maxs + moved)));
             *before = at;
         }
-        parts
-            .into_iter()
-            .filter_map(|(low, high)| {
-                let far = FAR * self.cell;
-                let first = ((low - far - self.low) / self.cell).floor().max(Vec3::ZERO).as_uvec3();
-                let last = ((high + far - self.low) / self.cell).ceil().max(Vec3::ZERO).as_uvec3();
-                let last = last.min(self.size - 1);
-                let some = first.cmple(last).all();
-                some.then(|| self.measure(first, last + 1 - first, physics, soil))
-            })
-            .collect()
+        for (low, high) in parts {
+            let far = FAR * self.cell;
+            let first = ((low - far - self.low) / self.cell).floor().max(Vec3::ZERO).as_uvec3();
+            let last = ((high + far - self.low) / self.cell).ceil().max(Vec3::ZERO).as_uvec3();
+            let last = last.min(self.size - 1);
+            if first.cmple(last).all() {
+                self.wait(Part { first, size: last + 1 - first });
+            }
+        }
+        let mut left = AT_ONCE;
+        let mut found = Vec::new();
+        while let Some(mut part) = self.waiting.pop_front() {
+            while part.cells() > left && part.cells() > 1 {
+                self.waiting.push_front(part.halve());
+            }
+            if part.cells() > left {
+                self.waiting.push_front(part);
+                break;
+            }
+            left -= part.cells();
+            found.push(self.measure(part.first, part.size, physics, soil));
+            // What is smaller than this is hardly worth a patch of its own.
+            if left < AT_ONCE / 8 {
+                break;
+            }
+        }
+        found
+    }
+
+    /// Stones beside each other become one part.
+    fn wait(&mut self, mut part: Part) {
+        while let Some((i, both)) =
+            self.waiting.iter().enumerate().find_map(|(i, &other)| Some((i, part.with(other)?)))
+        {
+            self.waiting.remove(i);
+            part = both;
+        }
+        self.waiting.push_back(part);
     }
 
     fn measure(&self, first: UVec3, size: UVec3, physics: &Physics, soil: Option<&Soil>) -> Patch {
@@ -143,6 +221,7 @@ impl Relief {
             .filter(|(_, bounds)| {
                 (bounds.mins - far).cmple(high).all() && (bounds.maxs + far).cmpge(low).all()
             })
+            .map(|(collider, bounds)| (collider, bounds, sides(collider)))
             .collect();
         let layer = (size.x * size.y) as usize;
         let mut values = vec![f16::ZERO; layer * size.z as usize];
@@ -156,7 +235,7 @@ impl Relief {
                 }
             }
             let depth = low.z + z as f32 * self.cell;
-            for (collider, bounds) in &solids {
+            for (collider, bounds, sides) in &solids {
                 if depth < bounds.mins.z - far || depth > bounds.maxs.z + far {
                     continue;
                 }
@@ -165,7 +244,7 @@ impl Relief {
                 for y in from.y..=to.y.min(size.y - 1) {
                     for x in from.x..=to.x.min(size.x - 1) {
                         let value = &mut found[(y * size.x + x) as usize];
-                        *value = value.min(distance(collider, place(x, y), far));
+                        *value = value.min(distance(collider, sides, place(x, y), far));
                     }
                 }
             }
@@ -193,9 +272,30 @@ impl Relief {
     }
 }
 
+/// The flat sides of a stone: which way each looks, and how far it is out. How
+/// far a place is from its surface takes much longer to find out.
+fn sides(collider: &Collider) -> Vec<Vec4> {
+    let Some(hull) = collider.shape().as_convex_polyhedron() else { return Vec::new() };
+    let (corners, points) = (hull.vertices_adj_to_face(), hull.points());
+    hull.faces()
+        .iter()
+        .map(|side| {
+            let on_it = points[corners[side.first_vertex_or_edge as usize] as usize];
+            side.normal.extend(-side.normal.dot(on_it))
+        })
+        .collect()
+}
+
 /// How far a place is from this thing, or `far` if it is further than that.
-fn distance(collider: &Collider, at: Vec3, far: f32) -> f32 {
+fn distance(collider: &Collider, sides: &[Vec4], at: Vec3, far: f32) -> f32 {
     let at = collider.position().inverse_transform_point(at);
+    if !sides.is_empty() {
+        // No place is nearer than the furthest side says, and inside it is exact.
+        let least = sides.iter().map(|side| side.dot(at.extend(1.0))).fold(f32::MIN, f32::max);
+        if least >= far || least <= 0.0 {
+            return least.clamp(-far, far);
+        }
+    }
     let shape: &dyn Shape = collider.shape();
     if let Some(mesh) = shape.as_trimesh() {
         let Some((near, (triangle, _))) =
@@ -222,6 +322,29 @@ fn distance(collider: &Collider, at: Vec3, far: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::{scene::Terrain, water::Basin};
+
+    #[test]
+    fn the_sides_of_a_stone_say_the_same_as_its_surface() {
+        let corners: Vec<_> = (0..40)
+            .map(|i| {
+                let i = i as f32;
+                Vec3::new((i * 2.4).sin(), (i * 1.7).cos(), (i * 0.9).sin()).normalize()
+                    * Vec3::new(0.3, 0.2, 0.25)
+            })
+            .collect();
+        let mut physics = Physics::new(30.0);
+        physics.add_loose(&corners, Transform::from_xyz(0.2, 0.1, 0.0), 2.5).unwrap();
+        physics.step(1e-4);
+        let (_, stone) = physics.world.colliders.iter().next().unwrap();
+        let sides = sides(stone);
+        assert!(sides.len() > 10);
+        for i in 0..4000 {
+            let at = Vec3::new((i % 20) as f32, (i / 20 % 20) as f32, (i / 400) as f32 * 2.0) * 0.05 - 0.4;
+            let [quick, slow] =
+                [&sides[..], &[]].map(|sides| distance(stone, sides, at, 0.15).clamp(-0.15, 0.15));
+            assert!((quick - slow).abs() < 2e-3, "{quick} at {at}, and {slow} from its surface");
+        }
+    }
 
     #[test]
     fn the_map_knows_how_far_things_are_and_follows_them() {
@@ -271,17 +394,34 @@ mod tests {
         physics.body_mut(stone).set_translation(Vec3::new(-0.5, 0.65, 0.0), true);
         physics.body_mut(stone).set_linvel(Vec3::ZERO, true);
         physics.step(1e-4);
-        for patch in map.changes(&physics, Some(&soil)) {
-            for (i, value) in patch.values.iter().enumerate() {
-                let i = i as u32;
-                let own = UVec3::new(
-                    i % patch.size.x,
-                    i / patch.size.x % patch.size.y,
-                    i / (patch.size.x * patch.size.y),
-                );
-                let at = patch.first + own;
-                values[((at.z * map.size.y + at.y) * map.size.x + at.x) as usize] = value.to_f32();
+        let mut pictures = 0;
+        loop {
+            let patches = map.changes(&physics, Some(&soil));
+            let cells: u32 = patches.iter().map(|patch| patch.size.element_product()).sum();
+            assert!(cells <= AT_ONCE, "{cells} distances for one picture");
+            if patches.is_empty() {
+                break;
             }
+            pictures += 1;
+            for patch in patches {
+                for (i, value) in patch.values.iter().enumerate() {
+                    let i = i as u32;
+                    let own = UVec3::new(
+                        i % patch.size.x,
+                        i / patch.size.x % patch.size.y,
+                        i / (patch.size.x * patch.size.y),
+                    );
+                    let at = patch.first + own;
+                    values[((at.z * map.size.y + at.y) * map.size.x + at.x) as usize] = value.to_f32();
+                }
+            }
+        }
+        assert!(pictures > 1, "it all fitted into one picture, which tests nothing");
+        let (_, fresh) = Relief::new(&pool, &physics, Some(&soil));
+        let fresh = fresh.data.as_ref().unwrap().as_chunks::<2>().0;
+        for (i, (kept, new)) in values.iter().zip(fresh).enumerate() {
+            let new = f16::from_le_bytes(*new).to_f32();
+            assert!((kept - new).abs() < 1e-3, "{kept} was kept at {i}, and {new} is right");
         }
         assert!(values[index(&map, Vec3::new(-0.5, 0.65, 0.0))] < 0.0, "the stone is not where it went");
         assert!(values[index(&map, Vec3::new(-1.0, 0.65, 0.0))] > 0.0, "it is still where it was");

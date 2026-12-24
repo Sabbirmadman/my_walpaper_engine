@@ -201,25 +201,50 @@ pub fn live(
     }
 }
 
+/// How well stones hold on to what they lie on.
+const HOLD: f32 = 0.9;
+
+/// Whether the water lifts a stone, or pushes it harder than it can hold on.
+fn is_carried(pool: &Pool, stone: &Loose, at: Vec3, weight: f32, gravity: f32) -> bool {
+    let part = sunk(pool, at, stone.volume.cbrt() * 0.5);
+    if part == 0.0 {
+        return false;
+    }
+    let left = weight - gravity * stone.volume * part;
+    current(pool, at).length() * DRAG * stone.volume * part > left * HOLD
+}
+
+/// How hard water pushes for each of its speed.
+const DRAG: f32 = 6.0;
+
+/// Ripples don't move stones, a current does.
+fn current(pool: &Pool, at: Vec3) -> Vec2 {
+    let flow = pool.flow(at.x, at.z);
+    if flow.length() < 0.25 { Vec2::ZERO } else { flow }
+}
+
 /// Water carries what lies in it, and slows it down.
 fn float(physics: &mut Physics, pool: &mut Pool, stone: &Loose) {
     let gravity = physics.gravity();
-    let body = physics.body_mut(stone.body);
-    if body.is_sleeping() {
+    let body = physics.body(stone.body);
+    if body.is_sleeping() && !is_carried(pool, stone, body.translation(), body.mass() * gravity, gravity) {
         return;
     }
+    let body = physics.body_mut(stone.body);
+    body.wake_up(false);
     let half = stone.volume.cbrt() * 0.5;
     let (at, speed) = (body.translation(), body.linvel());
     let part = sunk(pool, at, half);
     body.reset_forces(false);
+    body.reset_torques(false);
     if part == 0.0 {
         return;
     }
-    let flow = pool.flow(at.x, at.z);
-    // Ripples don't move stones, a current does.
-    let flow = if flow.length() < 0.25 { Vec2::ZERO } else { flow };
-    let drag = (Vec3::new(flow.x, 0.0, flow.y) - speed) * 6.0;
+    let flow = current(pool, at);
+    let drag = (Vec3::new(flow.x, 0.0, flow.y) - speed) * DRAG;
     body.add_force((Vec3::Y * gravity + drag) * stone.volume * part, false);
+    // It also slows down turning, or a pebble would spin on its tip for ever.
+    body.add_torque(-body.angvel() * DRAG * stone.volume * half * half * part, false);
     if part < 1.0 && speed.y < -0.6 {
         pool.splash(at.x, at.z, half.max(0.03) * 1.5, (speed.length() * 0.006).min(0.03));
     }
@@ -278,5 +303,115 @@ fn draw(
             (None, Some(old)) => commands.entity(old).despawn(),
             (None, None) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rapier3d::prelude::RigidBodyHandle;
+
+    use super::*;
+    use crate::{
+        relief::{AT_ONCE, Relief},
+        scene::Terrain,
+        water::Basin,
+    };
+
+    /// A heavy stone on a slope of pebbles, all under water.
+    fn bed() -> (Physics, Soil, Pool, Vec<Loose>) {
+        let terrain = Terrain {
+            size: [4.0, 2.0],
+            round: false,
+            height: 0.3,
+            hills: vec![],
+            streams: vec![],
+            shelves: vec![],
+            rough: 0.05,
+            seed: 1,
+        };
+        let soil = Soil::new("ground", &terrain, Vec3::ZERO);
+        let mut physics = Physics::new(30.0);
+        physics.follow(&soil);
+        let basin = Basin {
+            middle: Vec3::ZERO,
+            size: Vec3::new(3.98, 1.5, 1.98),
+            round: false,
+            springs: &[],
+            pump: None,
+            gravity: 30.0,
+        };
+        let pool = Pool::new(&basin, Some(&soil), |_| None);
+        let mut stones = Vec::new();
+        for i in 0..61_u32 {
+            let half = if i == 60 { 0.3 } else { 0.04 };
+            let corners: Vec<_> = (0..24)
+                .map(|k| {
+                    let k = (k + i * 7) as f32;
+                    Vec3::new((k * 2.4).sin(), (k * 1.7).cos() * 0.7, (k * 0.9).sin()).normalize() * half
+                })
+                .collect();
+            let at = if i == 60 {
+                Vec3::new(0.0, 0.8, 0.0)
+            } else {
+                Vec3::new(
+                    (i % 10) as f32 * 0.09 - 0.4,
+                    0.4 + (i / 30) as f32 * 0.09,
+                    (i / 10 % 3) as f32 * 0.09 - 0.1,
+                )
+            };
+            stones
+                .push(crate::world::loose(&mut physics, &corners, Transform::from_translation(at)).unwrap());
+        }
+        (physics, soil, pool, stones)
+    }
+
+    fn run(physics: &mut Physics, pool: &mut Pool, stones: &[Loose], seconds: f32) {
+        for _ in 0..(seconds * 60.0) as u32 {
+            for stone in stones {
+                float(physics, pool, stone);
+            }
+            physics.step(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn stones_under_water_come_to_rest_and_a_push_wakes_them() {
+        let (mut physics, soil, mut pool, stones) = bed();
+        assert!(pool.level(0.0, 0.0).is_some_and(|level| level > 1.0), "there is no water over them");
+        let (mut map, _) = Relief::new(&pool, &physics, Some(&soil));
+        let mut most = 0;
+        for _ in 0..100 {
+            run(&mut physics, &mut pool, &stones, 0.1);
+            let patches = map.changes(&physics, Some(&soil));
+            most = most.max(patches.iter().map(|patch| patch.size.element_product()).sum::<u32>());
+        }
+        assert!((1..=AT_ONCE).contains(&most), "{most} distances for one picture");
+        assert!(physics.at_rest(), "they still move after ten seconds");
+        for stone in &stones {
+            let at = physics.body(stone.body).translation();
+            assert!(at.y > soil.height(at.x, at.z) - 0.02, "one sank into the ground at {at}");
+        }
+
+        let heavy = stones.last().unwrap().body;
+        let before = physics.body(heavy).translation();
+        physics.body_mut(heavy).set_linvel(Vec3::new(3.0, 1.0, 0.0), true);
+        run(&mut physics, &mut pool, &stones, 0.5);
+        let pushed = physics.body(heavy).translation().distance(before);
+        assert!(pushed > 0.2, "it was stopped after {pushed}");
+        run(&mut physics, &mut pool, &stones, 10.0);
+        assert!(physics.at_rest(), "they still move ten seconds after the push");
+    }
+
+    #[test]
+    fn water_carries_only_what_it_can_move() {
+        let (_, _, pool, _) = bed();
+        let at = Vec3::new(0.0, 0.6, 0.0);
+        let stone = Loose { body: RigidBodyHandle::invalid(), volume: 0.01 };
+        assert!(!is_carried(&pool, &stone, at, 0.01 * 2.5 * 30.0, 30.0), "a stone floats");
+        assert!(is_carried(&pool, &stone, at, 0.01 * 0.6 * 30.0, 30.0), "wood doesn't");
+        assert!(
+            !is_carried(&pool, &stone, at.with_y(3.0), 0.01 * 0.6 * 30.0, 30.0),
+            "there is no water there"
+        );
     }
 }
