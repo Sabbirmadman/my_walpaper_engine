@@ -668,6 +668,10 @@ pub struct Water {
     /// runs from there down to the lowest place it can reach.
     #[serde(default)]
     pub springs: Vec<Spring>,
+    /// How much all springs bring together each second while the pool fills up,
+    /// if their usual flow would take too long.
+    #[serde(default)]
+    pub pump: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]

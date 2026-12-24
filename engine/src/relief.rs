@@ -224,7 +224,7 @@ mod tests {
         let stone = physics.add_loose(&corners, Transform::from_xyz(-1.0, 0.65, 0.0), 2.5).unwrap();
         physics.step(1e-4);
         let size = Vec3::new(3.98, 0.0, 1.98);
-        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], gravity: 30.0 };
+        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], pump: None, gravity: 30.0 };
         let pool = Pool::new(&basin, Some(&soil), |_| None);
         let (mut map, image) = Relief::new(&pool, &physics, Some(&soil));
         let first = image.data.as_ref().unwrap().as_chunks::<2>().0;

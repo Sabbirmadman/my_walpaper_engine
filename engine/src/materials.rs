@@ -133,8 +133,15 @@ impl MaterialExtension for Glass {
 /// What materials from model files need to know about the open scene.
 #[derive(Resource, Default)]
 pub struct SceneLook {
-    /// Middle of the water's surface, and half its size.
+    /// Middle of the water's surface when it is full, and half its size.
     pub water: Option<(Vec3, Vec3)>,
+    /// The middle of the tank and half its size.
+    pub tank: Option<(Vec3, Vec3)>,
+    /// How high it stands now, unless it is full.
+    pub line: Option<f32>,
+    /// Up to where nothing grew when the scene was opened. What grows later
+    /// takes longer than anyone looks on.
+    bare: f32,
     made: HashMap<AssetId<GltfMaterial>, Handle<SurfaceMaterial>>,
     /// Lights on animals that flash, such as fireflies.
     lamps: HashMap<AssetId<StandardMaterial>, Lamp>,
@@ -151,14 +158,26 @@ struct Lamp {
 
 impl SceneLook {
     pub fn new(water: Option<(Vec3, Vec3)>) -> Self {
-        Self { water, ..default() }
+        Self { water, bare: water.map_or(-1e9, |(top, _)| top.y), ..default() }
+    }
+
+    /// Up to where things are wet.
+    pub fn line(&self) -> f32 {
+        self.line.or(self.water.map(|(top, _)| top.y)).unwrap_or(f32::MIN)
     }
 
     pub fn settings(&self) -> SurfaceSettings {
         let mut settings = SurfaceSettings::default();
+        // The ground is cut off by the glass there, with or without water.
+        if let Some((middle, half)) = self.tank {
+            settings.water_top = middle.with_y(-1e9).extend(0.0);
+            settings.water_half = half.extend(self.bare);
+        }
         if let Some((top, half)) = self.water {
-            settings.water_top = top.extend(1.0);
-            settings.water_half = half.extend(0.0);
+            let base = top.y - 2.0 * half.y;
+            let there = if self.line() > base + 0.003 { 1.0 } else { 0.0 };
+            settings.water_top = top.with_y(self.line()).extend(there);
+            settings.water_half = half.with_y(base).extend(self.bare);
         }
         settings
     }

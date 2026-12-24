@@ -3,6 +3,10 @@
 //! hollows, falls over edges and carries waves. Inside tunnels it is a level in
 //! every opened cell, which falls, spreads and rises under pressure. The two
 //! flow into each other where a tunnel comes out under water.
+//!
+//! How much there should be can change. What is missing then stands in a store
+//! beside the tank, from which the springs pour, and what is too much runs out
+//! through a hole at the lowest place.
 
 use std::{collections::VecDeque, sync::Arc};
 
@@ -21,6 +25,12 @@ use crate::{
 const FILM: f32 = 0.002;
 /// Fuller than this, a cell passes on the pressure of the water above it.
 const FULL: f32 = 0.97;
+/// How wide the hole at the lowest place is, for a pool that is one wide.
+const HOLE: f32 = 0.04;
+/// How much of a hole's width a jet fills that squeezes through it.
+const JET: f32 = 0.62;
+/// How fast water seeps away through gravel with a drain under it.
+const SEEP: f32 = 0.002;
 
 #[derive(Resource, Default)]
 pub struct Pool {
@@ -45,7 +55,14 @@ pub struct Pool {
     flows: [Vec<f32>; 3],
     gravity: f32,
     springs: Vec<Spring>,
+    /// How much all springs bring together while water is missing.
+    pump: f32,
+    /// The water that is in the tank, and how much there should be.
     volume: f32,
+    wanted: f32,
+    /// How high it stands when it is full.
+    top: f32,
+    hole: Hole,
     /// Water that is falling through the air, which will come back. Only the
     /// graphics card lets water fall.
     aloft: f32,
@@ -59,6 +76,25 @@ pub struct Pool {
     card: Option<Card>,
 }
 
+/// Where the water leaves the tank, and comes in when there is no spring.
+#[derive(Default)]
+struct Hole {
+    /// Column in its middle, and how many columns it reaches from there.
+    at: Vec2,
+    reach: f32,
+    columns: Vec<usize>,
+}
+
+/// What the card has not told yet.
+struct Sent {
+    /// The picture it was sent for.
+    number: u32,
+    /// What came or went in single columns.
+    changes: Vec<(u32, f32)>,
+    /// What came from the store.
+    poured: f32,
+}
+
 #[derive(Default)]
 struct Card {
     orders: Orders,
@@ -67,8 +103,11 @@ struct Card {
     number: u32,
     /// The depth when the last changes were sent.
     before: Vec<f32>,
-    /// Changes that are not yet in what the card says, by picture.
-    sent: VecDeque<(u32, Vec<(u32, f32)>)>,
+    sent: VecDeque<Sent>,
+    /// What comes from the store in this picture.
+    pouring: f32,
+    /// The last picture in which the hole was open.
+    drained: u32,
     new_ground: bool,
     /// So many seconds at most in one picture.
     longest: f32,
@@ -80,6 +119,9 @@ pub struct Basin<'a> {
     pub size: Vec3,
     pub round: bool,
     pub springs: &'a [Spring],
+    /// How much all springs bring together while the pool fills up, if that is
+    /// more than usual.
+    pub pump: Option<f32>,
     pub gravity: f32,
 }
 
@@ -111,8 +153,12 @@ impl Pool {
             along: vec![0.0; columns],
             flows: Default::default(),
             gravity: basin.gravity,
-            springs: basin.springs.to_vec(),
+            springs: Vec::new(),
+            pump: 0.0,
             volume: 0.0,
+            wanted: 0.0,
+            top: 0.0,
+            hole: Hole::default(),
             aloft: 0.0,
             falling: [0; 4],
             soil_version: 0,
@@ -126,12 +172,152 @@ impl Pool {
             pool.stones[i] = stone(Vec3::new(at.x, ground, at.y)).unwrap_or(f32::MIN);
         }
         pool.find_floor(soil);
-        for i in 0..columns {
-            let full = basin.middle.y + basin.size.y - pool.floor[i];
-            pool.depth[i] = if pool.walled[i] { 0.0 } else { full.max(0.0) };
-        }
-        pool.volume = pool.depth.iter().sum();
+        pool.want(Some(basin));
+        pool.stand_at(pool.top);
         pool
+    }
+
+    /// Whether this is the place for the water of a basin, however high.
+    pub fn is_for(&self, basin: &Basin) -> bool {
+        self.is_there()
+            && self.middle == basin.middle.xz()
+            && self.half == basin.size.xz() / 2.0
+            && self.round == basin.round
+    }
+
+    /// Changes how much water there should be. It takes its time to come and go.
+    pub fn want(&mut self, basin: Option<&Basin>) {
+        if let Some(basin) = basin {
+            self.springs = basin.springs.to_vec();
+            let usual = basin.springs.iter().map(|spring| spring.flow.max(0.0)).sum();
+            self.pump = basin.pump.unwrap_or(0.0).max(usual);
+            self.top = basin.middle.y + basin.size.y;
+        }
+        self.wanted = if basin.is_some() { self.room_below(self.top) } else { 0.0 };
+        self.find_hole();
+    }
+
+    /// Lets the water stand level, as if it had always been there.
+    pub fn stand_at(&mut self, level: f32) {
+        for i in 0..self.depth.len() {
+            self.depth[i] = if self.walled[i] { 0.0 } else { (level - self.floor[i]).max(0.0) };
+        }
+        self.volume = self.depth.iter().sum();
+    }
+
+    /// How much water fits below a level, in columns' depths.
+    fn room_below(&self, level: f32) -> f32 {
+        let open = self.floor.iter().zip(&self.walled).filter(|(_, walled)| !**walled);
+        open.map(|(floor, _)| (level - floor).max(0.0)).sum()
+    }
+
+    fn find_hole(&mut self) {
+        let open = (0..self.floor.len()).filter(|&i| !self.walled[i]);
+        let Some(lowest) = open.min_by(|&a, &b| self.floor[a].total_cmp(&self.floor[b])) else { return };
+        let wide = self.wide.x as usize;
+        let at = Vec2::new((lowest % wide) as f32, (lowest / wide) as f32);
+        let reach = (HOLE * (self.half.x * self.half.y * 4.0).sqrt() / self.cell).max(1.5);
+        let is_near = |i: &usize| Vec2::new((i % wide) as f32, (i / wide) as f32).distance(at) <= reach;
+        let columns = (0..self.floor.len()).filter(is_near).filter(|&i| !self.walled[i]).collect();
+        self.hole = Hole { at, reach, columns };
+    }
+
+    /// Whether water is still coming or going.
+    pub fn is_changing(&self) -> bool {
+        self.is_there() && (self.wanted - self.volume).abs() > self.speck()
+    }
+
+    /// So little water that it doesn't matter, in columns' depths.
+    fn speck(&self) -> f32 {
+        1e-4 * self.depth.len() as f32
+    }
+
+    /// Whether there is no water, and none on its way.
+    pub fn is_dry(&self) -> bool {
+        self.wanted <= 0.0 && self.volume <= 0.0
+    }
+
+    /// How high the water stands above its lowest place.
+    pub fn stands(&self) -> f32 {
+        let wide = self.wide.x as usize;
+        let i = self.hole.at.y as usize * wide + self.hole.at.x as usize;
+        self.floor.get(i).map_or(f32::MIN, |floor| floor + self.depth[i])
+    }
+
+    /// Takes over how far another pool in the same place has filled up.
+    pub fn go_on_from(&mut self, other: &Pool) {
+        let is_same = (self.middle, self.half, self.round) == (other.middle, other.half, other.round);
+        if is_same && self.is_there() && other.is_filling() && other.is_changing() {
+            self.stand_at(other.stands().min(self.top));
+        }
+    }
+
+    /// How high it stands when it is full.
+    pub fn top(&self) -> f32 {
+        self.top
+    }
+
+    fn is_open(&self) -> bool {
+        self.volume - self.wanted > 0.0 && !self.is_filling()
+    }
+
+    fn is_filling(&self) -> bool {
+        self.wanted > self.volume
+    }
+
+    /// How much comes out of the store now, in columns' depths. From the hole it
+    /// only comes with what the store stands higher than the pool.
+    fn pours(&self, seconds: f32) -> f32 {
+        let flow = if self.pump > 0.0 {
+            self.pump
+        } else {
+            let higher = (self.top - self.stands()).max(0.01);
+            let area = self.hole.columns.len() as f32 * self.cell * self.cell;
+            JET * area * (2.0 * self.gravity * higher).sqrt()
+        };
+        (flow * seconds / (self.cell * self.cell)).clamp(0.0, (self.wanted - self.volume).max(0.0))
+    }
+
+    /// Lets water in or out, where the processor moves it.
+    fn exchange(&mut self, seconds: f32) {
+        if self.is_filling() {
+            let amount = self.pours(seconds);
+            self.volume += amount;
+            if self.pump > 0.0 {
+                let all: f32 = self.springs.iter().map(|spring| spring.flow.max(0.0)).sum();
+                for spring in self.springs.clone() {
+                    let part = spring.flow.max(0.0) / all;
+                    self.add(spring.at[0], spring.at[1], amount * part * self.cell * self.cell);
+                }
+            } else {
+                for &i in &self.hole.columns {
+                    self.depth[i] += amount / self.hole.columns.len() as f32;
+                }
+            }
+        } else if self.is_open() {
+            // As fast as the water above it presses.
+            let pull = JET * (2.0 * self.gravity).sqrt() * seconds;
+            for &i in &self.hole.columns {
+                let depth = self.depth[i];
+                self.depth[i] = (depth - pull * depth.sqrt()).max(0.0);
+            }
+            if self.wanted <= 0.0 {
+                for depth in &mut self.depth {
+                    *depth = (*depth - SEEP * seconds).max(0.0);
+                }
+            }
+            self.volume = self.held();
+            self.dry_up();
+        } else {
+            self.spring(seconds);
+        }
+    }
+
+    /// All the water that is in the tank now, in columns' depths.
+    fn held(&self) -> f32 {
+        let on_its_way: f32 =
+            self.card.iter().flat_map(|card| &card.sent).map(|sent| sent.poured).sum::<f32>();
+        self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft + on_its_way
     }
 
     fn outside(&self, at: Vec2) -> f32 {
@@ -231,6 +417,7 @@ impl Pool {
     pub fn pour(&mut self, x: f32, z: f32, amount: f32) {
         self.add(x, z, amount);
         self.volume += amount / (self.cell * self.cell);
+        self.wanted += amount / (self.cell * self.cell);
     }
 
     /// The columns that something poured in here spreads over.
@@ -271,7 +458,7 @@ impl Pool {
         let steps = (seconds / fine).ceil().max(1.0);
         let part = seconds / steps;
         for _ in 0..steps as u32 {
-            self.spring(part);
+            self.exchange(part);
             self.push(part);
             self.run(part);
         }
@@ -300,22 +487,50 @@ impl Pool {
         card.longest = (fine * 16.0).min(0.1);
         let steps = ((seconds / fine).ceil().max(1.0) as u32).next_multiple_of(2);
         let step = seconds / steps as f32;
+        // Where there is nothing, nothing moves.
+        let still = self.is_dry() && self.depth.iter().all(|&depth| depth <= 0.0);
         let mut orders =
             Orders { wide: self.wide, cell: self.cell, gravity: self.gravity, step, seconds, ..default() };
         let stored: f32 = self.depth.iter().map(|&depth| (depth - 0.08).max(0.0)).sum();
-        for spring in self.springs.iter().take(SPRINGS) {
-            let taken = (spring.flow * step / (self.cell * self.cell)).min(stored * 0.2);
+        let (filling, open) = (self.is_filling(), self.is_open());
+        let poured = if filling { self.pours(seconds) } else { 0.0 };
+        let all: f32 = self.springs.iter().map(|spring| spring.flow.max(0.0)).sum();
+        card.pouring = 0.0;
+        for spring in self.springs.iter().take(if open && self.wanted <= 0.0 { 0 } else { SPRINGS }) {
+            let taken = if filling {
+                poured / steps as f32 * spring.flow.max(0.0) / all.max(1e-9)
+            } else {
+                (spring.flow * step / (self.cell * self.cell)).min(stored * 0.2)
+            };
             let near = self.near(spring.at[0], spring.at[1]).len();
             if taken <= 0.0 || near == 0 {
                 continue;
             }
             let at = ((Vec2::from(spring.at) - self.low) / self.cell).round();
-            orders.spring[orders.springs as usize] = at.extend(taken / near as f32).extend(0.0);
+            orders.spring[orders.springs as usize] = at.extend(taken / near as f32).extend(2.51);
             orders.springs += 1;
-            orders.pumped += taken / stored;
+            if filling {
+                card.pouring += taken * steps as f32;
+            } else {
+                orders.pumped += taken / stored;
+            }
         }
-        orders.missing = self.missing(seconds);
-        (card.orders, card.steps) = (orders, steps);
+        if filling && self.pump <= 0.0 && !self.hole.columns.is_empty() {
+            let each = poured / steps as f32 / self.hole.columns.len() as f32;
+            orders.spring[0] = self.hole.at.extend(each).extend(self.hole.reach);
+            orders.springs = 1;
+            card.pouring = poured;
+        }
+        if open {
+            let pull = JET * (2.0 * self.gravity).sqrt() * step;
+            orders.hole = self.hole.at.extend(self.hole.reach).extend(pull);
+            orders.seep = if self.wanted <= 0.0 { SEEP * step } else { 0.0 };
+            // This is the picture that these orders are for.
+            card.drained = card.number + 1;
+        } else {
+            orders.missing = self.missing(seconds, card);
+        }
+        (card.orders, card.steps) = (orders, if still { 0 } else { steps });
         self.run_burrow(seconds);
     }
 
@@ -343,7 +558,9 @@ impl Pool {
             }
         }
         card.before.clone_from(&self.depth);
-        card.sent.push_back((number, sent));
+        let poured = std::mem::take(&mut card.pouring);
+        self.volume += poured;
+        card.sent.push_back(Sent { number, changes: sent, poured });
         let ground = std::mem::take(&mut card.new_ground).then(|| {
             let walled = self.walled.iter().map(|&walled| if walled { 1.0 } else { 0.0 });
             Arc::new(
@@ -365,6 +582,7 @@ impl Pool {
         // Until the next step the water stands still.
         card.steps = 0;
         (card.orders.missing, card.orders.pumped, card.orders.springs) = (0.0, 0.0, 0);
+        (card.orders.hole, card.orders.seep) = (Vec4::ZERO, 0.0);
         Some(task)
     }
 
@@ -380,7 +598,8 @@ impl Pool {
         if until < 1.0 {
             return;
         }
-        card.sent.retain(|(number, _)| *number > until as u32);
+        let drained = card.drained;
+        card.sent.retain(|sent| sent.number > until as u32);
         self.aloft = number(1).unwrap_or(0.0);
         self.falling = std::array::from_fn(|n| number(2 + n).unwrap_or(0.0) as u32);
         for (i, column) in told[HEADER * 4..].as_chunks::<12>().0.iter().enumerate() {
@@ -388,18 +607,35 @@ impl Pool {
                 std::array::from_fn(|n| f32::from_le_bytes(std::array::from_fn(|byte| column[n * 4 + byte])));
             (self.depth[i], self.across[i], self.along[i]) = (depth, across, along);
         }
-        for (_, sent) in &card.sent {
-            for &(i, change) in sent {
+        for sent in &card.sent {
+            for &(i, change) in &sent.changes {
                 self.depth[i as usize] = (self.depth[i as usize] + change).max(0.0);
             }
         }
         card.before.clone_from(&self.depth);
+        // Only the card knows how much has run out.
+        if until as u32 <= drained {
+            self.volume = self.held();
+            self.dry_up();
+        }
+    }
+
+    /// Wipes away the last film. What stands in tunnels stays there.
+    fn dry_up(&mut self) {
+        let left = self.depth.iter().sum::<f32>() + self.aloft;
+        if self.wanted > 0.0 || left > self.speck() {
+            return;
+        }
+        self.depth.fill(0.0);
+        self.across.fill(0.0);
+        self.along.fill(0.0);
+        self.volume = 0.0;
     }
 
     /// All the water there is, wherever it is, in columns' depths.
     #[cfg(test)]
     pub fn total(&self) -> f32 {
-        self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft
+        self.held()
     }
 
     /// Ground or stone under the water here.
@@ -424,13 +660,18 @@ impl Pool {
 
     /// Water in the tank that it always comes back to, in columns' depths.
     pub fn total_volume(&self) -> f32 {
-        self.volume
+        self.wanted
+    }
+
+    /// How much water there is, and how much there should be.
+    pub fn amounts(&self) -> (f32, f32) {
+        let area = self.cell * self.cell;
+        (self.held() * area, self.wanted * area)
     }
 
     /// How much more or less water there is than there should be, of one.
     pub fn drift(&self) -> f32 {
-        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft;
-        now / self.volume.max(1e-6) - 1.0
+        self.held() / self.volume.max(1e-6) - 1.0
     }
 
     /// The lowest and the highest place of the ground.
@@ -561,15 +802,19 @@ impl Pool {
 
     /// Puts back what has soaked away or dried up.
     fn settle(&mut self, seconds: f32) {
-        let missing = self.missing(seconds);
+        if self.is_open() {
+            return;
+        }
+        let missing = self.missing(seconds, &Card::default());
         for depth in self.depth.iter_mut().filter(|depth| **depth > 0.05) {
             *depth += missing;
         }
     }
 
     /// What every column with some depth should get back now.
-    fn missing(&self, seconds: f32) -> f32 {
-        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft;
+    fn missing(&self, seconds: f32, card: &Card) -> f32 {
+        // While a step is made the card is not in its place.
+        let now = self.held() + card.sent.iter().map(|sent| sent.poured).sum::<f32>();
         let wet = self.depth.iter().filter(|depth| **depth > 0.05).count();
         ((self.volume - now) * (seconds * 0.5).min(1.0) / wet.max(1) as f32).clamp(-0.01, 0.01)
     }
@@ -965,7 +1210,7 @@ mod tests {
 
     fn pool(soil: &Soil, height: f32, springs: &[Spring]) -> Pool {
         let size = Vec3::new(3.98, height, 1.98);
-        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs, gravity: 30.0 };
+        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs, pump: None, gravity: 30.0 };
         Pool::new(&basin, Some(soil), |_| None)
     }
 
@@ -1008,6 +1253,101 @@ mod tests {
             assert!((pool.level(x, z).unwrap() - level).abs() < 0.01, "not level at {x}, {z}");
         }
         assert!(pool.level(-1.4, 0.0).is_none(), "the top has run dry");
+    }
+
+    /// Runs until the water has come or gone, and says how many seconds it took.
+    fn wait(pool: &mut Pool, soil: &Soil) -> f32 {
+        for i in 0..30 * 600 {
+            if !pool.is_changing() {
+                return i as f32 / 30.0;
+            }
+            pool.step(1.0 / 30.0, Some(soil));
+            assert!(pool.depth.iter().all(|depth| depth.is_finite() && *depth >= 0.0));
+            let off = (pool.held() - pool.volume).abs();
+            assert!(off < 0.002 * pool.wanted.max(1000.0), "{off} more or less than came and went");
+        }
+        panic!("it never ends: {} of {}", pool.volume, pool.wanted);
+    }
+
+    fn hollow() -> Soil {
+        // A hollow, and another one that the hole is not in.
+        ground(vec![
+            Hill { at: [-1.4, 0.0], radius: 1.6, height: 0.7 },
+            Hill { at: [1.2, 0.0], radius: 0.7, height: -0.35 },
+            Hill { at: [-0.2, 0.7], radius: 0.25, height: -0.12 },
+        ])
+    }
+
+    #[test]
+    fn a_pool_runs_out_and_its_springs_fill_it_again() {
+        let soil = hollow();
+        let springs = [Spring { at: [-1.2, 0.0], flow: 0.05 }];
+        let mut pool = pool(&soil, 0.75, &springs);
+        let full = total(&pool);
+        assert!(!pool.is_changing(), "it opens full");
+        pool.want(None);
+        pool.step(1.0 / 30.0, Some(&soil));
+        assert!(pool.is_changing() && total(&pool) > full * 0.98, "it is gone at once");
+        let gone = wait(&mut pool, &soil);
+        assert!(pool.is_dry() && total(&pool) == 0.0, "{} is left", total(&pool));
+        assert!(gone > 5.0, "gone after {gone} s");
+
+        let basin = Basin {
+            middle: Vec3::ZERO,
+            size: Vec3::new(3.98, 0.75, 1.98),
+            round: false,
+            springs: &springs,
+            pump: None,
+            gravity: 30.0,
+        };
+        assert!(pool.is_for(&basin));
+        pool.want(Some(&basin));
+        for _ in 0..90 {
+            pool.step(1.0 / 30.0, Some(&soil));
+        }
+        assert!(pool.level(-1.2, 0.0).is_some(), "nothing comes from the spring");
+        let poured = 3.0 * 0.05 / (pool.cell * pool.cell);
+        assert!((total(&pool) - poured).abs() < poured * 0.05, "the pump brings something else");
+        let took = 3.0 + wait(&mut pool, &soil);
+        let expected = full * pool.cell * pool.cell / 0.05;
+        assert!((took - expected).abs() < expected * 0.05, "{took} s and not {expected}");
+        for _ in 0..600 {
+            pool.step(1.0 / 30.0, Some(&soil));
+        }
+        assert!((total(&pool) - full).abs() < full * 0.005, "{} instead of {full}", total(&pool));
+        assert!((pool.level(1.2, 0.0).unwrap() - 0.75).abs() < 0.03);
+    }
+
+    #[test]
+    fn without_a_spring_it_comes_from_below() {
+        let soil = hollow();
+        let mut pool = pool(&soil, 0.75, &[]);
+        let full = total(&pool);
+        pool.stand_at(f32::MIN);
+        assert_eq!(total(&pool), 0.0);
+        pool.step(1.0 / 30.0, Some(&soil));
+        assert!(pool.stands() > pool.floor_at(1.2, 0.0).unwrap(), "it doesn't start at the lowest place");
+        wait(&mut pool, &soil);
+        for _ in 0..900 {
+            pool.step(1.0 / 30.0, Some(&soil));
+        }
+        assert!((total(&pool) - full).abs() < full * 0.005);
+        assert!((pool.level(1.2, 0.0).unwrap() - 0.75).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_lower_level_is_reached_and_kept() {
+        let soil = hollow();
+        let mut pool = pool(&soil, 0.75, &[]);
+        let size = Vec3::new(3.98, 0.5, 1.98);
+        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], pump: None, gravity: 30.0 };
+        pool.want(Some(&basin));
+        wait(&mut pool, &soil);
+        for _ in 0..900 {
+            pool.step(1.0 / 30.0, Some(&soil));
+        }
+        let level = pool.level(1.2, 0.0).unwrap();
+        assert!((level - 0.5).abs() < 0.02, "it stands at {level}");
     }
 
     #[test]

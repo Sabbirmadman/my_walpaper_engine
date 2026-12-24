@@ -34,7 +34,9 @@ card named in the file; on another one, compare before and after instead.
   few as the scene needs.
 - **Leave alone what did not change.** When only animals of the scene file did,
   `world/animals.rs` takes those out or puts them in, and the tank stays. In the
-  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s. The sky
+  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s. Water
+  that is switched off or on runs out or in (`world/filling.rs`), and nothing else
+  is touched: 0.2 to 0.6 s without a picture at most. The sky
   stays as well when the next scene has the same one. It took 4 s, and is
   painted by all cores now.
 - **Never let the picture wait.** `world.rs` works out a changed scene in a thread

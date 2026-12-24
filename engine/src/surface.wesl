@@ -18,8 +18,9 @@ struct Surface {
     pattern: vec4<f32>,
     // Colour and amount of the cover.
     cover: vec4<f32>,
-    // Water: middle and top of it, then half its size.
-    // The last number is 1 if there is any.
+    // Water: middle and top of it, and 1 if there is any. Then half its size,
+    // with the height of its ground instead of its depth, and up to where
+    // nothing grows.
     water_top: vec4<f32>,
     water_half: vec4<f32>,
     // Scanned surface: 1 / its size, whether there is one, and whether it
@@ -228,8 +229,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let offset = abs(at.xz - surface.water_top.xz) - surface.water_half.xz;
     let below = surface.water_top.y - at.y;
     // What the tank stands on is below the water too, but not in it.
-    let above_floor = step(below, surface.water_half.y * 2.0 + 0.05);
-    let inside = surface.water_top.w * step(max(offset.x, offset.y), 0.05) * above_floor;
+    let above_floor = step(surface.water_half.y - 0.05, at.y);
+    let within = step(max(offset.x, offset.y), 0.05) * above_floor;
+    let inside = surface.water_top.w * within;
 
     // Not where the ground is cut off by the glass, only on real slopes.
     if surface.steep.a > 0.0 && max(offset.x, offset.y) < -0.03 {
@@ -260,7 +262,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let settled = in.world_normal.y + uneven * 0.6;
         let least = 1.3 - surface.cover.a * 1.5;
         // Nothing settles or grows under water.
-        var covered = smoothstep(least, least + 0.16, settled) * (1.0 - inside * smoothstep(-0.05, 0.12, below));
+        var covered = smoothstep(least, least + 0.16, settled) * (1.0 - within * smoothstep(-0.05, 0.12, surface.water_half.w - at.y));
 @if(VERTEX_UVS_A) {
         // The ground knows how deep each point lies, and nothing grows in tunnels.
         covered *= 1.0 - surface.scan.w * max(smoothstep(0.015, 0.05, in.uv.x), in.uv.y);

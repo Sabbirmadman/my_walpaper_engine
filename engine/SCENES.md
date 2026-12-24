@@ -103,7 +103,7 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 | `rock` | `size`, `smooth` 0 chiselled to 1 river stone, `seed` | its centre |
 | `terrain` | `size` [width, depth], `round`, `height`, `hills`, `rough`, `seed` | the middle of its base |
 | `tank` | `size`, `thickness` (0.09), `edges` (material for corners and rim) | the middle of its base |
-| `water` | `size`, `round`, `color`, `clear` (how far you can see), `waves` 0 to 1 | the middle of its base |
+| `water` | `size`, `round`, `color`, `clear` (how far you can see), `waves` 0 to 1, `springs`, `pump` | the middle of its base |
 | `tree` | `height`, `radius`, `levels` 1 to 4, `branches`, `spread`, `crooked`, `droop`, `leaves`, `leaf` [length, width], `leaf_material`, `seed` | its foot |
 | `plant` | `leaves`, `length`, `width`, `spread`, `bend`, `stem`, `leaflets`, `seed` | its foot |
 | `model` | `file`, `animation` | set by the model |
@@ -115,6 +115,9 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   hollow. Raise the back and one side, and keep the front low. Make it 0.04 smaller than the inside of a tank.
 - **water** fills up from its base, so use the ground's base height, and a `size` a little smaller than the inside.
   Ground above its top is a shore. Leave it out for a dry scene. Its colour should be pale; `clear` is 2 to 4.
+  `springs` are `{"at": [x, z], "flow"}`: water comes out of the ground there and runs back to the pool. A `flow` of
+  0.01 is a trickle, 0.1 a stream. Taking the water out of an open scene drains it, and the springs fill it again. If
+  that takes too long, `pump` is how much they bring together each second until it is full, such as 0.3.
 - **tree**: 3 levels of 5 or 6 branches with 20 leaves look full. At most 40,000 leaves. Leave out `leaves` for a dead tree.
   Leaning it with `rotation` a few degrees looks natural.
 - **plant**: grass is 26 leaves of 0.32 x 0.018. A fern has `leaflets` 22, `spread` 70, `bend` 1. A broad plant has 12 leaves

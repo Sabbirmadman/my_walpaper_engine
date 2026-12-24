@@ -58,7 +58,12 @@ pub struct Orders {
     pub seconds: f32,
     pub pumped: f32,
     pub missing: f32,
+    pub seep: f32,
+    /// Column of each spring, what each column near it gets in a step, and how
+    /// many columns away that is.
     pub spring: [Vec4; SPRINGS],
+    /// Column of the hole, how many columns it reaches, and how hard it draws.
+    pub hole: Vec4,
 }
 
 /// One picture's worth of work.
@@ -171,9 +176,10 @@ fn tell(
     if times::wanted() && *said > 4.0 {
         *said = 0.0;
         let [drops, bubbles, puffs, edges] = pool.falling;
-        let drift = pool.drift() * 100.0;
+        let drift = if pool.amounts().1 > 0.0 { pool.drift() * 100.0 } else { 0.0 };
+        let (there, wanted) = pool.amounts();
         eprintln!(
-            "@time {drops} drops fall from {edges} edges, {bubbles} bubbles, {puffs} puffs of fog, {drift:.2} % water too much"
+            "@time {drops} drops fall from {edges} edges, {bubbles} bubbles, {puffs} puffs of fog, {drift:.2} % water too much, {there:.2} of {wanted:.2} there"
         );
     }
 }

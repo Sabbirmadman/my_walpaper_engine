@@ -1,9 +1,11 @@
 //! Builds the 3D world from a scene file, and again whenever the file changes. If
-//! only its animals did, the rest of the tank stays as it is (`world/animals.rs`).
+//! only its animals or how much water there is did, the rest of the tank stays as
+//! it is (`world/animals.rs` and `world/filling.rs`).
 //! Otherwise a new one is worked out in a thread of its own, while the old one
 //! goes on, and takes its place in one go.
 
 mod animals;
+mod filling;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -18,7 +20,6 @@ use std::{
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::visibility::NoFrustumCulling,
     ecs::system::SystemState,
     image::ImageLoaderSettings,
     light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
@@ -123,7 +124,8 @@ impl Plugin for WorldPlugin {
             .insert_resource(GlobalAmbientLight::NONE)
             // Before everything else in a frame. A system that ran beside it would
             // still see the old scene, and add to what is just being removed.
-            .add_systems(PreUpdate, reload);
+            .add_systems(PreUpdate, reload)
+            .add_systems(PostUpdate, filling::follow);
     }
 }
 
@@ -215,8 +217,13 @@ fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told) {
     // Whatever was being worked out is out of date.
     let new = new || file.making.take().is_some_and(|making| making.new);
     if let Some(before) = file.shown.take_if(|before| animals::only(before, &scene)) {
-        let after = scene.clone();
-        commands.queue(move |world: &mut World| animals::change(world, &before, &after));
+        let after = solids::fitted(&scene);
+        commands.queue(move |world: &mut World| {
+            if filling::differs(&solids::fitted(&before), &after) {
+                filling::change(world, &after);
+            }
+            animals::change(world, &before, &after);
+        });
         told.tell(&scene, new);
         file.shown = Some(scene);
         return;
@@ -269,11 +276,18 @@ struct Looks<'a> {
     drawn: Drawn,
 }
 
+fn look_of(scene: &Scene) -> SceneLook {
+    let tank = Inside::of(scene).map(|Inside { low, high }| ((low + high) / 2.0, (high - low) / 2.0));
+    let mut look = SceneLook::new(first_water(scene));
+    look.tank = tank;
+    look
+}
+
 impl<'a> Looks<'a> {
     fn new(scene: &'a Scene) -> Self {
         Self {
             scene,
-            look: SceneLook::new(first_water(scene)),
+            look: look_of(scene),
             solids: HashMap::new(),
             clears: HashMap::new(),
             drawn: Drawn::default(),
@@ -408,6 +422,9 @@ fn put_up(world: &mut World, built: Built) {
             entity.despawn();
         }
     }
+    if let Some(before) = world.get_resource::<Pool>() {
+        pool.go_on_from(before);
+    }
     let mut state = SystemState::<(Commands, Store, Single<Entity, With<Eye>>)>::new(world);
     if let Ok((mut commands, mut store, camera)) = state.get_mut(world) {
         if let Some([backdrop, light]) = sky {
@@ -429,24 +446,7 @@ fn put_up(world: &mut World, built: Built) {
             step(&mut commands, &mut store, &mut looks);
         }
         if let Some((relief, solids)) = relief {
-            let solids = store.images.add(solids);
-            commands.insert_resource(relief);
-            let tide = Tide::new(
-                &mut pool,
-                solids,
-                &mut store.buffers,
-                &mut store.meshes,
-                &mut commands,
-                PartOfScene,
-            );
-            if let Some(surface) = &looks.drawn.surface {
-                let _ = store.meshes.insert(surface, pool.mesh());
-                if let Some(mut water) = store.waters.get_mut(&looks.drawn.water) {
-                    water.extension.drawn = tide.drawn();
-                    water.extension.settings.columns = pool.columns().extend(0.0);
-                }
-            }
-            commands.insert_resource(tide);
+            filling::show(&mut commands, &mut store, &looks.drawn, &mut pool, relief, solids);
         } else {
             commands.remove_resource::<Relief>();
             commands.remove_resource::<Tide>();
@@ -591,6 +591,28 @@ fn turned(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
 }
 
+/// The place that a scene's water stands in.
+fn basin_of<'a>(object: &Object, water: &'a scene::Water, gravity: f32) -> Basin<'a> {
+    Basin {
+        middle: object.position,
+        size: water.size,
+        round: water.round,
+        springs: &water.springs,
+        pump: water.pump,
+        gravity: gravity.max(0.1),
+    }
+}
+
+/// Finds the top of a stone that stands at a place on the ground.
+fn stones(physics: &Physics) -> impl Fn(Vec3) -> Option<f32> {
+    |ground| {
+        let top = physics.below(ground + Vec3::Y * 1.2, 1.15, FIXED)?;
+        // Nothing can pass where something solid reaches down to the ground.
+        let near = physics.below(ground + Vec3::Y * 0.03, 0.02, FIXED)?;
+        (near.height > ground.y + 0.02).then_some(top.height)
+    }
+}
+
 /// The middle of the first water's surface, and half its size.
 fn first_water(scene: &Scene) -> Option<(Vec3, Vec3)> {
     scene.objects.iter().find_map(|object| match &object.shape {
@@ -608,7 +630,7 @@ impl<'a> Builder<'a> {
         Self {
             scene,
             grounds: scene.objects.iter().filter_map(ground).collect(),
-            look: SceneLook::new(first_water(scene)),
+            look: look_of(scene),
             models: Models::default(),
             inside: Inside::of(scene),
             shells: Vec::new(),
@@ -771,22 +793,13 @@ impl<'a> Builder<'a> {
                     let mesh = Mesh3d(store.meshes.add(mesh));
                     match look {
                         Look::Water(water) => {
+                            if looks.drawn.surface.is_none() && alone {
+                                filling::spawn_surface(commands, store, &mut looks.drawn, &water, at);
+                                return;
+                            }
                             let still = store.buffers.none();
                             let material =
                                 MeshMaterial3d(store.waters.add(water_material(&water, at, still)));
-                            if looks.drawn.surface.is_none() && alone {
-                                // This one runs. It gets its shape when it is filled.
-                                looks.drawn.surface = Some(mesh.0.clone());
-                                looks.drawn.water = material.0.clone();
-                                commands.spawn((
-                                    PartOfScene,
-                                    mesh,
-                                    material,
-                                    NotShadowCaster,
-                                    NoFrustumCulling,
-                                ));
-                                return;
-                            }
                             for copy in copies {
                                 let parts = (mesh.clone(), material.clone(), NotShadowCaster);
                                 copy.place(&mut commands.spawn(parts));
@@ -1040,23 +1053,14 @@ impl<'a> Builder<'a> {
 
     /// Fills the first water of the scene, around everything that is in it.
     fn fill(&mut self, scene: &Scene) {
-        let found = scene.objects.iter().find_map(|object| match &object.shape {
-            Shape::Water(water) if object.scatter.is_none() => Some((object, water)),
-            _ => None,
-        });
+        let found = filling::running(scene);
         // In a dry tank there is nothing to work out.
         if found.is_none() && !scene.objects.iter().any(|object| matches!(object.shape, Shape::Mister(_))) {
             return;
         }
         let gravity = scene.gravity.max(0.1);
         let basin = match found {
-            Some((object, water)) => Basin {
-                middle: object.position,
-                size: water.size,
-                round: water.round,
-                springs: &water.springs,
-                gravity,
-            },
+            Some((_, object, water)) => basin_of(object, water, scene.gravity),
             // Without any water there is still a place for fog.
             None => {
                 let (middle, size, round) = match (&self.soil, &self.inside) {
@@ -1067,16 +1071,10 @@ impl<'a> Builder<'a> {
                     (None, None) => (Vec3::ZERO, Vec3::splat(12.0), false),
                 };
                 let middle = middle.with_y(self.inside.map_or(0.0, |inside| inside.low.y));
-                Basin { middle, size: size.with_y(0.0), round, springs: &[], gravity }
+                Basin { middle, size: size.with_y(0.0), round, springs: &[], pump: None, gravity }
             }
         };
-        let physics = &self.physics;
-        self.pool = Pool::new(&basin, self.soil.as_ref(), |ground| {
-            let top = physics.below(ground + Vec3::Y * 1.2, 1.15, FIXED)?;
-            // Nothing can pass where something solid reaches down to the ground.
-            let near = physics.below(ground + Vec3::Y * 0.03, 0.02, FIXED)?;
-            (near.height > ground.y + 0.02).then_some(top.height)
-        });
+        self.pool = Pool::new(&basin, self.soil.as_ref(), stones(&self.physics));
     }
 
     /// Finds a place for everything `hard`: first what stands exactly somewhere,
