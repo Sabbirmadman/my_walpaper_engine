@@ -3,7 +3,7 @@
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::{globals, view},
+    mesh_view_bindings::{globals, lights, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
@@ -140,6 +140,20 @@ fn focused_light(at: vec2<f32>, time: f32) -> f32 {
         sum += 1.0 / length(vec2<f32>(p.x / (sin(i.x + t) * 200.0), p.y / (cos(i.y + t) * 200.0)));
     }
     return clamp(pow(abs(1.17 - pow(sum / 4.0, 1.4)), 8.0), 0.0, 3.0);
+}
+
+// Bumps still catch the sun where the surface itself is turning away from it,
+// and there its shadow would cut them off in a sharp line. So they lean towards
+// the sun only as far as the surface faces it, and its light ends softly.
+fn soften_edge(leaning: vec3<f32>, facing: vec3<f32>) -> vec3<f32> {
+    var normal = leaning;
+    for (var i = 0u; i < lights.n_directional_lights; i++) {
+        let sun = lights.directional_lights[i].direction_to_light;
+        let faced = max(dot(facing, sun), 0.0);
+        let most = faced * (1.0 + 3.0 * faced);
+        normal = normalize(normal - sun * max(dot(normal, sun) - most, 0.0));
+    }
+    return normal;
 }
 
 @fragment
@@ -285,6 +299,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     input.N = normalize(mix(input.N, normalize(input.world_normal), wet * 0.45));
 
     input.material.base_color = vec4<f32>(max(color, vec3<f32>(0.0)), input.material.base_color.a);
+    input.N = soften_edge(input.N, normalize(input.world_normal));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(input);
     if inside * below > 0.0 {
