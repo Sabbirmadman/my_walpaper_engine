@@ -149,6 +149,9 @@ impl Player {
     pub fn tank_changed(&mut self, tall: f32, other_scene: bool) {
         (self.body, self.tall) = (None, tall);
         if other_scene {
+            if self.playing {
+                eprintln!("@inside false");
+            }
             self.leave();
             self.last = None;
         }

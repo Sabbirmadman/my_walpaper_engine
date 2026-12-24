@@ -10,10 +10,11 @@ import { createInterface } from "node:readline";
  * commands that it gets before anything else. It calls
  * `report(status, detail)`, `note(kind, text)` with what it says of the scene,
  * `usage(numbers)`, `build(step)` while things get their place, `check(result)`
- * with what clips or floats, and `picture(jpeg, frame)`, where the frame has the
+ * with what clips or floats, `inside(where)` when someone walks into the tank or
+ * out of it, and `picture(jpeg, frame)`, where the frame has the
  * length in front.
  */
-export function createEngine({ root, options, first = () => "", report, note, usage, build, check, picture }) {
+export function createEngine({ root, options, first = () => "", report, note, usage, build, check, inside = () => {}, picture }) {
   let shown = null;
   let binary = "";
   let started = 0;
@@ -34,7 +35,7 @@ export function createEngine({ root, options, first = () => "", report, note, us
     next.on("error", (error) => (errors += error.message));
     createInterface({ input: next.stderr }).on("line", (line) => {
       // Lines with an @ are for us. Everything else is the engine's own log.
-      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check) (.*)/) ?? [];
+      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check|inside) (.*)/) ?? [];
       if (kind === "usage") {
         if (shown !== next) return;
         usage({ ...JSON.parse(text), fps: Math.round((frames * 1000) / (Date.now() - since)) });
@@ -47,6 +48,8 @@ export function createEngine({ root, options, first = () => "", report, note, us
         } catch {
           // Meant for a person.
         }
+      } else if (kind === "inside") {
+        if (shown === next) inside(text);
       } else if (!kind) {
         errors = `${errors}${line}\n`.slice(-4000);
         if (/ERROR/.test(line) && !/vulkan::instance/.test(line)) console.log(line);

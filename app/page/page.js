@@ -126,7 +126,7 @@ let takingFor = "";
 function takePicture() {
   const { wallpaper, opening, status, problem, tools, build } = state;
   const clean = !picked && !build && !state.changing && !(mode === "edit" && (tools.grid || tools.outline));
-  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && status === "running" && stream;
+  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && !state.inside && status === "running" && stream;
   const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
   if (which === takingFor) return;
   takingFor = which;

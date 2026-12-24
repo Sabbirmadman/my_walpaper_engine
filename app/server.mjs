@@ -34,10 +34,13 @@ const isFps = (number) => Number.isInteger(number) && number >= 5 && number <= 1
 const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
 const MORE_COMING = 60_000;
+/** What the page may tell the engine by itself. The keys are those of someone in the tank. */
+const INPUT = /^((drag|pan|zoom|reset|pick|follow|turn|enter|leave)( -?[\d.e+-]+){0,2}|keys( (w|a|s|d|shift|space|c)){0,7})$/;
 const PAGE = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
   "/page.js": ["page.js", "text/javascript; charset=utf-8"],
+  "/walk.js": ["walk.js", "text/javascript; charset=utf-8"],
 };
 
 /** Whose models are in the wallpapers. Their licences ask for it to be shown. */
@@ -87,9 +90,11 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const viewers = new Set();
   const listeners = new Set();
-  // `opening` lasts until the first picture of the wallpaper that was picked, and
-  // `changing` says what is being done until the picture shows it.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0 };
+  // `inside` is true while the person walks around in the tank, and `nowhere` if
+  // there is no place in it for that. `opening` lasts until the first picture of
+  // the wallpaper that was picked, and `changing` says what is being done until
+  // the picture shows it.
+  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
@@ -134,7 +139,8 @@ export function createApp({ root, port = 0, developing = false }) {
     for (const listener of listeners) listener.write(message);
   };
   function report(status, detail = "") {
-    state = { ...state, status, detail };
+    // Only a new engine says that it runs, and nobody is in its tank yet.
+    state = { ...state, status, detail, inside: state.inside && status !== "running" };
     tell();
   }
   function working() {
@@ -243,6 +249,10 @@ export function createApp({ root, port = 0, developing = false }) {
     },
     check({ count, things, problems }) {
       state = { ...state, check: { count, things, problems: problems.slice(0, 40) } };
+      tell();
+    },
+    inside(where) {
+      state = { ...state, inside: where === "true", nowhere: where === "nowhere" };
       tell();
     },
     note(kind, text) {
@@ -381,7 +391,8 @@ export function createApp({ root, port = 0, developing = false }) {
     "/replay": () => command("build again"),
     "/input": ({ lines }) => {
       if (!Array.isArray(lines)) throw new Error("Nothing to do.");
-      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick|follow)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
+      if (lines.includes("enter")) state = { ...state, nowhere: false }; // It may go well this time.
+      for (const line of lines.slice(0, 8)) if (INPUT.test(line)) command(line);
     },
     "/file/remove": async ({ path: name }) => {
       // The same rules as for an assistant: what is used stays.
