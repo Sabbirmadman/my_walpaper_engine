@@ -112,7 +112,8 @@ def redraw(name, kind):
     stand, stood = model.pose({})
     points = model.skin({})
     # As the engine measures an animal: the mesh as it is bound.
-    long = np.ptp(model.points[:, 2])
+    # As the engine measures it: standing, not as the mesh was bound.
+    long = np.ptp(model.skin({})[:, 2])
 
     legs = []
     for upper, lower, foot, phase in kind["legs"]:
@@ -236,7 +237,7 @@ THEROPODS = {
         bob=0.05, sway=0.05, roll=3.0, yaw=5.0, jaw=("DEF-jaw", -15)),
     # Small and light: quicker steps, a higher foot, less weight to move over.
     "raptor": dict(
-        seconds=1.3, stride=0.28, duty=0.6, lift=0.22,
+        seconds=1.3, stride=0.28, duty=0.6, lift=0.45, fold={"LowerArm": -35},
         sides=(".L", ".R"), hip="UpperLeg", knee="LowerLeg", ankle="Ankle",
         toes=["PinkyToe1", "MiddleToe1", "BigToe1"], ball="Foot",
         pelvis="Root", spine=["Spine_1", "Spine_2", "Spine_3"], neck=["Neck_1", "Neck_2", "Neck_3"], head="Head",
@@ -258,6 +259,26 @@ def along(u, keys):
             k = min(max((u - a) / (b - a), 0.0), 1.0)
             return v + (w - v) * k * k * (3 - 2 * k)
     return keys[-1][1]
+
+
+def fold_arms(model, bones):
+    """Holds the arms up in every clip, where they hang to the ground: the
+    engine takes what touches it for a leg. `bones` is {name: degrees}."""
+    turns = {}
+    for name, angle in bones.items():
+        for side in (".L", ".R"):
+            turns[model.joint(name + side)] = (math.radians(angle), 0.0)
+    for node, turned in model.tipped(turns).items():
+        stood = model.part(node, "rotation", [0, 0, 0, 1])
+        more = times(turned, stood * np.array([-1, -1, -1, 1]))
+        for clip in model.doc["animations"]:
+            for channel in clip["channels"]:
+                if channel["target"] != {"node": node, "path": "rotation"}:
+                    continue
+                sampler = clip["samplers"][channel["sampler"]]
+                values = [times(more, value) for value in model.read(sampler["output"]).astype(float)]
+                sampler["output"] = model.write(values, "VEC4")
+        model.stand[node, "rotation"] = turned
 
 
 def bend(model, turns, places, hip, knee, end_joint, goal, pole):
@@ -285,9 +306,14 @@ def bend(model, turns, places, hip, knee, end_joint, goal, pole):
 def theropod(name, kind):
     model = Model(ASSETS / (name + ".glb"), "idle")
     model.forget(["walk"])
+    marks = model.doc["asset"].setdefault("extras", {})
+    if "fold" in kind and not marks.get("arms folded"):
+        fold_arms(model, kind["fold"])
+        marks["arms folded"] = True
     stand, stood = model.pose({})
     where = {i: stand[i][:3, 3].copy() for i in stand}
-    long = np.ptp(model.points[:, 2])
+    # As the engine measures it: standing, not as the mesh was bound.
+    long = np.ptp(model.skin({})[:, 2])
     duty, seconds = kind["duty"], kind["seconds"]
     pelvis = model.joint(kind["pelvis"])
     legs = []
@@ -414,12 +440,15 @@ QUADRUPEDS = {
         legs=[("thigh.L", "shin.L", "foot.L", 0.0), ("upperarm.L", "forearm.L", "hand.L", 0.25),
               ("thigh.R", "shin.R", "foot.R", 0.5), ("upperarm.R", "forearm.R", "hand.R", 0.75)]),
     "argentinosaurus": dict(
-        QUAD, seconds=4.0, stride=0.108, bob=0.012, yaw=2.5, pelvis="Bone", waist="Bone.001", chest="Bone.002",
+        QUAD, seconds=4.0, stride=0.092, bob=0.012, yaw=2.5, pelvis="Bone", waist="Bone.001", chest="Bone.002",
         neck=[f"Bone.{i:03}" for i in range(3, 11)], head="Bone.011",
         tail=["Bone.012"] + [f"Bone.{i:03}" for i in range(14, 22)],
         legs=[("Bone.l.004", "Bone.l.005", "Bone.l.006", 0.0), ("Bone.l", "Bone.l.001", "Bone.l.002", 0.25),
               ("Bone.r.004", "Bone.r.005", "Bone.r.006", 0.5), ("Bone.r", "Bone.r.001", "Bone.r.002", 0.75)]),
 }
+# The young have their parents' bones. They step quicker, so they keep up.
+for grown, seconds in (("triceratops", 1.1), ("argentinosaurus", 1.7)):
+    QUADRUPEDS[grown + "_baby"] = dict(QUADRUPEDS[grown], seconds=seconds)
 
 
 def quadruped(name, kind):
@@ -428,7 +457,8 @@ def quadruped(name, kind):
     stand, stood = model.pose({})
     where = {i: stand[i][:3, 3].copy() for i in stand}
     points = model.skin({})
-    long = np.ptp(model.points[:, 2])
+    # As the engine measures it: standing, not as the mesh was bound.
+    long = np.ptp(model.skin({})[:, 2])
     duty, seconds = kind["duty"], kind["seconds"]
     pelvis, waist, chest = (model.joint(kind[part]) for part in ("pelvis", "waist", "chest"))
     legs = []
