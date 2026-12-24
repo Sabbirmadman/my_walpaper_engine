@@ -103,6 +103,12 @@ Light and normal took turns every four seconds in one run. Next to its neighbour
 in time, light took 21 to 29 % less in all, and 28 to 36 % less for solid things.
 Shadows, water and animals cost the same in both.
 
+Light also lets simpler models take over at half the distance (`UNSEEN_IN_LIGHT`
+in `library.rs`), as it draws only a quarter of the points. The forest went from
+728,000 to 519,000 triangles and the dinosaur valley from 781,000 to 571,000. In the
+forest that was worth about 1.1 ms of 9 on its own (0.2 to 1.6), and it changes
+while running, with nothing loaded again. Up close it can hardly be seen.
+
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
 
@@ -120,6 +126,10 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   leaves: no difference.
 - **A ground that leaves out what moss covers,** and patterns that hardly show: no
   difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+- **Leaving out the finest level of the surface pictures** in light quality: it
+  would free 89 of 130 MB in the forest, but the card's memory went from 802 to
+  797 MB and the time stayed the same. The pictures would also have to be read
+  again at each change.
 
 ### Smooth edges on what moves
 

@@ -143,6 +143,10 @@ pub fn quality(light: bool) -> (MipBias, Upscale) {
     (upscale.finer(), upscale)
 }
 
+pub fn is_light(upscale: &Upscale) -> bool {
+    upscale.ratio == LIGHT
+}
+
 fn spawn(mut commands: Commands) {
     let mut camera = commands.spawn((
         (Eye, Camera3d::default()),
