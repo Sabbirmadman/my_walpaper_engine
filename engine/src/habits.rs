@@ -179,7 +179,11 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             }
         }
         if let Some(leader) = roamer.roam.follows.clone() {
-            let Some(leader) = nearest(seen.at, entity, &|name| name == leader) else { continue };
+            let Some(leader) = nearest(seen.at, entity, &|name| name == leader) else {
+                // Taken out of the tank: the young one is on its own.
+                roamer.mind.leader = None;
+                continue;
+            };
             let near = leader.length * 0.6 + seen.length;
             roamer.mind.leader = Some((leader.at, near));
             if let Task::Fleeing { from, .. } = leader.task {
@@ -246,6 +250,27 @@ mod tests {
             }
         });
         assert!(drank > 120, "it only drank for {drank} frames");
+    }
+
+    #[test]
+    fn those_left_behind_go_their_own_way() {
+        let (mut physics, soil, mut pool) = world();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let size = Vec3::new(0.15, 0.12, 0.3);
+        let young = Roam { follows: Some("mother".into()), ..walker(BANK) };
+        let young = Roamer::new(&young, size, &mut around, 1);
+        around.physics.step(1.0 / 60.0);
+        let mother = Roamer::new(&walker(BANK), size, &mut around, 2).named("mother");
+        let ids = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
+        let mut animals = vec![(ids[0], Box::new(young)), (ids[1], Box::new(mother))];
+        run(&mut animals, &mut around, 1.0, |_, _| {});
+        assert!(animals[0].1.mind.leader.is_some());
+        // She is taken out while the tank runs.
+        animals.pop();
+        animals[0].1.mind.after = Some((ids[1], 5.0));
+        run(&mut animals, &mut around, 1.0, |_, _| {});
+        assert!(animals[0].1.mind.leader.is_none(), "it still waits where she was");
+        assert_eq!(animals[0].1.mind.task, Task::Free);
     }
 
     #[test]
