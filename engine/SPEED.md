@@ -432,6 +432,23 @@ the triangles doesn't say so: where the finest moss ends today, half of its tria
 are larger than 147 points, and those of most animals smaller than one. On the Mac,
 leaving out all moss saves only about 0.2 of 15.3 ms, so there it hardly matters.
 
+### Four times the ground in the dinosaur valley
+
+The tank went from 23.4 x 9.9 to 47 x 20. The first try, with the same density of
+plants, drew 0.96 million triangles against 0.61, and took about half again as long.
+With the moss cut to a few small cushions, and grass in groups with bare ground
+between instead, it is 0.74 million and takes **less** than the small tank did:
+
+| At 1920x1080, `fps 60` | Card, ms a picture | Pictures a second |
+|---|---|---|
+| Small tank | 8.5 to 9.6 | mostly 58 to 59 |
+| Large tank | 6.5 | mostly 58 to 60 |
+
+The second lamp keeps its shadows (without them it was about 1 ms less). One moss
+clump has 600 to 6,000 triangles, a clump of grass 150 to 1,500. The share of the
+processor swung from 5 to 30 % for the same scene with other sessions working, so it
+says nothing here: measure it on an idle computer.
+
 ### What the water costs
 
 In the forest at 1920x1080 in normal quality, with as much time between two pictures
