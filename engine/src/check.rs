@@ -493,27 +493,32 @@ struct Around {
 }
 
 /// Does the same with everything in a list, on every processor. The results come
-/// in any order.
+/// in the order of the list.
 pub fn all_at_once<T: Send, U: Send>(list: Vec<T>, work: impl Fn(T) -> U + Sync) -> Vec<U> {
     let next = AtomicUsize::new(0);
     let list: Vec<_> = list.into_iter().map(|one| Mutex::new(Some(one))).collect();
-    let done: Mutex<Vec<U>> = Mutex::new(Vec::with_capacity(list.len()));
+    let done = Mutex::new(Vec::with_capacity(list.len()));
     // Two are left for the drawing.
     let workers = std::thread::available_parallelism().map_or(4, |all| all.get()).saturating_sub(2).max(1);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                while let Some(one) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
+                loop {
+                    let which = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(one) = list.get(which) else { break };
                     let Some(one) = one.lock().ok().and_then(|mut one| one.take()) else { continue };
                     let made = work(one);
                     if let Ok(mut done) = done.lock() {
-                        done.push(made);
+                        done.push((which, made));
                     }
                 }
             });
         }
     });
-    done.into_inner().unwrap_or_default()
+    // Whichever was ready first: the same scene has to look the same every time.
+    let mut done = done.into_inner().unwrap_or_default();
+    done.sort_by_key(|&(which, _)| which);
+    done.into_iter().map(|(_, made)| made).collect()
 }
 
 fn look(jobs: Vec<Job>, mut around: Around) -> Report {
@@ -926,5 +931,20 @@ impl Checks {
             let tags: HashMap<_, _> = report.tags.iter().map(|tag| ((tag.object, tag.copy), tag)).collect();
             report.troubles.iter().filter_map(move |one| Some((*tags.get(&one.key)?, one)))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_keep_their_order() {
+        // The first ones take longest, so they are ready last.
+        let made = all_at_once((0..40_u64).collect(), |i| {
+            std::thread::sleep(std::time::Duration::from_millis(40 - i));
+            i
+        });
+        assert_eq!(made, (0..40).collect::<Vec<_>>());
     }
 }
