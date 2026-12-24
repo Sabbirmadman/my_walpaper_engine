@@ -42,6 +42,8 @@ use bytemuck::{Pod, Zeroable};
 pub struct Upscale {
     /// How many times smaller, along each side. With 1 it only smooths.
     pub ratio: f32,
+    /// Draws no more rows than this, however large the full picture is.
+    pub most: Option<u32>,
     /// From 0 to 1.
     pub sharpness: f32,
     /// Whether it puts several pictures together. It has to unless the ratio is 1.
@@ -55,6 +57,7 @@ impl Upscale {
     pub fn new(ratio: f32, sharpness: f32) -> Self {
         Self {
             ratio: ratio.clamp(1.0, 3.0),
+            most: None,
             sharpness,
             over_time: true,
             small: UVec2::ONE,
@@ -70,7 +73,8 @@ impl Upscale {
     }
 
     fn small(&self, full: UVec2) -> UVec2 {
-        (full.as_vec2() / self.ratio).round().as_uvec2().max(UVec2::ONE)
+        let least = self.most.map_or(1.0, |most| full.y as f32 / most as f32);
+        (full.as_vec2() / self.ratio.max(least)).round().as_uvec2().max(UVec2::ONE)
     }
 }
 
@@ -159,7 +163,8 @@ fn shrink(
         camera.physical_target_size = Some(small);
         camera.physical_viewport_size = Some(small);
         view.viewport = UVec4::new(0, 0, small.x, small.y);
-        jitter.offset = if upscale.over_time { shift(pictures.0, upscale.ratio) } else { Vec2::ZERO };
+        let ratio = full.y as f32 / small.y as f32;
+        jitter.offset = if upscale.over_time { shift(pictures.0, ratio) } else { Vec2::ZERO };
     }
 }
 

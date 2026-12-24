@@ -33,6 +33,7 @@ mod life;
 mod materials;
 mod mips;
 mod nature;
+mod own_window;
 mod pace;
 mod pack;
 mod physics;
@@ -212,7 +213,12 @@ fn main() -> AppExit {
             Duration::from_millis(16)
         }));
     } else if preview {
-        app.add_plugins(plugins.set(no_window).disable::<WinitPlugin>());
+        let plugins = plugins.set(no_window);
+        app.add_plugins(if preview::can_have_window(measure.is_some()) {
+            plugins
+        } else {
+            plugins.disable::<WinitPlugin>()
+        });
     } else if let Some((_file, _orders)) = wallpaper {
         #[cfg(windows)]
         {

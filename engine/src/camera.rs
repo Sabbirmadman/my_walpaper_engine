@@ -276,6 +276,10 @@ fn steer(
     scroll: Res<AccumulatedMouseScroll>,
     windows: Query<&Window>,
 ) {
+    // Then the mouse turns the head of someone in the tank.
+    if orbit.eyes().is_some() {
+        return;
+    }
     let Ok(window) = windows.single() else { return };
     if buttons.pressed(MouseButton::Left) && motion.delta != Vec2::ZERO {
         let moved = motion.delta / window.height().max(1.0);

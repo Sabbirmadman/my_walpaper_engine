@@ -293,7 +293,24 @@ While someone walks in the tank, there are at least 60 pictures a second (`pace.
 whatever was chosen for watching, because the view has to follow the hand. In the
 forest it kept 59. From turning the head to the picture that shows it, about 70 ms
 pass before the page gets it. On the page itself it is about 105 ms (86 to 130), which is
-more than a hand forgives; the engine's own window would save the way there.
+more than a hand forgives.
+
+So on Windows the engine opens a window of its own over the whole screen while someone
+is inside (`own_window.rs`). In the forest on the Radeon, at 2560x1440 and drawn with as many
+points as for the page, it makes 58 pictures a second, and one is finished 28 ms after the
+mouse was read for it (32 ms in the slowest tenth). To that comes the wait for the next
+picture, 8 ms on average, and the screen.
+
+- **Drawing straight into the window was half as fast:** 31 pictures a second. On Windows,
+  asking a window for its next image waits until the card is done with the last picture,
+  and Bevy asks before it prepares the next one, after the mouse was read. The card and the
+  processor took turns, and the card was busy only 60 % of the time. More images for the
+  window (2 or 3), or another way to show them (at once, newest, in step), changed nothing.
+  Now the camera draws into an image, and the window is asked once that is on its way.
+- **Two clocks missed turns:** `pace.rs` waits by itself and also told winit how long to
+  wait. While someone walks around only the first one counts.
+- The live view costs the same as before while no window is open: 24 pictures a second and
+  as much of the processor and card.
 
 Going in looks for the place with the best view. Looking 96 ways from each of the
 60 nearest places held the picture up for 0.2 to 0.9 s. Now 24 places that are

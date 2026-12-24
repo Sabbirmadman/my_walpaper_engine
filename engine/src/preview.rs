@@ -18,9 +18,12 @@
 //! for each object, and `build again` shows the whole scene that way.
 //!
 //! `enter` puts someone small into the tank and shows what they see, and `leave`
-//! takes them out. `keys w a s d shift space c` names all keys that are held at
+//! takes them out. With a point of a screen, as in `enter 960 540`, that screen
+//! shows it in the engine's own window (own_window.rs) and no pictures come here,
+//! if the engine can have one. `keys w a s d shift space c` names all keys that are held at
 //! the moment (none lets go of all), and `turn RIGHT DOWN` turns the head, in
-//! radians. `@inside true` and `@inside false` say when they are in or out, and
+//! radians. `@inside true` (or `@inside window`) and `@inside false`
+//! say when they are in or out, and
 //! `@inside nowhere` that no place is dry and open enough.
 //!
 //! Notes about the scene file go to standard error as `@scene NAME` or
@@ -68,11 +71,22 @@ use crate::{
     follow::Follow,
     graphics::{self, Graphics},
     life::Clock,
+    own_window::OwnWindowPlugin,
     pace::Pace,
     player::{Player, Wish},
     times, usage,
     world::SceneFile,
 };
+
+/// Whether the pictures go to the engine's own window now, and not here.
+#[derive(Resource, Clone, Default)]
+pub struct Elsewhere(Arc<AtomicBool>);
+
+impl Elsewhere {
+    pub fn set(&self, elsewhere: bool) {
+        self.0.store(elsewhere, Ordering::Relaxed);
+    }
+}
 
 pub struct PreviewPlugin {
     /// How large the pictures are if it is only here to be measured.
@@ -82,8 +96,9 @@ pub struct PreviewPlugin {
 #[derive(Resource)]
 struct Input(Mutex<mpsc::Receiver<String>>, VecDeque<String>);
 
+/// What the page gets.
 #[derive(Resource, Clone)]
-struct Picture {
+pub struct Picture {
     image: Handle<Image>,
     size: UVec2,
 }
@@ -93,6 +108,11 @@ impl Picture {
         let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         Self { image: images.add(image), size }
+    }
+
+    /// For the camera to draw into.
+    pub fn target(&self) -> RenderTarget {
+        RenderTarget::Image(self.image.clone().into())
     }
 }
 
@@ -138,8 +158,12 @@ impl Plugin for PreviewPlugin {
         size.x = size.x.next_multiple_of(64);
         usage::report();
         let picture = Picture::new(size, &mut app.world_mut().resource_mut::<Assets<Image>>());
-        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
-            .insert_resource(Input(Mutex::new(read_input()), VecDeque::new()))
+        if can_have_window(self.measure.is_some()) {
+            app.add_plugins(OwnWindowPlugin);
+        } else {
+            app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
+        }
+        app.insert_resource(Input(Mutex::new(read_input()), VecDeque::new()))
             .insert_resource(picture.clone())
             .add_systems(PostStartup, (|| eprintln!("@graphics {}", graphics::offers()), aim).chain())
             .add_systems(First, obey.before(TimeSystems));
@@ -147,10 +171,11 @@ impl Plugin for PreviewPlugin {
             app.add_systems(First, rest.before(obey))
                 .add_systems(Update, resize.run_if(resource_changed::<Graphics>));
         }
-        let opened = Opened::default();
-        app.insert_resource(opened.clone());
+        let (opened, elsewhere) = (Opened::default(), Elsewhere::default());
+        app.insert_resource(opened.clone()).insert_resource(elsewhere.clone());
         app.sub_app_mut(RenderApp)
             .insert_resource(picture)
+            .insert_resource(elsewhere)
             .insert_resource(Output {
                 free: Vec::new(),
                 coming: VecDeque::new(),
@@ -162,6 +187,13 @@ impl Plugin for PreviewPlugin {
             .add_systems(RenderGraph, copy.after(RenderGraphSystems::Submit))
             .add_systems(Render, send.after(RenderSystems::Render));
     }
+}
+
+/// Whether the live view can open a window for walking around in the tank. On a
+/// Mac the engine would be a second app then, and Linux may have no screen, so
+/// there the page shows it.
+pub fn can_have_window(measure: bool) -> bool {
+    cfg!(windows) && !measure
 }
 
 fn read_input() -> mpsc::Receiver<String> {
@@ -228,7 +260,7 @@ fn write_output() -> mpsc::SyncSender<Points> {
 }
 
 fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, With<Eye>>) {
-    commands.entity(*camera).insert(RenderTarget::Image(picture.image.clone().into()));
+    commands.entity(*camera).insert(picture.target());
 }
 
 /// Draws into a picture of another size when that was chosen.
@@ -237,13 +269,17 @@ fn resize(
     mut picture: ResMut<Picture>,
     mut images: ResMut<Assets<Image>>,
     camera: Single<Entity, With<Eye>>,
+    elsewhere: Res<Elsewhere>,
     mut commands: Commands,
 ) {
     if graphics.points() == picture.size {
         return;
     }
     *picture = Picture::new(graphics.points(), &mut images);
-    commands.entity(*camera).insert(RenderTarget::Image(picture.image.clone().into()));
+    // The window hands the camera back by itself.
+    if !elsewhere.0.load(Ordering::Relaxed) {
+        commands.entity(*camera).insert(picture.target());
+    }
 }
 
 fn pass_on(new: Extract<Res<Picture>>, mut picture: ResMut<Picture>, mut output: ResMut<Output>) {
@@ -257,7 +293,17 @@ fn pass_on(new: Extract<Res<Picture>>, mut picture: ResMut<Picture>, mut output:
 }
 
 /// Waits until it is time for the next picture, or somebody does something.
-fn rest(mut input: ResMut<Input>, pace: Res<Pace>, mut last: Local<Option<Instant>>) {
+fn rest(
+    mut input: ResMut<Input>,
+    pace: Res<Pace>,
+    windows: Query<(), With<Window>>,
+    mut last: Local<Option<Instant>>,
+) {
+    // A window has its own way to wait, in which it hears of keys and the mouse.
+    if !windows.is_empty() {
+        *last = None;
+        return;
+    }
     let now = Instant::now();
     let before = last.unwrap_or(now);
     let due = before + pace.wait();
@@ -349,7 +395,10 @@ fn obey(
                 _ => editor.let_go(),
             },
             // Someone small goes into the tank, and out of it again.
-            "enter" => player.enter(),
+            "enter" => {
+                let point = numbers.next().zip(numbers.next()).map(|(x, y)| Vec2::new(x, y).as_ivec2());
+                player.enter(point.filter(|_| can_have_window(false)));
+            }
             "leave" => player.leave(),
             // Every key that is held now, such as `keys w shift`.
             "keys" => player.wish = Wish::of(rest),
@@ -378,12 +427,16 @@ fn obey(
 
 fn copy(
     mut output: ResMut<Output>,
+    elsewhere: Res<Elsewhere>,
     picture: Res<Picture>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     shaders: Res<PipelineCache>,
 ) {
+    if elsewhere.0.load(Ordering::Relaxed) {
+        return;
+    }
     if output.opened.0.swap(false, Ordering::Relaxed) {
         output.waited = Some(0);
     }

@@ -1,6 +1,10 @@
 // Going into the tank as someone small: a button in the dock, and then the keys
 // and the mouse belong to that person until Escape is pressed. It brings its own
 // button, styles and hint, and takes the keys before page.js gets them.
+//
+// Where the engine can, it shows this in a window of its own over the whole
+// screen and reads the keys itself, because that is quicker than any page.
+// Then this only waits until the person is out again.
 
 const KEYS = {
   KeyW: "w", ArrowUp: "w", KeyS: "s", ArrowDown: "s", KeyA: "a", ArrowLeft: "a", KeyD: "d", ArrowRight: "d",
@@ -20,6 +24,8 @@ document.head.append(Object.assign(document.createElement("style"), { textConten
   #walk kbd { min-width: 26px; padding: 2px 7px; border-radius: 7px; background: rgb(255 255 255 / 0.16); font: inherit; font-weight: 600; text-align: center; }
   #walk .rest { position: absolute; top: 24px; left: 50%; translate: -50%; width: max-content; max-width: calc(100% - 36px); padding: 11px 18px; border-radius: 14px; background: rgb(18 22 21 / 0.86); font-weight: 500; }
   #walk.ready .rest { display: none; }
+  #walk.away { cursor: pointer; }
+  #walk:is(.away, .asked) :is(.rest, .keys) { display: none; }
   body.walking #dock, body.walking #busy { visibility: hidden; }
 ` }));
 
@@ -66,6 +72,12 @@ function letGo() {
 
 const isReady = () => document.pointerLockElement === visit?.cover;
 
+/** The middle of the screen that this page is on, in the points of all screens. */
+function screenPoint() {
+  const [x, y] = [screenX + outerWidth / 2, screenY + outerHeight / 2];
+  return `${Math.round(x * devicePixelRatio)} ${Math.round(y * devicePixelRatio)}`;
+}
+
 /** Holds the mouse. Some browsers don't allow that, and then it is followed as it is. */
 async function lock() {
   const { cover } = visit;
@@ -111,21 +123,25 @@ const push = (at, all) => {
   return Math.sign(part) * Math.min(1, Math.max(0, (Math.abs(part) - 0.75) / 0.2));
 };
 
-function enter() {
+async function enter() {
   if (visit) return;
-  const cover = Object.assign(document.createElement("div"), { id: "walk", tabIndex: -1 });
+  const cover = Object.assign(document.createElement("div"), { id: "walk", className: "asked", tabIndex: -1 });
   cover.innerHTML = `
     <p class="rest" role="status">Click the picture to go on looking around</p>
     <div class="keys"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>Walk and swim</span><span><kbd>Shift</kbd>Faster</span>
     <span><kbd>Space</kbd>Jump, climb, swim up</span><span><kbd>C</kbd>Crouch, dive</span><span><kbd>Esc</kbd>Go out</span></div>`;
-  visit = { cover, held: new Set(), lines: ["enter"], right: 0, down: 0, sending: false, learnt: 0, news: new EventSource("/events"), inside: false, loose: false, edge: [0, 0] };
+  visit = { cover, held: new Set(), lines: [`enter ${screenPoint()}`], right: 0, down: 0, sending: false, learnt: 0, news: null, inside: false, loose: false, edge: [0, 0] };
   const here = visit;
   document.getElementById("stage").append(cover);
   document.body.classList.add("walking");
   cover.focus({ preventScroll: true });
   cover.onpointerdown = (event) => {
     event.preventDefault();
-    if (!isReady() && !visit.loose) lock();
+    if (visit.inside === "window") {
+      // It may be behind other windows.
+      visit.lines.push(`enter ${screenPoint()}`);
+      send(visit);
+    } else if (visit.inside && !isReady() && !visit.loose) lock();
   };
   cover.onpointermove = (event) => {
     if (!isReady() && !visit.loose) return;
@@ -139,16 +155,23 @@ function enter() {
   };
   cover.onpointerleave = () => (here.edge = [0, 0]);
   cover.oncontextmenu = (event) => event.preventDefault();
+  // Asked before listening, or this would still hear of the last time.
+  await send(visit);
+  if (visit !== here) return;
+  here.news = new EventSource("/events");
   // Another tank was opened, there is no room in this one, or the engine is new.
-  visit.news.onmessage = ({ data }) => {
+  here.news.onmessage = ({ data }) => {
     const { inside, nowhere } = JSON.parse(data);
     if (visit !== here) return;
     if (nowhere) say("There is no dry, open place in this tank to stand on.");
     if (nowhere || (visit.inside && !inside)) leave();
-    else visit.inside = inside;
+    else if (inside && !visit.inside) {
+      visit.inside = inside;
+      cover.classList.remove("asked");
+      cover.classList.toggle("away", inside === "window");
+      if (inside !== "window") lock();
+    }
   };
-  send(visit);
-  lock();
 }
 
 function leave() {
@@ -156,7 +179,7 @@ function leave() {
   const { cover, news } = visit;
   visit.lines.push("keys", "leave");
   send(visit);
-  news.close();
+  news?.close();
   clearTimeout(visit.learnt);
   visit = null;
   cover.remove();
@@ -203,6 +226,7 @@ for (const kind of ["keydown", "keyup"]) {
     }
     if (!name) return;
     event.preventDefault();
+    if (visit.inside !== true) return;
     hold(name, kind === "keydown");
     visit.learnt ||= setTimeout(() => visit?.cover.querySelector(".keys").classList.add("learnt"), LEARNT);
   }, { capture: true });

@@ -148,19 +148,36 @@ fn look(
 }
 
 /// Tells the window. The live view asks for itself.
-fn set(pace: Res<Pace>, settings: Option<ResMut<WinitSettings>>, mut last: Local<Option<Instant>>) {
+fn set(
+    mut pace: ResMut<Pace>,
+    settings: Option<ResMut<WinitSettings>>,
+    windows: Query<(), With<Window>>,
+    mut last: Local<Option<Instant>>,
+) {
     let Some(mut settings) = settings else { return };
+    // The live view opens its window only for walking around.
+    if windows.is_empty() {
+        pace.covered = false;
+        (settings.focused_mode, settings.unfocused_mode) = (UpdateMode::Continuous, UpdateMode::Continuous);
+        *last = None;
+        return;
+    }
     // Every move of the mouse over the window asks for a picture.
     if let Some(last) = *last {
         std::thread::sleep(pace.least().saturating_sub(last.elapsed()));
     }
     *last = Some(Instant::now());
-    let mode = UpdateMode::Reactive {
-        wait: pace.wait(),
-        // Otherwise every move of the mouse anywhere would make a picture.
-        react_to_device_events: false,
-        react_to_user_events: true,
-        react_to_window_events: true,
+    let mode = if pace.playing {
+        // The wait above is enough. A second clock beside it misses turns.
+        UpdateMode::Continuous
+    } else {
+        UpdateMode::Reactive {
+            wait: pace.wait(),
+            // Otherwise every move of the mouse anywhere would make a picture.
+            react_to_device_events: false,
+            react_to_user_events: true,
+            react_to_window_events: true,
+        }
     };
     settings.focused_mode = mode;
     settings.unfocused_mode = mode;
@@ -195,15 +212,25 @@ mod tests {
     fn the_window_is_told_too() {
         let mut app = App::new();
         app.init_resource::<Pace>().init_resource::<WinitSettings>().add_systems(Update, set);
+        let asks = |app: &App| {
+            let settings = app.world().resource::<WinitSettings>();
+            [settings.focused_mode, settings.unfocused_mode]
+        };
+        // Then the live view waits by itself, or its commands would wait too.
+        app.update();
+        assert_eq!(asks(&app), [UpdateMode::Continuous; 2]);
+        app.world_mut().spawn(Window::default());
         for most in ["15", "60"] {
             app.world_mut().resource_mut::<Pace>().choose(most).unwrap();
             app.update();
             let expected = Duration::from_secs_f32(1.0 / most.parse::<f32>().unwrap());
-            let settings = app.world().resource::<WinitSettings>();
-            for mode in [settings.focused_mode, settings.unfocused_mode] {
+            for mode in asks(&app) {
                 assert!(matches!(mode, UpdateMode::Reactive { wait, .. } if wait == expected), "{mode:?}");
             }
         }
+        app.world_mut().resource_mut::<Pace>().play(true);
+        app.update();
+        assert_eq!(asks(&app), [UpdateMode::Continuous; 2]);
     }
 
     #[test]

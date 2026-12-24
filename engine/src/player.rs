@@ -107,6 +107,10 @@ pub struct Player {
     /// How tall they are.
     tall: f32,
     pub wish: Wish,
+    /// The screen with this point shows what they see, in the engine's own window.
+    window: Option<IVec2>,
+    /// Whether that window has to come to the front.
+    calls: bool,
     /// To the left and up, in radians.
     turn: f32,
     tilt: f32,
@@ -121,6 +125,8 @@ impl Default for Player {
             playing: false,
             tall: 0.7,
             wish: Wish::default(),
+            window: None,
+            calls: false,
             turn: 0.0,
             tilt: 0.0,
             body: None,
@@ -130,8 +136,26 @@ impl Default for Player {
 }
 
 impl Player {
-    pub fn enter(&mut self) {
-        self.playing = true;
+    /// With a point of a screen, that one shows it in the engine's own window.
+    pub fn enter(&mut self, window: Option<IVec2>) {
+        if self.playing {
+            self.calls = window.is_some();
+            return;
+        }
+        (self.playing, self.window, self.calls) = (true, window, false);
+    }
+
+    pub fn is_inside(&self) -> bool {
+        self.playing && self.body.is_some()
+    }
+
+    pub fn wants_window(&self) -> Option<IVec2> {
+        self.window
+    }
+
+    /// Whether the window has to come to the front, which is only asked once.
+    pub fn calls_window(&mut self) -> bool {
+        std::mem::take(&mut self.calls)
     }
 
     pub fn leave(&mut self) {
@@ -549,7 +573,7 @@ fn see(
             (player.turn, player.tilt) = (view, -0.08);
         }
         player.put_in(&mut physics, feet);
-        eprintln!("@inside true");
+        eprintln!("@inside {}", if player.window.is_some() { "window" } else { "true" });
     }
     let (tall, turn, tilt) = (player.tall, player.turn, player.tilt);
     let Some(mut own) = player.body else { return };

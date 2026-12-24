@@ -104,6 +104,8 @@ pub struct Editor {
     waited: f32,
     hiding: bool,
     title: String,
+    /// How clearly the keys for walking around are shown, from 0 to 1.
+    pub keys: Option<f32>,
 }
 
 impl Editor {
@@ -490,18 +492,21 @@ fn follow(
     mut commands: Commands,
     editor: Res<Editor>,
     checks: Res<Checks>,
-    eye: Option<Single<(&Transform, Ref<Projection>, Option<&RenderTarget>), (With<Eye>, Without<Over>)>>,
+    eye: Option<Single<(&Transform, Ref<Projection>, Option<Ref<RenderTarget>>), (With<Eye>, Without<Over>)>>,
     mut over: Query<(Entity, &mut Transform, &mut Projection, Option<&mut Rim>), With<Over>>,
 ) {
     let Some(eye) = eye else { return };
     let (place, lens, target) = eye.into_inner();
-    if !editor.is_open(checks.grid) {
+    if !editor.is_open(checks.grid) && editor.keys.is_none() {
         for (entity, ..) in &over {
             commands.entity(entity).despawn();
         }
         return;
     }
-    for (_, mut mine, mut lens_too, rim) in &mut over {
+    for (entity, mut mine, mut lens_too, rim) in &mut over {
+        if let Some(target) = target.as_ref().filter(|target| target.is_changed()) {
+            commands.entity(entity).insert(RenderTarget::clone(target));
+        }
         // Written only if it is new, or a still tank would never rest.
         mine.set_if_neq(*place);
         if lens.is_changed() {
@@ -542,8 +547,8 @@ fn follow(
         if layer == LAYER {
             made.insert(Rim::default());
         }
-        if let Some(target) = target {
-            made.insert(target.clone());
+        if let Some(target) = &target {
+            made.insert(RenderTarget::clone(target));
         }
     }
 }
@@ -586,11 +591,15 @@ fn write(
 ) {
     paint.clear();
     let Some(eye) = eye else { return };
+    let (camera, eye, lens) = *eye;
+    let Some(size) = camera.logical_viewport_size() else { return };
+    if let Some(clear) = editor.keys {
+        paint.size = size;
+        draw_keys(&mut paint, size, clear);
+    }
     if !editor.is_open(checks.grid) {
         return;
     }
-    let (camera, eye, lens) = *eye;
-    let Some(size) = camera.logical_viewport_size() else { return };
     paint.size = size;
     let half = if let Projection::Perspective(lens) = lens { (lens.fov / 2.0).tan() } else { 0.3 };
     let sight = Sight { camera, eye, grown: size.y / (2.0 * half) };
@@ -738,6 +747,35 @@ fn draw_floor(floor: &mut Gizmos<Floor>, paint: &mut Paint, sight: &Sight, low: 
 }
 
 /// Which way is which, in the corner of the picture.
+/// Says which keys someone in the tank has, along the bottom of the picture.
+fn draw_keys(paint: &mut Paint, size: Vec2, clear: f32) {
+    const KEYS: [(&str, &str); 5] = [
+        ("W A S D", "Walk and swim"),
+        ("Shift", "Faster"),
+        ("Space", "Jump, climb, swim up"),
+        ("C", "Crouch, dive"),
+        ("Esc", "Go out"),
+    ];
+    let unit = size.y / 1080.0;
+    let (letters, gap, edge) = (17.0 * unit, 26.0 * unit, 7.0 * unit);
+    let wide = |key: &str, what: &str| {
+        paint.width(key, letters) + 2.0 * edge + 9.0 * unit + paint.width(what, letters)
+    };
+    let all = KEYS.iter().map(|(key, what)| wide(key, what) + gap).sum::<f32>() - gap;
+    let mut at = Vec2::new((size.x - all) / 2.0, size.y - 58.0 * unit);
+    let widths = KEYS.map(|(key, what)| wide(key, what));
+    let half = Vec2::new(24.0, 27.0) * unit;
+    paint.panel(at - half, Vec2::new(all + 2.0 * half.x, 2.0 * half.y), PANEL.with_alpha(0.62 * clear));
+    for ((key, what), wide) in KEYS.into_iter().zip(widths) {
+        let box_wide = paint.width(key, letters) + 2.0 * edge;
+        let (low, high) = (at - Vec2::Y * 15.0 * unit, 30.0 * unit);
+        paint.panel(low, Vec2::new(box_wide, high), Color::WHITE.with_alpha(0.17 * clear));
+        paint.text(at + Vec2::X * edge, key, letters, TEXT.with_alpha(clear));
+        paint.text(at + Vec2::X * (box_wide + 9.0 * unit), what, letters, TEXT.with_alpha(clear));
+        at.x += wide + gap;
+    }
+}
+
 fn draw_compass(paint: &mut Paint, eye: &GlobalTransform, at: Vec2, unit: f32) {
     paint.dot(at, 58.0 * unit, PANEL.with_alpha(0.55));
     let back = eye.rotation().inverse();

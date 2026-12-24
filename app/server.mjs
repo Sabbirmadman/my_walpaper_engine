@@ -92,7 +92,8 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const viewers = new Set();
   const listeners = new Set();
-  // `inside` is true while the person walks around in the tank, and `nowhere` if
+  // `inside` is true while the person walks around in the tank, or "window" if
+  // the engine shows that in a window of its own, and `nowhere` if
   // there is no place in it for that. `opening` lasts until the first picture of
   // the wallpaper that was picked, and `changing` says what is being done until
   // the picture shows it. `renewing` is building or waiting while a new engine is
@@ -278,7 +279,7 @@ export function createApp({ root, port = 0, developing = false }) {
       tell();
     },
     inside(where) {
-      state = { ...state, inside: where === "true", nowhere: where === "nowhere" };
+      state = { ...state, inside: where === "window" ? where : where === "true", nowhere: where === "nowhere" };
       tell();
     },
     life(kind, what) {
