@@ -28,6 +28,11 @@ pub struct Scene {
     /// How strongly everything is pulled down, in units per second squared.
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// Named parts of the scene, such as a sea, a beach or a forest: the lowest
+    /// and highest corner of each. Animals live in one and plants fill one, by
+    /// its name. Where two overlap, those of both meet.
+    #[serde(default)]
+    pub zones: BTreeMap<String, [Vec3; 2]>,
     pub objects: Vec<Object>,
 }
 
@@ -273,7 +278,11 @@ impl From<Scale> for Vec3 {
 pub struct Scatter {
     pub count: usize,
     /// Width and depth.
+    #[serde(default)]
     pub area: [f32; 2],
+    /// Or the name of a zone, to spread all over its floor.
+    #[serde(default)]
+    pub zone: Option<String>,
     /// Spread over an oval instead of a rectangle.
     #[serde(default)]
     pub round: bool,
@@ -299,7 +308,11 @@ pub struct Scatter {
 pub struct Roam {
     /// Lowest and highest corner of the area. For walkers the heights say how
     /// high the ground may be, which keeps them out of water or off hilltops.
+    #[serde(default)]
     pub within: [Vec3; 2],
+    /// Or the name of a zone it lives in, which gives those corners.
+    #[serde(default)]
+    pub zone: Option<String>,
     /// Distance each second.
     pub speed: f32,
     /// Most degrees it turns each second.
@@ -851,9 +864,49 @@ impl Scene {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let scene: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let mut scene: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        scene.fill_zones()?;
         scene.check()?;
         Ok(scene)
+    }
+
+    /// Gives what lives in a zone that zone's corners, and spreads a scatter
+    /// over the floor of its zone.
+    fn fill_zones(&mut self) -> Result<(), String> {
+        for (name, [low, high]) in &self.zones {
+            if low.cmpgt(*high).any() {
+                return Err(format!("the zone \"{name}\" has its lowest corner above its highest"));
+            }
+        }
+        for object in &mut self.objects {
+            let label = &object.name;
+            let find = |zone: &str| {
+                let missing = || format!("\"{label}\" is in the zone \"{zone}\", which is not in the file");
+                self.zones.get(zone).copied().ok_or_else(missing)
+            };
+            if let Some(roam) = &mut object.roam {
+                match (&roam.zone, roam.within == [Vec3::ZERO; 2]) {
+                    (Some(zone), true) => roam.within = find(zone)?,
+                    (None, false) => {}
+                    (Some(_), false) => return Err(format!("\"{label}\" has a zone and \"within\": give one")),
+                    (None, true) => return Err(format!("\"{label}\" roams, so it needs a zone or \"within\"")),
+                }
+            }
+            if let Some(scatter) = &mut object.scatter {
+                match (&scatter.zone, scatter.area == [0.0; 2]) {
+                    (Some(zone), true) => {
+                        let [low, high] = find(zone)?;
+                        let middle = (low + high) / 2.0;
+                        (object.position.x, object.position.z) = (middle.x, middle.z);
+                        scatter.area = [high.x - low.x, high.z - low.z];
+                    }
+                    (None, false) => {}
+                    (Some(_), false) => return Err(format!("\"{label}\" has a zone and \"area\": give one")),
+                    (None, true) => return Err(format!("\"{label}\" is scattered, so it needs a zone or \"area\"")),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Finds the mistakes that would otherwise draw nothing, or take forever.
@@ -982,6 +1035,25 @@ mod tests {
         Scene::parse(&format!(
             r#"{{"name": "Test", "camera": {{"position": [0, 1, 5], "target": [0, 0, 0]}}, "objects": [{object}]}}"#
         ))
+    }
+
+    #[test]
+    fn a_zone_gives_its_corners() {
+        let text = |roam: &str| {
+            format!(
+                r#"{{"name": "t", "camera": {{"position": [0, 1, 5], "target": [0, 0, 0]}},
+                "zones": {{"sea": [[-4, 0, -1], [-2, 1, 3]]}},
+                "objects": [{{"name": "fish", "shape": {{"type": "sphere", "radius": 0.1}},
+                    "scatter": {{"count": 3, "zone": "sea"}}, "roam": {{{roam}"speed": 1}}}}]}}"#
+            )
+        };
+        let scene = Scene::parse(&text(r#""zone": "sea", "#)).unwrap();
+        let fish = &scene.objects[0];
+        assert_eq!(fish.roam.as_ref().unwrap().within, scene.zones["sea"]);
+        assert_eq!(fish.scatter.as_ref().unwrap().area, [2.0, 4.0]);
+        assert_eq!((fish.position.x, fish.position.z), (-3.0, 1.0));
+        assert!(Scene::parse(&text(r#""zone": "land", "#)).unwrap_err().contains("land"));
+        assert!(Scene::parse(&text("")).unwrap_err().contains("needs a zone"));
     }
 
     #[test]
