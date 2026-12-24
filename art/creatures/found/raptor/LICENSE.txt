@@ -1,0 +1,8 @@
+Title:    PBR Velociraptor (Animated)
+Author:   Ferocious Industries
+Source:   https://sketchfab.com/3d-models/pbr-velociraptor-animated-8f1744af7b0847a2aabe3df90be802f0
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "PBR Velociraptor (Animated)" (https://sketchfab.com/3d-models/pbr-velociraptor-animated-8f1744af7b0847a2aabe3df90be802f0) by Ferocious Industries is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     raptor.glb, downloaded 24 December 2026, unchanged. Too large for git: download it from the source and
+          put it in this folder to build the animal again.

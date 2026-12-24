@@ -1,0 +1,8 @@
+Title:    Triceratops Dinosaur
+Author:   wojciechmiedziocha
+Source:   https://sketchfab.com/3d-models/triceratops-dinosaur-87527079bad44917ab1b98a456b46c7e
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Triceratops Dinosaur" (https://sketchfab.com/3d-models/triceratops-dinosaur-87527079bad44917ab1b98a456b46c7e) by wojciechmiedziocha is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     triceratops.glb, downloaded 24 December 2026, unchanged. Too large for git: download it from the source and
+          put it in this folder to build the animal again.

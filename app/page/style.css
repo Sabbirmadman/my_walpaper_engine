@@ -68,6 +68,14 @@ body.view.idle #dock { opacity: 0; translate: -50% 14px; pointer-events: none; }
 #notice pre { margin: 6px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--wrong); user-select: text; -webkit-user-select: text; }
 #notice pre:empty { display: none; }
 
+/* While something is put in or taken out. In View mode it has no words. */
+#busy { position: absolute; z-index: 2; top: 24px; left: 50%; translate: -50%; display: flex; align-items: center; gap: 10px; padding: 9px 16px 9px 11px; border-radius: 20px; background: rgb(18 22 21 / 0.72); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); font-weight: 500; animation: come 0.15s; }
+#busy i { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid rgb(255 255 255 / 0.22); border-top-color: var(--lamp); animation: turn 0.8s linear infinite; }
+body.view #busy { padding: 9px; }
+body.view #busy span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@keyframes turn { to { rotate: 1turn; } }
+@keyframes come { from { opacity: 0; } }
+
 /* --- Edit --- */
 
 #panel { min-width: 0; overflow: hidden; visibility: hidden; }
@@ -136,6 +144,13 @@ details ul { list-style: none; padding: 0 14px 8px 38px; }
 details li { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 details li small { font-size: 13px; color: var(--mist); font-variant-numeric: tabular-nums; }
 details li > :last-child { margin-left: auto; }
+.counter { margin-left: auto; display: flex; align-items: center; }
+.counter + .switch { margin-left: 8px; }
+.counter button { width: 28px; min-height: 28px; padding: 0; border-radius: 50%; background: none; color: var(--mist); }
+.counter button:hover:not(:disabled) { background: #353c3a; color: var(--paper); }
+.counter button:disabled { opacity: 0.25; }
+.counter svg { width: 15px; height: 15px; }
+.counter output { min-width: 30px; text-align: center; font-variant-numeric: tabular-nums; }
 details li.off { color: var(--mist); }
 
 #tool-list { list-style: none; margin: 10px 0; border-radius: 14px; background: var(--raised); }

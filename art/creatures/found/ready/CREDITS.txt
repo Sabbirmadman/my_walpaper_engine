@@ -9,4 +9,13 @@ spider  "Wolf Spider (Rigged) - (Rabidosa rabida)" by Dreaming In Alternation 27
 worm    "Food Worm" by kep, CC-BY 4.0, https://sketchfab.com/3d-models/fbb94d18056846a0a6c1a0cd6d142383 (changed)
 shrimp  "Flat-tailed Freshwater Shrimp" by ffish.asia / floraZia.com, CC0, https://sketchfab.com/3d-models/097bfa2ffe1c4bc59bdab22c4203991b (credit not required)
 
+Dinosaurs (made by ../make_dino.py; skin patterns, blood and flesh in ../skin/ were made with ChatGPT image generation):
+triceratops (also triceratops_baby, carcass): "Triceratops Dinosaur" by wojciechmiedziocha, CC-BY 4.0, https://sketchfab.com/3d-models/triceratops-dinosaur-87527079bad44917ab1b98a456b46c7e (changed)
+stegosaurus (also stegosaurus_baby): "PBR Stegasaurus (Animated)" by Ferocious Industries, CC-BY 4.0, https://sketchfab.com/3d-models/pbr-stegasaurus-animated-ec254ea1554941fe8a131f62db0faf3d (changed)
+argentinosaurus (also argentinosaurus_baby): "Animated Argentinosaurus (free)" by AneesAnimates, CC-BY 4.0, https://sketchfab.com/3d-models/animated-argentinosaurus-free-e5f130a58bb04eb18520bc25f9f01576 (changed)
+pteranodon: "Male Pteranodon - Natural Locomotion Rig" by Animal Animator (animalanimator.com), CC-BY 4.0, https://sketchfab.com/3d-models/male-pteranodon-natural-locomotion-rig-cfc9ae11a807447dbcaece3753ded59f (changed)
+raptor: "PBR Velociraptor (Animated)" by Ferocious Industries, CC-BY 4.0, https://sketchfab.com/3d-models/pbr-velociraptor-animated-8f1744af7b0847a2aabe3df90be802f0 (changed)
+trex: "Tyrannosaurus Rex (Animated)" by Animal Animator (animalanimator.com), CC-BY 4.0, https://sketchfab.com/3d-models/tyrannosaurus-rex-animated-3f39bdd3b5ee4e9494700c6addf51c23 (changed)
+pachy (also pachy_baby): "PBR Pachycephalasaurus (Animated)" by Ferocious Industries, CC-BY 4.0, https://sketchfab.com/3d-models/pbr-pachycephalasaurus-animated-6eea5cee4afa4730bf75c6329a43e56d (changed)
+
 CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/

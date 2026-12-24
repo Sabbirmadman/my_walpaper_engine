@@ -15,3 +15,15 @@ __pycache__/
 # The app's database, when it runs from this folder
 /engine/wallpapers.db*
 /engine/removed/
+
+# Downloaded models too large for git; each folder's LICENSE.txt says where to get its own
+/art/creatures/found/triceratops/*.glb
+/art/creatures/found/stegosaurus/*.glb
+/art/creatures/found/argentinosaurus/*.glb
+/art/creatures/found/pteranodon/*.glb
+/art/creatures/found/raptor/*.glb
+/art/creatures/found/trex/*.glb
+/art/creatures/found/pachy/*.glb
+/art/creatures/found/sago/*.glb
+/art/creatures/found/ponga/*.glb
+/art/creatures/found/palm/*.glb

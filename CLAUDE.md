@@ -23,6 +23,11 @@ later, so it has to stay light.
 - Say in `engine/assets/models.json` what a new asset is, and make its picture
   with `node tools/asset_pictures.mjs NAME`.
 - Test: `cargo test` in `engine/`. Measure: `node tools/speed.mjs`.
+- Load the skill `bevy` before work on the engine's Rust code, and `bevy-shaders`
+  before work on a shader. They are for Bevy 0.20, which is newer than what you
+  remember, and lead to the others. Where they differ from the code here, the
+  code is right: physics uses `rapier3d` itself, not `bevy_rapier3d`. New
+  libraries they name need the user's OK. Their scripts run with `python`.
 - Shaders (`*.wesl`) are only checked when they run, so look for `ERROR` in the
   output after changing one, and look at a picture.
 - Commit each finished, tested step on its own.

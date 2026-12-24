@@ -13,7 +13,7 @@ import { createStudio } from "../app/studio.mjs";
 
 const root = path.resolve(import.meta.dirname, "../engine");
 const out = path.resolve(import.meta.dirname, "../app/starters/assets");
-const engine = path.join(root, "target/release/terrarium-engine");
+const engine = path.join(root, `target/release/terrarium-engine${process.platform === "win32" ? ".exe" : ""}`);
 if (!existsSync(engine)) throw new Error("Build the engine first: cargo build --release");
 mkdirSync(out, { recursive: true });
 const studio = createStudio({ root, engine: () => engine });

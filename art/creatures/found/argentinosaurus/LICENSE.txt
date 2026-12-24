@@ -1,0 +1,8 @@
+Title:    Animated Argentinosaurus (free)
+Author:   AneesAnimates
+Source:   https://sketchfab.com/3d-models/animated-argentinosaurus-free-e5f130a58bb04eb18520bc25f9f01576
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Animated Argentinosaurus (free)" (https://sketchfab.com/3d-models/animated-argentinosaurus-free-e5f130a58bb04eb18520bc25f9f01576) by AneesAnimates is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     argentinosaurus.glb, downloaded 24 December 2026, unchanged. Too large for git: download it from the source and
+          put it in this folder to build the animal again.
