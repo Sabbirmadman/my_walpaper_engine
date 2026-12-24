@@ -18,6 +18,7 @@ use bevy::{
         fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
         tonemapping::{DebandDither, Tonemapping},
     },
+    ecs::entity_disabling::Disabled,
     light::NotShadowCaster,
     mesh::{MeshVertexBufferLayoutRef, skinning::SkinnedMesh},
     pbr::{MaterialPipeline, MaterialPipelineKey},
@@ -307,7 +308,8 @@ fn build(
     mut pace: ResMut<Pace>,
     time: Res<Time<Real>>,
     waiting: Query<(), With<Part>>,
-    mut tags: Query<(&Tag, &mut Visibility)>,
+    // Also those of animals that are not there.
+    mut tags: Query<(&Tag, &mut Visibility), Allow<Disabled>>,
 ) {
     if !editor.hiding {
         return;

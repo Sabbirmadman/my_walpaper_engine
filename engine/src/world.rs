@@ -41,6 +41,7 @@ use shelf::{Models, Shelf};
 
 use crate::{
     air::Air,
+    away::Model,
     camera::Orbit,
     check::{self, Checks, Kind, Tag},
     edit::Editor,
@@ -1154,7 +1155,8 @@ impl<'a> Builder<'a> {
             }
             around.physics.step(animals::MOMENT);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
-            let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
+            let parts = (PartOfScene, roamer, start, Visibility::default(), Model::default());
+            let carrier = commands.spawn(parts).id();
             if let Some(living) = living {
                 commands.entity(carrier).insert(living);
             }

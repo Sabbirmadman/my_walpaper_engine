@@ -1,7 +1,11 @@
 //! Takes animals out of the open scene and puts new ones in, while everything
 //! else stays. They come last when a scene is built, and nothing depends on them.
 
-use bevy::{ecs::system::SystemState, platform::collections::HashMap, prelude::*};
+use bevy::{
+    ecs::{entity_disabling::Disabled, system::SystemState},
+    platform::collections::HashMap,
+    prelude::*,
+};
 
 use super::{Builder, Looks, Store, filling, shelf::Models};
 use crate::{
@@ -134,7 +138,7 @@ pub fn put_in(world: &mut World, scene: &Scene, new: Vec<(&Object, usize)>) {
 /// Removes the animals that don't stay, and tells the others their new numbers.
 fn take_out(world: &mut World, physics: &mut Physics, stays: &[Option<(usize, usize)>]) {
     let mut gone = Vec::new();
-    for (mut tag, carrier) in world.query::<(&mut Tag, Option<&ChildOf>)>().iter_mut(world) {
+    for (mut tag, carrier) in world.query_filtered::<(&mut Tag, Option<&ChildOf>), Allow<Disabled>>().iter_mut(world) {
         match stays.get(tag.object).copied().flatten() {
             Some((object, there)) if tag.nth < there => {
                 if tag.object != object {

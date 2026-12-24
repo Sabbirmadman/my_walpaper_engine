@@ -12,6 +12,7 @@
 
 mod air;
 mod ambient;
+mod away;
 mod camera;
 mod check;
 mod edit;
@@ -248,6 +249,7 @@ fn main() -> AppExit {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
     app.add_plugins((
+        away::AwayPlugin,
         follow::FollowPlugin,
         habits::HabitPlugin,
         life::LifePlugin,

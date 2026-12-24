@@ -496,10 +496,24 @@ minutes, and about 2 ms at most for one trip (M5).
 
 ## Whole lives
 
-Eggs, young, death and new eggs cost next to nothing: 0.01 ms a picture. Animals
-that are not born yet wait hidden, without a body that physics has to move. The
-forest still reaches 24 pictures a second (84 % of a core), and so does the valley
-(84 %) with twice as many dinosaurs as before (81 %).
+Kinds that have young need room for more animals than there are. Those that were
+not there yet were only hidden, and still cost as much as the others: all of
+their joints were moved and animated for every picture. This was missed at first,
+because 24 pictures a second hide it, and because the time was not in "animals"
+or "life" but in the engine's own part around them.
+
+Now the whole model is switched off (`Disabled`, in `away.rs`) from ten pictures
+after an animal has left until it is there again. The small record of its life
+stays. Measured on the Mac with `fps 60`, the forest at its start:
+
+| | processor for a picture | own part |
+|---|---|---|
+| before whole lives (f7d917e) | 34.3 ms | 4.7 ms |
+| with whole lives, others only hidden | 55.9 ms | 15.7 ms |
+| with whole lives, others switched off | 30.5 ms | 5.6 ms |
+
+An animal's place is also written only when it moves, which spares the joints of
+those that rest. Measure such things at 60 pictures a second, not at 24.
 
 ## Why not AMD's own FSR
 
