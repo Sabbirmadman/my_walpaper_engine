@@ -1,4 +1,7 @@
-//! Builds the 3D world from a scene file, and again whenever the file changes.
+//! Builds the 3D world from a scene file, and again whenever the file changes. If
+//! only its animals did, the rest of the tank stays as it is (`world/animals.rs`).
+
+mod animals;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -62,11 +65,13 @@ pub struct SceneFile {
     changed: Option<SystemTime>,
     /// Whether the next version should also place the camera.
     new: bool,
+    /// What is there now.
+    shown: Option<Scene>,
 }
 
 impl SceneFile {
     pub fn open(&mut self, path: PathBuf) {
-        *self = Self { path, changed: None, new: true };
+        *self = Self { path, changed: None, new: true, shown: None };
     }
 }
 
@@ -75,7 +80,7 @@ pub struct PartOfScene;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
+        app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true, shown: None })
             .insert_resource(GlobalAmbientLight::NONE)
             // Before everything else in a frame. A system that ran beside it would
             // still see the old scene, and add to what is just being removed.
@@ -123,17 +128,23 @@ fn reload(
 
     match Scene::load(&file.path) {
         Ok(scene) => {
-            for entity in &old {
-                commands.entity(entity).despawn();
+            if let Some(before) = file.shown.take().filter(|before| animals::only(before, &scene)) {
+                let after = scene.clone();
+                commands.queue(move |world: &mut World| animals::change(world, &before, &after));
+            } else {
+                for entity in &old {
+                    commands.entity(entity).despawn();
+                }
+                build(&mut commands, &mut store, &solids::fitted(&scene), *camera);
+                if let Some(opened) = opened {
+                    opened.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
-            build(&mut commands, &mut store, &solids::fitted(&scene), *camera);
             checks.forget();
             editor.opened(&scene);
-            if let Some(opened) = opened {
-                opened.0.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
             orbit.follow(&scene.camera, file.new);
             eprintln!("@scene {}: {}", scene.name, scene.description.replace('\n', " "));
+            file.shown = Some(scene);
         }
         // The last good version stays on screen.
         Err(error) => eprintln!("@problem {}", error.replace('\n', " ")),
@@ -147,7 +158,6 @@ struct Builder<'a> {
     solids: HashMap<(String, bool), Handle<SurfaceMaterial>>,
     clears: HashMap<String, Handle<GlassMaterial>>,
     grounds: HashMap<&'a str, (&'a Terrain, Vec3)>,
-    /// Middle of the first water's surface, and half its size.
     look: SceneLook,
     /// The pieces in each model file.
     pieces: BTreeMap<&'a str, BTreeMap<String, Piece>>,
@@ -163,6 +173,9 @@ struct Builder<'a> {
     soil: Option<Soil>,
     pool: Pool,
     drawn: Drawn,
+    /// Seconds that pass for each animal that is put in, so that the next one
+    /// finds its place taken.
+    moment: f32,
 }
 
 fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Entity) {
@@ -197,52 +210,29 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
         spawn_light(commands, light);
     }
 
-    let mut builder = Builder {
-        scene,
-        solids: HashMap::new(),
-        clears: HashMap::new(),
-        grounds: HashMap::new(),
-        look: SceneLook::default(),
-        pieces: BTreeMap::new(),
-        contours: BTreeMap::new(),
-        inside: Inside::of(scene),
-        shells: Vec::new(),
-        hard: Vec::new(),
-        physics: Physics::new(scene.gravity.max(0.1)),
-        soil: None,
-        pool: Pool::default(),
-        drawn: Drawn::default(),
-    };
-    let mut water_at = None;
+    let mut builder = Builder::new(scene, Physics::new(scene.gravity.max(0.1)));
     let mut air = Air::new(scene.sky.brightness * SKY);
     for object in &scene.objects {
-        match &object.shape {
-            Shape::Terrain(terrain) => {
-                builder.grounds.insert(&object.name, (terrain, object.position));
-                if builder.soil.is_none() && object.scatter.is_none() {
-                    let soil = Soil::new(&object.name, terrain, object.position);
-                    builder.physics.follow(&soil);
-                    builder.soil = Some(soil);
-                }
-            }
-            Shape::Water(water) if water_at.is_none() => {
-                water_at = Some((object.position + Vec3::Y * water.size.y, water.size / 2.0));
-            }
-            _ => {}
+        if let Shape::Terrain(terrain) = &object.shape
+            && builder.soil.is_none()
+            && object.scatter.is_none()
+        {
+            let soil = Soil::new(&object.name, terrain, object.position);
+            builder.physics.follow(&soil);
+            builder.soil = Some(soil);
         }
     }
     lap("ground");
-    builder.read_models();
+    builder.read_models(&scene.objects);
     lap("model files");
     air.add_misters(scene, |object| {
         object.position + Vec3::Y * builder.height(object, object.position.x, object.position.z)
     });
     commands.insert_resource(air);
-    builder.look = SceneLook::new(water_at);
-    commands.insert_resource(SceneLook::new(water_at));
+    commands.insert_resource(SceneLook::new(first_water(scene)));
     let mut solids = Solids::default();
     for (object, places) in builder.arrange(&mut solids, true) {
-        builder.spawn(commands, store, object, places);
+        builder.spawn(commands, store, object, places, 0);
     }
     lap("hard things");
     // Loose things come to rest before anyone sees them.
@@ -268,7 +258,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
     let (alive, still): (Vec<_>, Vec<_>) =
         builder.arrange(&mut solids, false).into_iter().partition(|(object, _)| object.roam.is_some());
     for (object, places) in still {
-        builder.spawn(commands, store, object, places);
+        builder.spawn(commands, store, object, places, 0);
     }
     lap("plants");
     builder.fill(scene);
@@ -300,7 +290,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
     }
     // Animals come last, when there is something to stand on or swim in.
     for (object, places) in alive {
-        builder.spawn(commands, store, object, places);
+        builder.spawn(commands, store, object, places, 0);
     }
     commands.insert_resource(builder.physics);
     commands.insert_resource(builder.pool);
@@ -429,13 +419,43 @@ fn turned(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
 }
 
+/// The middle of the first water's surface, and half its size.
+fn first_water(scene: &Scene) -> Option<(Vec3, Vec3)> {
+    scene.objects.iter().find_map(|object| match &object.shape {
+        Shape::Water(water) => Some((object.position + Vec3::Y * water.size.y, water.size / 2.0)),
+        _ => None,
+    })
+}
+
 impl<'a> Builder<'a> {
-    /// Reads every model file that the scene uses, all at the same time.
-    fn read_models(&mut self) {
-        let files: BTreeSet<&'a str> = self
-            .scene
-            .objects
-            .iter()
+    fn new(scene: &'a Scene, physics: Physics) -> Self {
+        let ground = |object: &'a Object| match &object.shape {
+            Shape::Terrain(terrain) => Some((&*object.name, (terrain, object.position))),
+            _ => None,
+        };
+        Self {
+            scene,
+            solids: HashMap::new(),
+            clears: HashMap::new(),
+            grounds: scene.objects.iter().filter_map(ground).collect(),
+            look: SceneLook::new(first_water(scene)),
+            pieces: BTreeMap::new(),
+            contours: BTreeMap::new(),
+            inside: Inside::of(scene),
+            shells: Vec::new(),
+            hard: Vec::new(),
+            physics,
+            soil: None,
+            pool: Pool::default(),
+            drawn: Drawn::default(),
+            moment: 1.0 / 60.0,
+        }
+    }
+
+    /// Reads every model file that these objects use, all at the same time.
+    fn read_models(&mut self, objects: impl IntoIterator<Item = &'a Object>) {
+        let files: BTreeSet<&'a str> = objects
+            .into_iter()
             .filter_map(
                 |object| if let Shape::Model { file, .. } = &object.shape { Some(&**file) } else { None },
             )
@@ -468,8 +488,16 @@ impl<'a> Builder<'a> {
         self.contours.get(file)?.get(part.unwrap_or_default())
     }
 
-    fn spawn(&mut self, commands: &mut Commands, store: &mut Store, object: &Object, places: Vec<Place>) {
-        let mut copies = self.copies(commands, object, places);
+    /// Of animals, the first `there` are in the tank already.
+    fn spawn(
+        &mut self,
+        commands: &mut Commands,
+        store: &mut Store,
+        object: &Object,
+        places: Vec<Place>,
+        there: usize,
+    ) {
+        let mut copies = self.copies(commands, object, places, there);
         self.add_model_bodies(object, &mut copies);
         if let Shape::Model { file, animation, .. } = &object.shape {
             let material = object.material.as_ref().map(|name| self.solid(store, name, false));
@@ -656,7 +684,13 @@ impl<'a> Builder<'a> {
             check::all_at_once(now, |(form, place)| form.shells(place)).into_iter().flatten().collect();
     }
 
-    fn copies(&mut self, commands: &mut Commands, object: &Object, places: Vec<Place>) -> Vec<Placed> {
+    fn copies(
+        &mut self,
+        commands: &mut Commands,
+        object: &Object,
+        places: Vec<Place>,
+        there: usize,
+    ) -> Vec<Placed> {
         let index = self.scene.objects.iter().position(|one| std::ptr::eq(one, object)).unwrap_or(0);
         // Objects that share a name count on.
         let before = self.scene.objects[..index].iter().filter(|one| one.name == object.name).count();
@@ -691,7 +725,7 @@ impl<'a> Builder<'a> {
         let mut around =
             Around { physics: &mut self.physics, soil: self.soil.as_ref(), pool: &mut self.pool };
         let mut copies = Vec::new();
-        for (i, Place { at, part, .. }) in places.enumerate() {
+        for (i, Place { at, part, .. }) in places.enumerate().skip(there) {
             let size = match &object.shape {
                 Shape::Model { file, .. } => self
                     .contours
@@ -702,7 +736,7 @@ impl<'a> Builder<'a> {
             };
             let seed = seed.wrapping_add(i as u32 * 977);
             let roamer = Roamer::new(roam, size * at.scale, &mut around, seed).named(&object.name);
-            around.physics.step(1.0 / 60.0);
+            around.physics.step(self.moment);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
             let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
             // It turns to face its way, so only the object's own rotation stays.

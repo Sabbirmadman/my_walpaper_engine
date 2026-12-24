@@ -196,6 +196,10 @@ impl Physics {
         body
     }
 
+    pub fn remove(&mut self, handle: RigidBodyHandle) {
+        self.world.remove_body(handle);
+    }
+
     pub fn body(&self, handle: RigidBodyHandle) -> &RigidBody {
         &self.world.bodies[handle]
     }
