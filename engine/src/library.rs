@@ -1,12 +1,18 @@
 //! Models from files: single pieces of a file for scattering, and the size of
 //! each piece, which is needed before the file has finished loading.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::Arc,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
     camera::{primitives::MeshAabb, visibility::VisibilityRange},
-    gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode},
+    gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode, GltfPrimitive},
     image::ImageType,
     prelude::*,
     world_serialization::WorldInstanceReady,
@@ -17,6 +23,8 @@ use crate::{
     camera::{Eye, Orbit, is_light},
     materials::{SceneLook, SurfaceMaterial},
     shell::{Mask, Sheet},
+    simpler::Alone,
+    sway,
     upscale::Upscale,
 };
 
@@ -420,7 +428,7 @@ fn moved(range: &VisibilityRange, by: f32) -> VisibilityRange {
 }
 
 /// Points of the picture for something one unit large, one unit away.
-fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
+pub fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
     let high = windows.iter().map(Window::physical_height).max().unwrap_or(1080).max(720) as f32;
     high / (2.0 * (orbit.fov().to_radians() / 2.0).tan())
 }
@@ -428,7 +436,7 @@ fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
 /// How far away the versions of something take over from each other. The file
 /// says how much each has lost, so that is where it is too little to be seen.
 /// Without that, it follows from the size.
-fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32, unseen: Unseen) -> Vec<f32> {
+pub fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32, unseen: Unseen) -> Vec<f32> {
     let mut before: f32 = 0.0;
     losses
         .iter()
@@ -447,7 +455,7 @@ fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32, unseen
 /// From where to where one of the versions is drawn. One takes over from the
 /// other at once: a fade draws both, each in half of the points, and where the
 /// camera stands still that would stay to be seen as a pattern of dots.
-fn range(borders: &[f32], level: usize) -> VisibilityRange {
+pub fn range(borders: &[f32], level: usize) -> VisibilityRange {
     let switch = |at: f32| at..at;
     VisibilityRange {
         start_margin: if level == 0 { 0.0..0.0 } else { switch(borders[level - 1]) },
@@ -463,7 +471,7 @@ fn loss(extras: Option<&GltfExtras>) -> Option<f32> {
 }
 
 /// Shows only one of the versions in an animal's file, which all hang on the
-/// same skeleton. A file with a single version stays as it is.
+/// same skeleton. A file with a single version gets simpler ones later.
 #[expect(clippy::too_many_arguments, reason = "each is something Bevy hands in")]
 pub fn layer(
     ready: On<WorldInstanceReady>,
@@ -491,12 +499,20 @@ pub fn layer(
         }
     }
     let last = versions.iter().map(|&(_, level)| level).max().unwrap_or(0);
-    let Some(&(first, _)) = versions.first().filter(|_| last > 0) else { return };
+    let Some(&(first, _)) = versions.first() else { return };
     let scale: f32 = parents
         .iter_ancestors(first)
         .filter_map(|above| places.get(above).ok())
         .map(|place| place.scale.abs().max_element())
         .product();
+    if last == 0 {
+        let model: Arc<[_]> =
+            versions.iter().filter_map(|&(part, _)| Some(drawn.get(part).ok()?.0.clone())).collect();
+        for (part, _) in versions {
+            commands.entity(part).insert(Alone { model: model.clone(), scale });
+        }
+        return;
+    }
     let size = low.distance(high) * scale;
     let borders = borders(&losses[..last], size, scale, sharpness(&orbit, &windows), *unseen);
     for (part, level) in versions {
@@ -515,7 +531,11 @@ fn fill(
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut look: ResMut<SceneLook>,
     (orbit, windows, unseen): (Res<Orbit>, Query<&Window>, Res<Unseen>),
+    (mut shapes, mut hung): (ResMut<Assets<Mesh>>, Local<HashSet<AssetId<Mesh>>>),
 ) {
+    if !waiting.is_empty() {
+        hung.retain(|id| shapes.contains(*id));
+    }
     for (entity, part) in &waiting {
         let Some(file) = files.get(&part.file) else { continue };
         commands.entity(entity).remove::<Part>();
@@ -529,9 +549,29 @@ fn fill(
         let losses: Vec<_> = versions.iter().skip(1).map(|(node, _)| loss(node.extras.as_ref())).collect();
         let borders = borders(&losses, part.size, part.scale, sharpness(&orbit, &windows), *unseen);
         let last = versions.len().saturating_sub(1);
+        let whole = versions.first().filter(|_| last == 0);
+        let whole: Option<Arc<[_]>> =
+            whole.map(|(_, mesh)| mesh.primitives.iter().map(|part| part.mesh.clone()).collect());
         for (level, (node, mesh)) in versions.into_iter().enumerate() {
             let range = range(&borders, level);
-            for primitive in &mesh.primitives {
+            let is_cut_out = |part: &GltfPrimitive| {
+                let own = part.material.as_ref().and_then(|own| materials.get(own));
+                own.is_some_and(|own| matches!(own.alpha_mode, AlphaMode::Mask(_)))
+            };
+            // The first part of a plant is its wood, unless it is cut out, and all
+            // others grow on it. One part with nothing cut out is no plant, but a
+            // stone. `pieces` tells trees in the same way.
+            let is_plant = part.material.is_none()
+                && (mesh.primitives.len() > 1 || mesh.primitives.iter().any(is_cut_out));
+            let wood = mesh.primitives.first().filter(|first| is_plant && !is_cut_out(first));
+            for (number, primitive) in mesh.primitives.iter().enumerate() {
+                let is_leaves = is_plant && (number > 0 || wood.is_none());
+                if is_leaves && hung.insert(primitive.mesh.id()) {
+                    let wood = wood.and_then(|wood| shapes.get(&wood.mesh)).cloned();
+                    if let Some(mut leaves) = shapes.get_mut(&primitive.mesh) {
+                        sway::hang(&mut leaves, wood.as_ref());
+                    }
+                }
                 let own = primitive.material.as_ref();
                 let surface = match (&part.material, own.and_then(|own| materials.get(own))) {
                     (Some(chosen), _) => chosen.clone(),
@@ -539,6 +579,7 @@ fn fill(
                         let id = own.map(|own| own.id()).unwrap_or_default();
                         look.surface(
                             id,
+                            is_leaves,
                             || bevy::pbr::gltf::standard_material_from_gltf_material(material),
                             &mut surfaces,
                         )
@@ -551,7 +592,10 @@ fn fill(
                     MeshMaterial3d(surface),
                     node.transform,
                 ));
-                if last > 0 {
+                if let Some(model) = &whole {
+                    let scale = part.scale * node.transform.scale.abs().max_element();
+                    made.insert(Alone { model: model.clone(), scale });
+                } else {
                     made.insert(range.clone());
                 }
             }
@@ -601,5 +645,35 @@ mod tests {
     #[test]
     fn a_name_says_which_version_it_is() {
         assert_eq!(["fish study", "fish study-1", "frog-2", "wing-7"].map(level_of), [0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn only_a_model_without_versions_of_its_own_gets_more() {
+        for (names, alone) in [(&["body"][..], 1), (&["body", "body-1", "body-2"][..], 0)] {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                bevy::world_serialization::WorldSerializationPlugin,
+            ));
+            app.init_asset::<Mesh>().init_resource::<Orbit>().init_resource::<Unseen>();
+            app.register_type::<(Name, Transform, Mesh3d, ChildOf, Children)>();
+            let ball = app.world_mut().resource_mut::<Assets<Mesh>>().add(Sphere::new(1.0));
+            let mut model = World::new();
+            for &name in names {
+                let node = model.spawn((Name::new(name), Transform::default())).id();
+                model.spawn((ChildOf(node), Transform::default(), Mesh3d(ball.clone())));
+            }
+            let model = app.world_mut().resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(model));
+            app.world_mut().spawn(WorldAssetRoot(model)).observe(layer);
+            for _ in 0..5 {
+                app.update();
+            }
+            let count = |app: &mut App| app.world_mut().query::<&Mesh3d>().iter(app.world()).count();
+            assert_eq!(count(&mut app), names.len());
+            assert_eq!(app.world_mut().query::<&Alone>().iter(app.world()).count(), alone);
+            let ranges = app.world_mut().query::<&VisibilityRange>().iter(app.world()).count();
+            assert_eq!(ranges, if alone == 1 { 0 } else { names.len() });
+        }
     }
 }

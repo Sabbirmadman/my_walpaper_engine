@@ -9,6 +9,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { openAssets } from "./assets.mjs";
+import { createDesktop } from "./desktop.mjs";
 import { createEngine } from "./engine.mjs";
 import { createFiles } from "./files.mjs";
 import { addressFile } from "./home.mjs";
@@ -27,14 +28,20 @@ const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 const LATE = 8;
 /** How the engine can draw. The first is used until one is chosen. */
 const QUALITIES = ["normal", "light"];
+/** The most pictures a second until some are chosen, and what the engine can do. */
+const USUAL_FPS = 24;
+const isFps = (number) => Number.isInteger(number) && number >= 5 && number <= 120;
 /** What assistants did last, for the page. */
 const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
 const MORE_COMING = 60_000;
+/** What the page may tell the engine by itself. The keys are those of someone in the tank. */
+const INPUT = /^((drag|pan|zoom|reset|pick|follow|turn|enter|leave)( -?[\d.e+-]+){0,2}|keys( (w|a|s|d|shift|space|c)){0,7})$/;
 const PAGE = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
   "/page.js": ["page.js", "text/javascript; charset=utf-8"],
+  "/walk.js": ["walk.js", "text/javascript; charset=utf-8"],
 };
 
 /** Whose models are in the wallpapers. Their licences ask for it to be shown. */
@@ -84,15 +91,18 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const viewers = new Set();
   const listeners = new Set();
-  // `opening` lasts until the first picture of the wallpaper that was picked, and
-  // `changing` says what is being done until the picture shows it.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0 };
+  // `inside` is true while the person walks around in the tank, and `nowhere` if
+  // there is no place in it for that. `opening` lasts until the first picture of
+  // the wallpaper that was picked, and `changing` says what is being done until
+  // the picture shows it.
+  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
   let editing = false;
   // For the whole app, not for one wallpaper.
   let quality = QUALITIES.find((one) => one === wallpapers.setting("quality")) ?? QUALITIES[0];
+  let fps = [Number(wallpapers.setting("fps"))].find(isFps) ?? USUAL_FPS;
   let told = "";
   let late = 0;
   let lastPicture = null;
@@ -120,7 +130,7 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const news = () => {
     const wallpaper = about();
-    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, tools, work: working(), wallpaper })}\n\n`;
+    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, fps, tools, work: working(), desktop: desktop.about(), wallpaper })}\n\n`;
   };
   let closed = false;
   const tell = () => {
@@ -130,7 +140,8 @@ export function createApp({ root, port = 0, developing = false }) {
     for (const listener of listeners) listener.write(message);
   };
   function report(status, detail = "") {
-    state = { ...state, status, detail };
+    // Only a new engine says that it runs, and nobody is in its tank yet.
+    state = { ...state, status, detail, inside: state.inside && status !== "running" };
     tell();
   }
   function working() {
@@ -175,20 +186,25 @@ export function createApp({ root, port = 0, developing = false }) {
 
   // --- The open wallpaper ---
 
+  /** The open scene as it is drawn, without what is switched off. */
+  function withoutHidden() {
+    try {
+      scene = JSON.parse(text);
+      return JSON.stringify(without(scene, wallpapers.one(file)?.hidden));
+    } catch {
+      return text; // The engine says what is wrong with it.
+    }
+  }
+
   /** Writes what the engine is to draw, which notices by itself. `changing` says on the page what is done. */
   function present(changing = "Changing the scene") {
     text = readFileSync(path.join(scenes, file), "utf8");
-    let drawn = text;
-    try {
-      scene = JSON.parse(text);
-      drawn = JSON.stringify(without(scene, wallpapers.one(file)?.hidden));
-    } catch {
-      // The engine says what is wrong with it.
-    }
+    const drawn = withoutHidden();
     // In one go, so that it never reads half a file.
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
     engine.command("look");
+    if (desktop.shows(file)) desktop.update(file, drawn);
     settled = false;
     late = 0;
     state = { ...state, changing, build: null, check: null };
@@ -221,14 +237,22 @@ export function createApp({ root, port = 0, developing = false }) {
     waiting = setTimeout(look, 120);
   });
 
-  // --- The engine ---
+  // --- The desktop and the engine ---
+
+  /** How pictures are drawn, here and on the desktop. */
+  const drawnAs = () => `quality ${quality}\nfps ${fps}`;
+  const desktop = createDesktop({ root, folder, settings: wallpapers, engine: () => engine.binary(), drawn: drawnAs, changed: () => tell() });
+  desktop.begin();
 
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
-    first: () => `quality ${quality}`,
+    first: drawnAs,
     report(status, detail) {
-      if (status === "running") useTools(true); // It may be a new engine.
+      if (status === "running") {
+        useTools(true); // It may be a new engine.
+        desktop.askScreens();
+      }
       report(status, detail);
     },
     build(step) {
@@ -239,6 +263,10 @@ export function createApp({ root, port = 0, developing = false }) {
     },
     check({ count, things, problems }) {
       state = { ...state, check: { count, things, problems: problems.slice(0, 40) } };
+      tell();
+    },
+    inside(where) {
+      state = { ...state, inside: where === "true", nowhere: where === "nowhere" };
       tell();
     },
     note(kind, text) {
@@ -366,12 +394,26 @@ export function createApp({ root, port = 0, developing = false }) {
       quality = name;
       wallpapers.set("quality", name);
       command(`quality ${name}`);
+      desktop.redraw();
+    },
+    "/fps": ({ number }) => {
+      if (!isFps(number)) throw new Error("The pictures a second have to be a whole number from 5 to 120.");
+      fps = number;
+      wallpapers.set("fps", String(number));
+      command(`fps ${number}`);
+      desktop.redraw();
+    },
+    "/desktop": async ({ on, ...wanted }) => {
+      if (on === true) await desktop.put(known(file), withoutHidden());
+      else if (on === false) await desktop.takeAway();
+      else await desktop.choose(wanted);
     },
     "/check": () => command("check json"),
     "/replay": () => command("build again"),
     "/input": ({ lines }) => {
       if (!Array.isArray(lines)) throw new Error("Nothing to do.");
-      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick|follow)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
+      if (lines.includes("enter")) state = { ...state, nowhere: false }; // It may go well this time.
+      for (const line of lines.slice(0, 8)) if (INPUT.test(line)) command(line);
     },
     "/file/remove": async ({ path: name }) => {
       // The same rules as for an assistant: what is used stays.
@@ -495,6 +537,7 @@ export function createApp({ root, port = 0, developing = false }) {
     clearTimeout(waiting);
     clearTimeout(making);
     studio.close();
+    desktop.close();
     engine.close();
     rmSync(shown, { force: true });
     // Another copy may have been opened since.

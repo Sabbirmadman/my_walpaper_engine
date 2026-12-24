@@ -207,6 +207,11 @@ impl Soil {
         sum
     }
 
+    /// How far from a surface the distance is still right.
+    pub fn knows(&self) -> f32 {
+        FAR * self.cell
+    }
+
     /// Distance to the nearest surface, below zero inside the soil.
     pub fn distance(&self, at: Vec3) -> f32 {
         self.blend(at, |sample| self.field[self.index(sample)])

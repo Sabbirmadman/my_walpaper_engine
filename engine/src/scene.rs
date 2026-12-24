@@ -28,6 +28,12 @@ pub struct Scene {
     /// How strongly everything is pulled down, in units per second squared.
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// How tall someone is who walks around in it.
+    #[serde(default = "default_person")]
+    pub person: f32,
+    /// How strongly the air moves the leaves. 1 is a gentle breeze, 0 is none.
+    #[serde(default = "default_breeze")]
+    pub breeze: f32,
     /// How many seconds a day in the life of its animals and plants lasts.
     #[serde(default = "default_day")]
     pub day: f32,
@@ -472,6 +478,10 @@ pub struct Roam {
     /// Catches other animals that have settled near it.
     #[serde(default)]
     pub hunt: Option<Hunt>,
+    /// Goes up trunks, stones and glass now and then. Only for what walks or
+    /// leaps, and only with `feet` do its feet find holds there.
+    #[serde(default)]
+    pub climb: Option<Climbs>,
     /// Lives: eats, grows old, dies, and others are born.
     #[serde(default)]
     pub life: Option<Life>,
@@ -536,6 +546,29 @@ impl Object {
             life.most.unwrap_or(twice).max(count)
         })
     }
+}
+
+/// How an animal climbs. Steep sides are found by themselves.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Climbs {
+    /// How often it goes up something near instead of along the ground, from 0
+    /// to 1.
+    #[serde(default = "default_often")]
+    pub often: f32,
+    /// Distance each second.
+    #[serde(default)]
+    pub speed: Option<f32>,
+    /// Name of the animation, if it isn't the one for creeping or moving.
+    #[serde(default)]
+    pub animation: Option<String>,
+    /// How far one round of that goes, in lengths of its body.
+    #[serde(default)]
+    pub stride: Option<f32>,
+}
+
+fn default_often() -> f32 {
+    0.3
 }
 
 impl Roam {
@@ -967,6 +1000,9 @@ fn default_lasts() -> f32 {
 fn default_gravity() -> f32 {
     30.0
 }
+fn default_person() -> f32 {
+    0.7
+}
 fn default_roots() -> u32 {
     6
 }
@@ -982,6 +1018,10 @@ fn default_clear_ground() -> f32 {
 fn default_sight() -> f32 {
     1.8
 }
+fn default_breeze() -> f32 {
+    1.0
+}
+
 fn default_day() -> f32 {
     3600.0
 }
@@ -1342,8 +1382,9 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
         let files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()).collect();
         assert!(files.len() >= 2);
-        for file in files {
-            if let Err(error) = Scene::load(&file) {
+        // Beside them lies what was put into the sandbox.
+        for file in files.iter().filter(|file| file.extension().is_some_and(|kind| kind == "json")) {
+            if let Err(error) = Scene::load(file) {
                 panic!("{}: {error}", file.display());
             }
         }

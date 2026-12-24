@@ -4,7 +4,9 @@
 //! a JPEG. Input comes back on standard input, one command per line:
 //! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. `quality light`
 //! draws a smaller picture, which is less work, and `quality normal` the usual
-//! one. With `TERRARIUM_QUALITY=light` it starts with the light one.
+//! one. With `TERRARIUM_QUALITY=light` it starts with the light one. `fps 30` makes
+//! so many pictures a second at most, from 5 to 120, and `TERRARIUM_FPS=30` does
+//! so from the start, also in a window.
 //!
 //! For making scenes: `check` looks for things that clip or float and says so in
 //! lines that start with `@check` (as one line of JSON with `check json`).
@@ -14,6 +16,12 @@
 //! `outline off` draw a line around everything. With `build on` whatever is new
 //! in a scene file is shown while it gets its place, with a line `@build {...}`
 //! for each object, and `build again` shows the whole scene that way.
+//!
+//! `enter` puts someone small into the tank and shows what they see, and `leave`
+//! takes them out. `keys w a s d shift space c` names all keys that are held at
+//! the moment (none lets go of all), and `turn RIGHT DOWN` turns the head, in
+//! radians. `@inside true` and `@inside false` say when they are in or out, and
+//! `@inside nowhere` that no place is dry and open enough.
 //!
 //! Notes about the scene file go to standard error as `@scene NAME` or
 //! `@problem WHAT`, and what the app uses as `@usage {...}`.
@@ -49,7 +57,7 @@ use bevy::{
     },
     time::TimeSystems,
 };
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use wgpu::SubmissionIndex;
 
 use crate::{
@@ -59,6 +67,7 @@ use crate::{
     follow::Follow,
     life::Clock,
     pace::Pace,
+    player::{Player, Wish},
     times, usage,
     world::SceneFile,
 };
@@ -166,8 +175,11 @@ fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
         std::thread::spawn(move || {
             for frame in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
-                let result =
-                    Encoder::new(&mut jpeg, 94).encode(&frame, size.x as u16, size.y as u16, ColorType::Rgba);
+                let mut encoder = Encoder::new(&mut jpeg, 94);
+                // Colour at half the fineness, as in films. Nobody sees it, and
+                // it takes a third less time.
+                encoder.set_sampling_factor(SamplingFactor::F_2_2);
+                let result = encoder.encode(&frame, size.x as u16, size.y as u16, ColorType::Rgba);
                 if result.is_err() || done.send(jpeg).is_err() {
                     std::process::exit(0);
                 }
@@ -208,7 +220,7 @@ fn rest(mut input: ResMut<Input>, pace: Res<Pace>, mut last: Local<Option<Instan
     let before = last.unwrap_or(now);
     let due = before + pace.wait();
     // Someone who turns the view sends more than there are pictures.
-    let soon = before + pace.wait().min(Pace::least());
+    let soon = before + pace.wait().min(pace.least());
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
     loop {
@@ -237,6 +249,7 @@ fn obey(
     mut checks: ResMut<Checks>,
     (mut editor, mut follow): (ResMut<Editor>, ResMut<Follow>),
     (mut clock, mut time): (ResMut<Clock>, ResMut<Time<Virtual>>),
+    mut player: ResMut<Player>,
     camera: Single<Entity, With<Eye>>,
     mut to: Commands,
 ) {
@@ -244,7 +257,7 @@ fn obey(
     let Ok(commands) = commands.get_mut() else { return };
     waiting.extend(commands.try_iter());
     if !waiting.is_empty() {
-        pace.touch();
+        pace.wake();
     }
     for line in waiting.drain(..) {
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
@@ -269,6 +282,11 @@ fn obey(
             "quality" if rest == "light" || rest == "normal" => {
                 to.entity(*camera).insert(quality(rest == "light"));
             }
+            "fps" => {
+                if let Err(problem) = pace.choose(rest) {
+                    eprintln!("{problem}");
+                }
+            }
             "open" => file.open(PathBuf::from(rest)),
             "check" => {
                 checks.say = Some(if rest == "json" { Say::Json } else { Say::Text });
@@ -288,6 +306,16 @@ fn obey(
                 // Only the marks go away.
                 _ => editor.let_go(),
             },
+            // Someone small goes into the tank, and out of it again.
+            "enter" => player.enter(),
+            "leave" => player.leave(),
+            // Every key that is held now, such as `keys w shift`.
+            "keys" => player.wish = Wish::of(rest),
+            "turn" => {
+                if let (Some(right), Some(down)) = (numbers.next(), numbers.next()) {
+                    player.look(right, down);
+                }
+            }
             // Everything stands still at 0. Otherwise only life goes faster:
             // whatever moves does so as fast as ever.
             "time" => match numbers.next() {

@@ -25,8 +25,10 @@ card named in the file; on another one, compare before and after instead.
 ## Rules that keep it light
 
 - **Draw only what changed.** `pace.rs` decides how often a picture is made:
-  never more than 24 a second for now, and one a second when nothing moves. Do
-  not write to a `Transform` that stays the same, or a still tank never rests.
+  so many a second as people choose on the page (`fps 30`, or `TERRARIUM_FPS=30`
+  from the start), 24 if they don't, one a second when nothing moves, and none
+  while nobody can see the wallpaper. Do not
+  write to a `Transform` that stays the same, or a still tank never rests.
 - **Work out once what stays the same.** `ambient.rs` blurs the sky once per
   scene instead of in every picture.
 - **Share work between pictures.** `shade.rs` lets the lamps take turns drawing
@@ -141,6 +143,26 @@ difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
 it and without the ants, and that much from one run to the next. All animals
 together think for 0.1 ms.
 
+Legs that feel for the real ground (`legs.rs`) and animals that climb, in the
+forest: 10.5 ms of the card for a picture before and 10.6 after, 6.4 and 5.9 % of
+the processor. That is no difference. What keeps it cheap:
+
+- A foot that carries weight keeps its place and doesn't look for a new one.
+- Feet ask the physics, which knows the stones already, and `soil.rs`, which is a
+  grid. Nothing looks through the triangles of a model.
+
+`TERRARIUM_FEET=FILE` says how well they stand: how far each foot is from what is
+under it, and how deep anything is inside something else.
+
+Leaves that move (`sway.rs`, `bend.wesl`), in the forest, two runs each in turns: 7.3 and
+7.2 ms of the card for a picture before, 7.9 and 7.7 after. The processor showed no
+clear difference. It is the card that bends each leaf, so nothing is sent for a leaf:
+only one short list for all of them, with the breeze, at most 24 animals that are
+among leaves, and at most 48 pushes. Where each leaf is held is worked out once for
+a model, while the scene opens: 0.2 s for all 174 meshes of the forest, 0.05 of them
+for the old tree. A picture also needs to know where a leaf was in the last one, or
+`upscale.rs` would smear it, so the breeze is worked out twice.
+
 What life, ways and following cost together, on the M5 at 1920x1080, against
 af2f51a, which had none of them. Times are the processor's, in ms for a picture
 while someone only looks:
@@ -197,6 +219,120 @@ half a minute before each run: without that, the old version came to only 18.
 - Tried, and worse: sending single stones to sleep in a pile that is awake. Rapier
   then forgets what they touch, and they sank into each other and burst apart.
 
+### How many pictures a second
+
+The forest at 1920x1080 as the live view shows it, on a Radeon RX 7600, with
+another live view open. Each number was measured twice for ten seconds, in the
+order 15, 24, 30, 60, 60, 30, 24, 15, counting the pictures that really came:
+
+| Chosen | Came | Of the processor | Of the card |
+|---|---|---|---|
+| 15 | 15.0 and 15.1 | 3.8 and 4.2 % | 33 % |
+| 24 | 24.0 and 23.9 | 4.5 and 5.4 % | 46 % |
+| 30 | 30.0 and 30.1 | 6.4 and 6.0 % | 55 % |
+| 60 | 60.0 and 60.1 | 11.3 and 10.9 % | 68 % |
+
+- The desert jar gives one picture a second with each of them, as nothing moves.
+- The forest reaches 60 only when nothing else needs the computer. While other
+  sessions built, it was 41 to 56. The page offers no more than that.
+- A stone falls equally fast at 15, 24, 30, 60 and 120, and lands on a thin
+  ground (a test in `nature.rs`). Water, animals and physics take small steps of
+  their own, up to six in a picture. Floating leaves lost time below 20 pictures
+  a second, now they don't.
+- Pictures come evenly on average, but some a little late and the next one soon
+  after: at 24, one gap in twenty is about 80 ms instead of 42.
+
+### What the processor does for a picture
+
+The forest with 62 animals at 1920x1080, 24 pictures a second, on an i5-11500 with 12
+threads, in ms of one thread, all threads together. A build with Bevy's `trace`
+counted each step by the thread's own cycles, over 720 pictures. Other programs
+running make the same work up to a fifth dearer, so take these as sizes.
+
+| Step | ms |
+|---|---|
+| Feet on the real ground (`legs.rs`), with about 4500 rays | 10.7 |
+| Lists of what to draw, for the camera and each lamp's shadows | 6.1 |
+| Handing the work to the card | 5.5 |
+| Physics, without the feet's rays | 5.3 |
+| Running Bevy's steps one after another | 3.6 |
+| Playing the animations: 2967 bones | 3.1 |
+| Placing all 7482 parts | 3.0 |
+| Animals: deciding and walking | 2.2 |
+| Preparing lamps, materials and the rest | 2.0 |
+| Drawing steps: solid, glass, glow, scaling | 1.8 |
+| Finding what is in view | 1.6 |
+| Water | 0.8 |
+| Skins and the rest | 0.9 |
+| **What a wallpaper needs** | **about 47** |
+| Only for the live view: copying and packing | 25.6 |
+
+Threads that wake up and wait add some more. It was up to 17 ms in that build, but
+part of that is the counting itself.
+
+The feet were measured again in the ordinary build, as counting each ray makes
+rays look twice as dear: 7.5 to 16.8 ms, all on the main thread. Before they felt
+for the ground, animals sent about 500 rays a picture, and `stand` took 0.2 ms.
+The share of the whole computer, as in the comparison further up, swings by more
+than that between two looks, so it cannot show it.
+
+What to do first:
+
+1. Fewer rays for feet. Nobody sees where an ant's foot stands, and an animal that
+   rests needs none.
+2. Fewer lists: each lamp with shadows adds its own.
+3. Bones of small animals in every second picture only.
+4. Let piles of stones sleep (see above); up to 120 were awake under water, though
+   nothing touched them at that moment.
+
+### Walking around in it
+
+While someone walks in the tank, there are at least 60 pictures a second (`pace.rs`),
+whatever was chosen for watching, because the view has to follow the hand. In the
+forest it kept 59. From turning the head to the picture that shows it, about 70 ms
+pass before the page gets it. On the page itself it is about 105 ms (86 to 130), which is
+more than a hand forgives; the engine's own window would save the way there.
+
+Going in looks for the place with the best view. Looking 96 ways from each of the
+60 nearest places held the picture up for 0.2 to 0.9 s. Now 24 places that are
+apart from each other are compared, 48 ways each, and it takes about 0.1 s.
+
+### What the live view costs on top
+
+The live view packs each picture as a JPEG, which a wallpaper never does. Colour
+at half the fineness, as in films, brought that from 30.3 to 18.8 ms of one core
+for a picture of the forest, and from 600 to 447 KB. Enlarged beside each other
+they look the same.
+
+### As wallpaper
+
+`wallpaper.rs` draws straight into a window behind the icons, so nothing is copied or
+packed. The forest on the whole screen, 2560x1440, normal quality, 24 pictures a
+second, with other sessions building, on the i5-11500 and the RX 7600. The processor
+time is counted by its own cycles, of all threads together:
+
+| | Processor, ms a second | Of the whole processor | Card |
+|---|---|---|---|
+| Drawing | 1350 to 1440, so 56 to 60 a picture | 11 to 12 % | 35 % |
+| Drawing the desert jar, two pictures a second | 33 | 0.3 % | not measured |
+| At rest, both tanks | 1.9 to 2.4 | 0.02 % | 0 % |
+
+- It rests while windows cover its screen, in full screen, while the computer is
+  locked and, if wanted, on battery. Then no picture is drawn at all. It keeps its
+  1.6 GB of memory (0.6 to 0.9 in the jar), so that it is there again at once.
+- Late pictures are fewer than in the live view, where one gap in twenty is about
+  80 ms. With the screen locked, 95 of 100 gaps were at most 50 ms and the longest 68.
+  With windows in front and the computer in use it was about 60 and 98 ms.
+- **A driver that never sleeps.** At first a thread of AMD's Vulkan driver used up to a
+  whole core at rest. That happened whenever the last picture came right after the
+  window was shown, and never after some seconds of drawing. So it draws for four
+  seconds after it was put somewhere, also when nobody sees it. What did not help:
+  other ways to hand over pictures (mailbox, immediate), giving the window's pictures
+  back (worse), hiding the window, Windows' settings for programs that rest, and
+  one picture a second.
+- Count cycles when measuring something that wakes up often (`QueryThreadCycleTime`).
+  The processor time that Windows shows said 0.3 of a core where it was a whole one.
+
 ### How long a change takes
 
 In the forest, in seconds, with other tanks open. Before all this, each of them
@@ -229,10 +365,81 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   leaves: no difference.
 - **A ground that leaves out what moss covers,** and patterns that hardly show: no
   difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+- **Fewer and larger drops** in light quality, with the same water: half as many
+  saved 0.16 ms of 7, no more than the times vary by. A quarter as many saved 0.3,
+  and the fall looked streaky. The pool itself hardly costs anything (0.1 ms), so
+  a coarser one is not worth it either.
 - **Leaving out the finest level of the surface pictures** in light quality: it
   would free 89 of 130 MB in the forest, but the card's memory went from 802 to
   797 MB and the time stayed the same. The pictures would also have to be read
   again at each change.
+
+- **Bevy's steps on one thread instead of six:** 40.9 and 41.7 ms a picture, in turns
+  within one run. No difference.
+- **Two threads instead of six for Bevy's steps**, as those that place parts spin
+  while they wait: 12 to 20 % less in three comparisons, but more in others, and
+  once only 20 pictures a second. Not clear, so it stays six. Try it again on a
+  computer that does nothing else.
+- **Drawing without lists made by the card** (`NoIndirectDrawing`): runs, but was not
+  measured well enough to say. Changing it in a running tank hangs.
+
+### Models without simpler versions
+
+`simpler.rs` makes them for any model that brings none, with the library meshopt:
+up to four, with about 40, 15, 6 and 2.5 % of the triangles. They use the points of
+the full model, so skin, joints and picture stay as they are. How far each is off
+is measured on its surface, and says when it takes over, as for ours. A version that
+is off by more than 6 % of the model's size is left out, and parts of fewer than 400
+triangles stay as they are. Physics and the checks only ever use the full model.
+
+One thread makes them while the full model is shown: 0.5 to 1.4 s for a dinosaur,
+17 s for all 17 in the valley. They are kept in `cache` (0.8 MB for the 17), and
+read in 1 to 8 ms the next time. The valley went from 708,000 to 619,000 triangles,
+and in light quality from 571,000 to 395,000. In normal quality that saved about
+0.4 ms of 20, which is hardly more than the times vary by.
+
+They change over later than ours, as they are more careful: with only them, the
+forest had about 1,400,000 triangles instead of 728,000. So versions made by hand
+are still worth it for what stands in a scene hundreds of times.
+
+Leaves with a front and a back in one place shrank away at first, because there is
+no edge between the two. Now only the front is made simpler, and the back follows.
+
+### What each kind of thing costs
+
+In the forest at 1920x1080, of 10.4 ms, by leaving one kind out at a time:
+
+| Left out | Saves, in ms |
+|---|---|
+| Moss (189,000 triangles) | 2.5 |
+| All animals | 1.8 |
+| Water plants, vines, ferns, grass and clover | 0.5 |
+| Pebbles, rocks and wood | 0.5 |
+| The six kinds of flowers together | 0.3 |
+
+In light quality moss still takes 2.2 ms, the fog machine 0.6 and the old tree
+nothing that can be measured. So lighter flowers would hardly help, and lighter moss
+would. It needs no new model: when its simpler versions took over at half the
+distance, it had 102,000 triangles and the picture took 0.9 ms less of 7.4 in normal
+quality, with no difference to be seen, even close up. That is tried, not built in.
+
+### What the water costs
+
+In the forest at 1920x1080 in normal quality, with as much time between two pictures
+as in the live view (1/24 s). One part was left out for a second, then none, and so
+on, 14 times each. The user's live view was running, and the card's changing speed was
+taken out with the time for ssao, which has nothing to do with water. Everything
+together took 8.8 ms, 2.8 of them for water.
+
+| Left out | Saves, in ms | Where |
+|---|---|---|
+| Drops and bubbles: moving and drawing them | 2.0 | tide 1.1, see-through things 0.5, the rest elsewhere |
+| Flowing water (then nothing falls either, so fewer drops are seen) | 0.95 | tide 0.55, see-through things 0.4 |
+| Drawing the surface | 0.85 | of which mirroring 0.3 and looking through 0.15 |
+| Drawing the fog (it is still moved, together with the drops) | nothing | |
+| All of the water | 2.8 | |
+
+On the processor all of it takes 0.8 of 47 ms, half of that for `relief.rs`.
 
 ### Smooth edges on what moves
 
@@ -253,7 +460,11 @@ of the pictures, and draw at 3840x2160, where shaders weigh more.
 
 ## What is hidden
 
-- Things outside the picture are skipped.
+- Things outside the picture are skipped. A lamp still draws the shadows of all it
+  shines on. With the whole forest in view, all of them can reach the picture. Close
+  up, only about half do (600,000 to 860,000 of 1,300,000 to 1,500,000 triangles for
+  each lamp). Leaving the others out saved 0.3 to 0.8 ms of 10, and nothing in the
+  usual view, so it is not built.
 - A first quick pass notes only how far away everything is. After it, a point
   that is hidden behind another, like a trunk's foot inside a rock, is not
   coloured, and colouring is the dear part.
@@ -275,6 +486,9 @@ minutes, and about 2 ms at most for one trip (M5).
   a capsule (0.3 µs). So ask with capsules, never with balls.
 - A long body also feels out the ground under its nose and tail, three to four
   rays a step, to lie along it. Level, it stuck its nose into every bank.
+- Frogs that walk search the same way, and only leap where that finds none. In the
+  forest nothing changed that can be measured: 10.8 ms of the card before and after,
+  4.3 and 4.2 % of the processor.
 - Nothing is kept between trips. That would have to follow what is dug and
   pushed, for almost no gain.
 - Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`

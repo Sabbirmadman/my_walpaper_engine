@@ -8,6 +8,7 @@ use bevy::{
 use crate::{
     materials::{SurfaceMaterial, WaterMaterial},
     physics::{Loose, Physics},
+    player::Player,
     relief::Relief,
     roam::{Around, Roamer},
     soil::Soil,
@@ -73,7 +74,7 @@ impl Afloat {
 /// Leaves and flowers go up and down with the water, lean with its waves, and
 /// drift until the stem holds them.
 fn ride(time: Res<Time>, pool: Res<Pool>, mut all: Query<(&mut Transform, &mut Afloat)>) {
-    let seconds = time.delta_secs().min(0.05);
+    let seconds = time.delta_secs().min(0.1);
     if seconds <= 0.0 {
         return;
     }
@@ -154,6 +155,7 @@ pub fn live(
     mut pool: ResMut<Pool>,
     mut roamers: Query<(&mut Transform, &mut Roamer)>,
     mut loose: Query<(&mut Transform, &Loose), Without<Roamer>>,
+    player: Option<ResMut<Player>>,
     mut checked: Local<f32>,
 ) {
     let seconds = time.delta_secs().min(0.1);
@@ -164,6 +166,7 @@ pub fn live(
     times::part("water", || pool.step(seconds, soil));
     let Some(mut physics) = physics else { return };
     let physics = &mut *physics;
+    let mut player = player;
     let steps = (seconds * 60.0).round().clamp(1.0, 6.0);
     let part = seconds / steps;
     for _ in 0..steps as u32 {
@@ -176,7 +179,13 @@ pub fn live(
         for (_, stone) in &loose {
             float(around.physics, around.pool, stone);
         }
+        if let Some(player) = &mut player {
+            player.act(physics, &mut pool, part);
+        }
         times::part("physics", || physics.step(part));
+        if let Some(player) = &mut player {
+            player.stay_above(physics, soil);
+        }
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
             if let Some(soil) = soil {
@@ -311,6 +320,8 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use rapier3d::prelude::RigidBodyHandle;
 
     use super::*;
@@ -416,5 +427,35 @@ mod tests {
             !is_carried(&pool, &stone, at.with_y(3.0), 0.01 * 0.6 * 30.0, 30.0),
             "there is no water there"
         );
+    }
+
+    #[test]
+    fn a_stone_falls_as_fast_however_many_pictures_there_are() {
+        let after = |pictures: u32, seconds: f32| {
+            let mut physics = Physics::new(9.81);
+            // As thin as the ground of a small tank, and it falls from high up.
+            physics.add_box(Transform::from_xyz(0.0, -0.02, 0.0), Vec3::new(2.0, 0.02, 2.0));
+            let corners: Vec<_> = (0..8)
+                .map(|i| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32) * 0.06 - 0.03)
+                .collect();
+            let body = physics.add_loose(&corners, Transform::from_xyz(0.0, 3.0, 0.0), 2.5).unwrap();
+            let mut app = App::new();
+            app.insert_resource(physics).init_resource::<Pool>().init_resource::<Time>();
+            app.add_systems(Update, live);
+            let stone =
+                app.world_mut().spawn((Transform::default(), Loose { body, volume: 0.06_f32.powi(3) })).id();
+            for _ in 0..(seconds * pictures as f32).round() as u32 {
+                let step = Duration::from_secs_f64(1.0 / f64::from(pictures));
+                app.world_mut().resource_mut::<Time>().advance_by(step);
+                app.update();
+            }
+            app.world().get::<Transform>(stone).unwrap().translation.y
+        };
+        for pictures in [15, 24, 30, 60, 120] {
+            let falling = after(pictures, 2.0 / 3.0);
+            assert!((falling - after(60, 2.0 / 3.0)).abs() < 0.06, "at {falling} with {pictures}");
+            let lies = after(pictures, 3.0);
+            assert!((lies - 0.03).abs() < 0.01, "ends at {lies} with {pictures}");
+        }
     }
 }

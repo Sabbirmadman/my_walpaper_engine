@@ -48,7 +48,8 @@ trunk, tall horsetails, fiddleheads, driftwood and a red fern. `scripts/nests.py
    Without them it looks like plastic, so never drop them.
 8. **Green:** set `Picture.green` near the plants that are there, about RGB 80, 118, 42. A brighter green looks like a cartoon.
 9. **Simpler copies** for further away (`a-1`, `a-2`) are made by the same function with fewer leaves and steps. Each carries a
-   `loss`, from which the engine works out when to change over.
+   `loss`, from which the engine works out when to change over. A model without them gets some from the engine by itself, but
+   those change over later, so make them for what stands in a scene many times.
 
 ## So that the leaves move and the trunk holds
 

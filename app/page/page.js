@@ -126,7 +126,7 @@ let takingFor = "";
 function takePicture() {
   const { wallpaper, opening, status, problem, tools, build } = state;
   const clean = !picked && !build && !state.changing && !(mode === "edit" && (tools.grid || tools.outline));
-  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && status === "running" && stream;
+  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && !state.inside && status === "running" && stream;
   const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
   if (which === takingFor) return;
   takingFor = which;
@@ -412,6 +412,49 @@ function showThings() {
   if (focused) byId("groups").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 
+/** Why the wallpaper on the desktop draws nothing right now. */
+const RESTS = {
+  covered: "It rests while other windows cover it.",
+  "full screen": "It rests while something runs in full screen.",
+  locked: "It rests while the computer is locked.",
+  battery: "It rests while the computer runs on battery.",
+};
+/** The button in View mode puts the open tank there, or takes it away again. */
+const putOnDesktop = (on) => tell("/desktop", { on });
+
+function showDesktop() {
+  const { desktop = {}, wallpaper } = state; // An older app may not know it.
+  byId("wallpaper").hidden = byId("on-desktop").hidden = !desktop.possible;
+  if (!desktop.possible) return;
+  const { file, rests, busy, screens, screen, battery, starts } = desktop;
+  const same = Boolean(file) && file === wallpaper?.file;
+  const button = byId("on-desktop");
+  button.setAttribute("aria-pressed", same);
+  button.setAttribute("aria-label", same ? "Take it off the desktop" : "Set as wallpaper");
+  button.onclick = () => putOnDesktop(!same);
+  byId("desktop-put").onclick = () => putOnDesktop(true);
+  byId("desktop-stop").onclick = () => putOnDesktop(false);
+  byId("desktop-put").hidden = same;
+  byId("desktop-stop").hidden = !file;
+  for (const one of [button, byId("desktop-put"), byId("desktop-stop")]) one.disabled = Boolean(busy);
+  const what = !file ? "Puts this tank behind the icons of your desktop. Your own picture stays as it is."
+    : `${same ? "This tank" : "Another tank"} is on your desktop, also when this page is closed. ${RESTS[rests] ?? ""}`;
+  byId("desktop-what").textContent = busy === "putting" ? "Putting it on your desktop…" : busy ? "Taking it away…" : what;
+  const list = byId("desktop-screen");
+  byId("desktop-screens").hidden = screens.length < 2;
+  if (list.children.length !== screens.length) {
+    list.replaceChildren(...screens.map(({ name, wide, high, main }, at) => make("option", { value: name }, `${at + 1}: ${wide} × ${high}${main ? ", main" : ""}`)));
+  }
+  list.value = screens.some((one) => one.name === screen) ? screen : screens.find((one) => one.main)?.name;
+  list.onchange = () => tell("/desktop", { screen: list.value });
+  byId("desktop-starts").checked = starts;
+  byId("desktop-starts").onchange = async ({ target }) => {
+    if (!(await tell("/desktop", { starts: target.checked }))) target.checked = state.desktop.starts;
+  };
+  byId("desktop-battery").checked = battery;
+  byId("desktop-battery").onchange = ({ target }) => tell("/desktop", { battery: target.checked });
+}
+
 const TOOLS = { grid: "Grid and problems", outline: "Outline everything", steps: "Show things being placed" };
 const TROUBLE = {
   inside: "is inside", floats: "floats", hangs: "hangs over the ground", buried: "is buried", dry: "is out of the water",
@@ -420,9 +463,13 @@ const TROUBLE = {
 let drawnTools = "";
 
 function showTools() {
-  const { tools, check, build, quality } = state;
+  const { tools, check, build, quality, fps } = state;
+  showDesktop();
   for (const button of document.querySelectorAll("[data-quality]")) {
     button.setAttribute("aria-pressed", button.dataset.quality === quality);
+  }
+  for (const button of document.querySelectorAll("[data-fps]")) {
+    button.setAttribute("aria-pressed", Number(button.dataset.fps) === fps);
   }
   byId("hint").textContent = build
     ? `Placing ${build.step} of ${build.of}: ${build.name}`
@@ -449,6 +496,9 @@ function showTools() {
 byId("check").onclick = () => tell("/check");
 for (const button of document.querySelectorAll("[data-quality]")) {
   button.onclick = () => tell("/quality", { name: button.dataset.quality });
+}
+for (const button of document.querySelectorAll("[data-fps]")) {
+  button.onclick = () => tell("/fps", { number: Number(button.dataset.fps) });
 }
 byId("replay").onclick = () => tell("/replay");
 

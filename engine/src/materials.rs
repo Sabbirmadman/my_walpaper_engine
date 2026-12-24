@@ -1,23 +1,30 @@
 //! The engine's own materials, and what water does to things.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use bevy::{
     asset::{AssetId, embedded_asset},
     gltf::{GltfMaterial, GltfMaterialExtras},
     light::NotShadowCaster,
-    mesh::MeshTag,
-    pbr::{ExtendedMaterial, MaterialExtension},
+    mesh::{MeshTag, MeshVertexBufferLayoutRef},
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, ShaderType},
+        render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError},
         storage::ShaderBuffer,
     },
     shader::ShaderRef,
     world_serialization::WorldInstanceReady,
 };
 
-use crate::{pace::Pace, soil::Soil, water::Pool};
+use crate::{
+    pace::Pace,
+    physics::Physics,
+    roam::Roamer,
+    soil::Soil,
+    sway::{self, Sway},
+    water::Pool,
+};
 
 pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
 pub type FinMaterial = ExtendedMaterial<StandardMaterial, Fin>;
@@ -26,6 +33,7 @@ pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
 
 /// Matches `Surface` in surface.wesl.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
+#[bind_group_data(Gives)]
 pub struct Surface {
     #[uniform(100)]
     pub settings: SurfaceSettings,
@@ -45,7 +53,27 @@ pub struct Surface {
     pub steep_color: Option<Handle<Image>>,
     #[texture(109)]
     pub steep_normal: Option<Handle<Image>>,
+    /// The breeze, the animals that leaves make room for, and what pushed them.
+    /// There is only one such list.
+    #[storage(110, read_only)]
+    pub life: Handle<ShaderBuffer>,
 }
+
+/// Whether it is leaves, which move and give way to animals.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Gives(bool);
+
+impl From<&Surface> for Gives {
+    fn from(surface: &Surface) -> Self {
+        Self(surface.settings.state.w > 0.5)
+    }
+}
+
+/// The shader that moves leaves.
+static BEND: OnceLock<Handle<Shader>> = OnceLock::new();
+
+/// Most animals that leaves make room for, the largest first.
+const PASSERS: usize = 24;
 
 #[derive(ShaderType, Clone, Default)]
 pub struct SurfaceSettings {
@@ -59,13 +87,27 @@ pub struct SurfaceSettings {
     pub steep: Vec4,
     pub steep_scan: Vec4,
     /// Whether it is skin (the second), whose tag says how wet it is, and
-    /// whether it can be seen through (the third).
+    /// whether it can be seen through (the third), and whether it is leaves.
     pub state: Vec4,
 }
 
 impl MaterialExtension for Surface {
     fn fragment_shader() -> ShaderRef {
         "embedded://terrarium_engine/surface.wesl".into()
+    }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.0
+            && let Some(bend) = BEND.get()
+        {
+            descriptor.vertex.shader = bend.clone();
+        }
+        Ok(())
     }
 }
 
@@ -144,7 +186,8 @@ pub struct SceneLook {
     /// Up to where nothing grew when the scene was opened. What grows later
     /// takes longer than anyone looks on.
     bare: f32,
-    made: HashMap<AssetId<GltfMaterial>, Handle<SurfaceMaterial>>,
+    /// By where they come from and whether they are leaves.
+    made: HashMap<(AssetId<GltfMaterial>, bool), Handle<SurfaceMaterial>>,
     /// The skins of animals, and those that can be seen through. All of a kind
     /// share them, so that they can be drawn together.
     skins: HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>>,
@@ -176,7 +219,7 @@ impl SceneLook {
 
     /// Lets go of the surfaces whose model is not in memory any more.
     pub fn tidy(&mut self, own: &Assets<GltfMaterial>, usual: &Assets<StandardMaterial>) {
-        self.made.retain(|id, _| own.contains(*id));
+        self.made.retain(|(id, _), _| own.contains(*id));
         self.skins.retain(|id, _| usual.contains(*id));
         self.fins.retain(|id, _| usual.contains(*id));
         self.lamps.retain(|id, _| usual.contains(*id));
@@ -207,10 +250,11 @@ impl SceneLook {
     pub fn surface(
         &mut self,
         id: AssetId<GltfMaterial>,
+        is_leaves: bool,
         base: impl FnOnce() -> StandardMaterial,
         surfaces: &mut Assets<SurfaceMaterial>,
     ) -> Handle<SurfaceMaterial> {
-        if let Some(made) = self.made.get(&id) {
+        if let Some(made) = self.made.get(&(id, is_leaves)) {
             return made.clone();
         }
         let mut base = base();
@@ -219,9 +263,11 @@ impl SceneLook {
             base.diffuse_transmission = 0.35;
             base.perceptual_roughness = base.perceptual_roughness.max(0.55);
         }
-        let extension = Surface { settings: self.settings(), ..default() };
+        let mut settings = self.settings();
+        settings.state.w = if is_leaves { 1.0 } else { 0.0 };
+        let extension = Surface { settings, ..default() };
         let made = surfaces.add(SurfaceMaterial { base, extension });
-        self.made.insert(id, made.clone());
+        self.made.insert((id, is_leaves), made.clone());
         made
     }
 }
@@ -233,6 +279,27 @@ pub struct Skin {
     shown: f32,
     /// What it is drawn as. The shader finds how wet it is in their tags.
     parts: Vec<Entity>,
+}
+
+impl Skin {
+    /// Makes another version of one of its parts as wet as that one.
+    pub fn share(&mut self, part: Entity, version: Entity) {
+        if self.parts.contains(&part) {
+            self.parts.push(version);
+            self.shown = -1.0;
+        }
+    }
+}
+
+#[cfg(test)]
+impl Skin {
+    pub fn of(parts: Vec<Entity>) -> Self {
+        Self { wet: 0.0, shown: -1.0, parts }
+    }
+
+    pub fn count(&self) -> usize {
+        self.parts.len()
+    }
 }
 
 /// Seconds until a wet animal is dry.
@@ -342,10 +409,48 @@ fn soak_and_dry(
     }
 }
 
+/// Tells the leaves how the air moves, who is among them, and what pushed them.
+fn make_way(
+    roamers: Query<&Roamer>,
+    physics: Option<Res<Physics>>,
+    sway: Res<Sway>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut before: Local<Vec<Vec4>>,
+) {
+    let mut passers = Vec::new();
+    for (roamer, physics) in physics.iter().flat_map(|physics| roamers.iter().map(move |one| (one, physics)))
+    {
+        if !roamer.on_foot() || roamer.is_away() {
+            continue;
+        }
+        let body = physics.body(roamer.body);
+        let (half, turn) = (roamer.build.all, *body.rotation());
+        // Every leaf looks at each of them, so only those that touch some count.
+        if sway::is_in(&physics.leaves, body.translation(), half.max_element()) {
+            passers.push([
+                body.translation().extend(half.x),
+                (turn * Vec3::Z).extend(half.z),
+                (turn * Vec3::Y).extend(half.y),
+            ]);
+        }
+    }
+    passers.sort_by(|a, b| b[1].w.total_cmp(&a[1].w));
+    passers.resize(PASSERS, [Vec4::ZERO; 3]);
+    let mut all = vec![Vec4::new(sway.breeze, 0.0, 0.0, 0.0)];
+    all.extend(passers.into_iter().flatten());
+    all.extend(sway.list().flatten());
+    if *before != all {
+        // There is only this one, so it is what a surface has without being told.
+        let _ = buffers.insert(AssetId::default(), ShaderBuffer::from(all.clone()));
+        *before = all;
+    }
+}
+
 pub struct MaterialsPlugin;
 
 impl Plugin for MaterialsPlugin {
     fn build(&self, app: &mut App) {
+        embedded_asset!(app, "bend.wesl");
         embedded_asset!(app, "fin.wesl");
         embedded_asset!(app, "surface.wesl");
         embedded_asset!(app, "glass.wesl");
@@ -355,7 +460,11 @@ impl Plugin for MaterialsPlugin {
             .add_plugins(MaterialPlugin::<GlassMaterial>::default())
             .add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .init_resource::<SceneLook>()
-            .add_systems(Update, (soak_and_dry, flash_lamps));
+            .init_resource::<Sway>()
+            .add_systems(Update, (soak_and_dry, flash_lamps))
+            .add_systems(PostUpdate, make_way);
+        let shaders = app.world().resource::<AssetServer>();
+        BEND.get_or_init(|| shaders.load("embedded://terrarium_engine/bend.wesl"));
     }
 }
 

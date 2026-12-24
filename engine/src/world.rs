@@ -45,6 +45,7 @@ use crate::{
     check::{self, Checks, Kind, Tag},
     edit::Editor,
     fit::{self, Near, Rooted, TOUCH},
+    leaves,
     library::{self, Body, Part, Piece},
     lie,
     life::{self, Census, Clock, Living, Morsel, Pod, Table},
@@ -54,6 +55,7 @@ use crate::{
     nature::{Afloat, Drawn},
     pace::Pace,
     physics::{FIXED, Loose, Physics},
+    player::Player,
     preview::Opened,
     relief::Relief,
     roam::{self, Around, Clips, Roamer},
@@ -63,9 +65,17 @@ use crate::{
     soil::Soil,
     solids::{self, Inside, Solids},
     stages::{self, Key, Stage},
+    sway::{self, Sway},
     tide::{Buffers, Tide},
     water::{Basin, Pool},
 };
+
+/// Plants that are lower than this only cover the ground.
+const COVER: f32 = 0.3;
+
+/// Low plants with more layers of leaves than this are cushions, such as moss,
+/// and carry small animals. Grass has one or two.
+const CUSHION: f32 = 12.0;
 
 pub struct WorldPlugin(pub PathBuf);
 
@@ -605,6 +615,10 @@ fn put_up(world: &mut World, built: Built, new: bool) {
     world.insert_resource(looks.shelf);
     world.insert_resource(air);
     world.insert_resource(physics);
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        player.tank_changed(scene.person, new);
+    }
+    world.insert_resource(Sway::new(scene.breeze));
     world.insert_resource(pool);
     world.insert_resource(models);
     match soil {
@@ -853,10 +867,11 @@ impl<'a> Builder<'a> {
                     let eating = life.and_then(|life| life.eating.as_ref());
                     let dying = life.and_then(|life| life.dying.as_ref());
                     let carrying = life.and_then(|life| life.carrying.as_ref());
-                    [moving, resting, swimming, creep, strike, eating, dying, carrying]
+                    let climb = roam.climb.as_ref().and_then(|climb| climb.animation.as_ref());
+                    [moving, resting, swimming, creep, strike, eating, dying, carrying, climb]
                         .map(Option::<&String>::cloned)
                 }
-                None => [animation.clone(), None, None, None, None, None, None, None],
+                None => [animation.clone(), None, None, None, None, None, None, None, None],
             };
             let size = |copy: &Placed| {
                 let pieces = self.models.pieces(file);
@@ -1262,19 +1277,48 @@ impl<'a> Builder<'a> {
                 copy.afloat = Some([reach, room]);
                 continue;
             }
+            let real =
+                |sheet: &Sheet| sheet.points.iter().map(|&at| copy.place.transform_point(at)).collect();
             match piece.map(|piece| piece.body) {
-                Some(Body::Soft) => {}
+                // Leaves aren't bodies, and what only covers the ground, such as
+                // clover, is walked through. Moss is walked on, and feet sink
+                // into it a little.
+                Some(Body::Soft) => {
+                    let area: f32 = shape.sheets.iter().map(Sheet::area).sum();
+                    let is_low = shape.size.y * copy.place.scale.y <= COVER;
+                    if !object.loose && is_low && area > shape.size.x * shape.size.z * CUSHION {
+                        let foot = Vec3::Y * piece.map_or(0.0, |piece| piece.low.y);
+                        let sink = |at: Vec3| foot + (at - foot) * Vec3::new(0.94, 0.88, 0.94);
+                        let points: Vec<_> =
+                            shape.outline.iter().map(|&at| copy.place.transform_point(sink(at))).collect();
+                        self.physics.add_lump(&points);
+                    } else {
+                        // Animals push the leaves aside, but nobody sits in them.
+                        for leaves in shape.sheets.iter().filter(|sheet| sheet.mask.is_some()) {
+                            let samples = leaves::samples(&leaves.points, &leaves.triangles);
+                            self.physics.leaves.add(&samples, copy.place);
+                        }
+                        // The trunk and branches of a tree with leaves.
+                        for wood in shape.sheets.iter().filter(|sheet| sheet.mask.is_none()) {
+                            self.physics.add_surface(real(wood), wood.triangles.clone());
+                        }
+                    }
+                }
+                _ if object.loose => copy.loose = loose(&mut self.physics, &shape.outline, copy.place),
+                // What stays where it is, is there exactly as it looks, so that
+                // feet meet what is seen. Of a tree the wood comes first.
                 Some(Body::Trunk) => {
-                    let half = Vec3::new(0.03, 0.4, 0.03) * shape.size.y;
-                    self.physics.add_box(copy.place * Transform::from_xyz(0.0, half.y, 0.0), half);
+                    if let Some(wood) = shape.sheets.first() {
+                        self.physics.add_surface(real(wood), wood.triangles.clone());
+                    }
+                    for leaves in shape.sheets.iter().skip(1) {
+                        let samples = leaves::samples(&leaves.points, &leaves.triangles);
+                        self.physics.leaves.add(&samples, copy.place);
+                    }
                 }
                 _ => {
-                    if object.loose {
-                        copy.loose = loose(&mut self.physics, &shape.outline, copy.place);
-                    } else {
-                        let points: Vec<_> =
-                            shape.outline.iter().map(|&at| copy.place.transform_point(at)).collect();
-                        self.physics.add_lump(&points);
+                    for sheet in shape.sheets.iter().filter(|sheet| sheet.mask.is_none()) {
+                        self.physics.add_surface(real(sheet), sheet.triangles.clone());
                     }
                 }
             }
@@ -2149,11 +2193,12 @@ impl Looks<'_> {
                 surface.steep_normal = Some(picture(texture, "normal", false));
             }
         }
-        surface.settings = settings;
         let plain = if material.texture.is_some() { 1.0 } else { 0.5 };
         let color = material.color.map_or(Color::srgb(plain, plain, plain).into(), |color| color.0);
-        // Leaves are thin, so both sides show.
+        // Leaves are thin, so both sides show, and they move.
         let thin = material.translucency > 0.0;
+        settings.state.w = if thin { 1.0 } else { 0.0 };
+        surface.settings = settings;
         let base = StandardMaterial {
             base_color: color.into(),
             perceptual_roughness: material.roughness.clamp(0.05, 1.0),
@@ -2366,13 +2411,16 @@ fn meshes(
         Shape::Tree(tree) => {
             let mut tree = tree.clone();
             tree.seed = vary(tree.seed);
-            let [wood, leaves] = shapes::tree(&tree, grain, ground);
+            let [wood, mut leaves] = shapes::tree(&tree, grain, ground);
+            sway::hang(&mut leaves, Some(&wood));
             vec![(wood, main()), (leaves, Look::Named(tree.leaf_material))]
         }
         Shape::Plant(plant) => {
             let mut plant = plant.clone();
             plant.seed = vary(plant.seed);
-            vec![(shapes::plant(&plant), main())]
+            let mut leaves = shapes::plant(&plant);
+            sway::hang(&mut leaves, None);
+            vec![(leaves, main())]
         }
         // A housing with a wide mouth.
         Shape::Mister(_) => {

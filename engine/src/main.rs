@@ -7,7 +7,8 @@
 //! builds the scene without drawing it, and says what clips, floats or sticks
 //! out of the tank, as text and then as one line of JSON. Set `TERRARIUM_TIMES`
 //! to see how long each part of drawing takes. `--measure 2560x1440` draws as
-//! fast as it can, for tools/speed.mjs.
+//! fast as it can, for tools/speed.mjs. `--wallpaper FILE` puts it behind the
+//! icons of the desktop, on Windows. See wallpaper.rs.
 
 mod air;
 mod ambient;
@@ -15,12 +16,14 @@ mod camera;
 mod check;
 mod edit;
 mod fall;
+mod feet_check;
 mod fit;
 mod flight;
 mod follow;
 mod habits;
 mod hud;
 mod hunt;
+mod leaves;
 mod legs;
 mod library;
 mod lie;
@@ -31,6 +34,7 @@ mod nature;
 mod pace;
 mod pack;
 mod physics;
+mod player;
 mod preview;
 mod relief;
 mod roam;
@@ -38,17 +42,24 @@ mod scene;
 mod shade;
 mod shapes;
 mod shell;
+mod simpler;
+mod skeleton;
 mod soil;
 mod solids;
 mod sources;
 #[cfg(any(target_os = "macos", windows))]
 mod spare;
 mod stages;
+mod sway;
 mod tide;
 mod times;
 mod touch;
+#[cfg(windows)]
+mod tray;
 mod upscale;
 mod usage;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod wallpaper;
 mod water;
 mod ways;
 mod world;
@@ -73,6 +84,7 @@ fn main() -> AppExit {
     let mut inspect = false;
     let mut live = None;
     let mut measure = None;
+    let mut wallpaper = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         if argument == "--preview" {
@@ -85,6 +97,18 @@ fn main() -> AppExit {
             live = arguments.next().and_then(|days| days.parse::<f32>().ok()).filter(|&days| days > 0.0);
             if live.is_none() {
                 eprintln!("--live needs a number of days, such as 20");
+                return AppExit::error();
+            }
+        } else if argument == "--screens" {
+            #[cfg(windows)]
+            wallpaper::screens();
+            #[cfg(not(windows))]
+            println!("[]");
+            return AppExit::Success;
+        } else if argument == "--wallpaper" {
+            wallpaper = arguments.next().map(PathBuf::from);
+            if wallpaper.is_none() {
+                eprintln!("--wallpaper needs the file with its orders, such as target/live/wallpaper.txt");
                 return AppExit::error();
             }
         } else if argument == "--measure" {
@@ -110,6 +134,36 @@ fn main() -> AppExit {
                 return AppExit::error();
             }
         }
+    }
+
+    let wallpaper = match wallpaper {
+        None => None,
+        Some(_) if !cfg!(windows) => {
+            eprintln!("The wallpaper only works on Windows so far.");
+            return AppExit::error();
+        }
+        Some(file) => match wallpaper::Orders::read(&file) {
+            Ok(Some(orders)) => {
+                let file = std::path::absolute(&file).unwrap_or(file);
+                if let Some(home) = &orders.home
+                    && let Err(error) = std::env::set_current_dir(home)
+                {
+                    eprintln!("{} can't be opened: {error}", home.display());
+                    return AppExit::error();
+                }
+                path = orders.scene.clone();
+                Some((file, orders))
+            }
+            _ => {
+                eprintln!("{} can't be read, so there is no wallpaper.", file.display());
+                return AppExit::error();
+            }
+        },
+    };
+    #[cfg(windows)]
+    if wallpaper.is_some() && !wallpaper::only_one() {
+        eprintln!("There is a wallpaper already.");
+        return AppExit::error();
     }
 
     // Models and textures are found beside the folder it is started from.
@@ -157,6 +211,18 @@ fn main() -> AppExit {
         }));
     } else if preview {
         app.add_plugins(plugins.set(no_window).disable::<WinitPlugin>());
+    } else if let Some((_file, _orders)) = wallpaper {
+        #[cfg(windows)]
+        {
+            let window = WindowPlugin {
+                primary_window: Some(wallpaper::window(&_orders)),
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+                ..default()
+            };
+            app.add_plugins(plugins.set(window));
+            app.add_plugins(wallpaper::WallpaperPlugin { file: _file, orders: _orders });
+        }
     } else {
         let window = Window { title: "Terrarium".into(), ..default() };
         app.add_plugins(plugins.set(WindowPlugin { primary_window: Some(window), ..default() }));
@@ -169,12 +235,12 @@ fn main() -> AppExit {
         fall::FallPlugin,
         hunt::HuntPlugin,
         legs::LegsPlugin,
-        library::LibraryPlugin,
+        (library::LibraryPlugin, simpler::SimplerPlugin),
         materials::MaterialsPlugin,
         nature::NaturePlugin,
         pace::PacePlugin,
         roam::RoamPlugin,
-        shade::ShadePlugin,
+        (shade::ShadePlugin, sway::SwayPlugin),
         tide::TidePlugin,
         world::WorldPlugin(path),
     ));
@@ -185,6 +251,7 @@ fn main() -> AppExit {
         follow::FollowPlugin,
         habits::HabitPlugin,
         life::LifePlugin,
+        player::PlayerPlugin,
         touch::TouchPlugin,
         upscale::UpscalePlugin,
     ));
@@ -193,6 +260,9 @@ fn main() -> AppExit {
     }
     if preview {
         app.add_plugins(preview::PreviewPlugin { measure });
+    }
+    if feet_check::wanted() {
+        app.add_plugins(feet_check::CheckPlugin);
     }
     if times::wanted() {
         app.add_plugins(times::TimesPlugin);
