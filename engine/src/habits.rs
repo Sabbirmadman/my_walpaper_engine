@@ -124,6 +124,17 @@ struct Seen {
     at: Vec3,
     length: f32,
     task: Task,
+    /// On its feet, or sitting where it came down. In the air nobody gets it.
+    is_down: bool,
+    /// How high one with wings sits above the ground.
+    above: f32,
+}
+
+impl Seen {
+    /// Whether something of this length could get at it on foot.
+    fn is_within_reach(&self, length: f32) -> bool {
+        self.is_down && self.above < (length + self.length) * 0.5
+    }
 }
 
 /// How far beyond its zone a hunter still goes for something.
@@ -154,12 +165,18 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
     let everyone: Vec<Seen> = animals
         .iter()
         .filter(|(_, roamer)| !roamer.is_away() && !roamer.is_dead())
-        .map(|(entity, roamer)| Seen {
-            entity: *entity,
-            name: roamer.name.clone(),
-            at: around.physics.body(roamer.body).translation(),
-            length: roamer.length(),
-            task: roamer.mind.task,
+        .map(|(entity, roamer)| {
+            let at = around.physics.body(roamer.body).translation();
+            let above = around.soil.map_or(0.0, |soil| at.y - soil.height(at.x, at.z));
+            Seen {
+                entity: *entity,
+                name: roamer.name.clone(),
+                at,
+                length: roamer.length(),
+                task: roamer.mind.task,
+                is_down: !roamer.flies() || roamer.has_settled(),
+                above: if roamer.flies() { above } else { 0.0 },
+            }
         })
         .collect();
     let find = |entity: Entity| everyone.iter().find(|seen| seen.entity == entity);
@@ -170,6 +187,14 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             .min_by(|a, b| a.at.distance(from).total_cmp(&b.at.distance(from)))
     };
 
+    // What somebody is after already.
+    let mut chased: Vec<Entity> = everyone
+        .iter()
+        .filter_map(|seen| match seen.task {
+            Task::Chasing { prey, .. } => Some(prey),
+            _ => None,
+        })
+        .collect();
     let (mut scared, mut bitten) = (Vec::new(), Vec::new());
     for (entity, roamer) in animals.iter_mut() {
         let entity = *entity;
@@ -181,7 +206,7 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             roamer.mind.hungry -= seconds;
             match roamer.mind.task {
                 Task::Chasing { prey, reach, left, .. } => match find(prey) {
-                    Some(prey) if left > seconds && in_reach(prey.at) => {
+                    Some(prey) if left > seconds && in_reach(prey.at) && prey.is_down => {
                         roamer.mind.task =
                             Task::Chasing { prey: prey.entity, to: prey.at, reach, left: left - seconds };
                     }
@@ -192,11 +217,16 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
                         .iter()
                         .filter(|prey| prey.entity != entity && chase.prey.contains(&prey.name))
                         .filter(|prey| prey.at.distance(seen.at) < chase.sight && in_reach(prey.at))
+                        .filter(|prey| prey.is_within_reach(seen.length))
+                        // Several only go after something larger. A small one
+                        // is not enough for two, who would run into each other.
+                        .filter(|prey| prey.length > seen.length || !chased.contains(&prey.entity))
                         .min_by(|a, b| a.at.distance(seen.at).total_cmp(&b.at.distance(seen.at)));
                     match prey {
                         Some(prey) => {
                             let reach = (seen.length + prey.length) * 0.5;
                             roamer.go_after(prey.entity, prey.at, reach, chase.seconds);
+                            chased.push(prey.entity);
                             roamer.mind.hungry = chase.every;
                         }
                         // Looks again in a moment.
@@ -212,7 +242,9 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
         {
             // It caught up, and bites.
             let near = |prey: &&Seen| prey.at.distance(seen.at) < (seen.length + prey.length) * 0.65;
-            bitten.extend(find(prey).filter(near).map(|prey| (prey.entity, chase.catches)));
+            bitten.extend(
+                find(prey).filter(near).filter(|prey| prey.is_down).map(|prey| (prey.entity, chase.catches)),
+            );
             roamer.mind.after = None;
         }
         if let Some((prey, left)) = roamer.mind.after {
@@ -368,6 +400,48 @@ mod tests {
                 "it went after what was out of reach"
             );
         });
+    }
+
+    #[test]
+    fn what_flies_is_only_caught_where_it_sits() {
+        let (mut physics, soil, mut pool) = world();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let chase = Chase {
+            catches: 0.5,
+            prey: vec!["fly".into()],
+            every: 1.0,
+            speed: 0.9,
+            animation: "run".into(),
+            stride: None,
+            attack: None,
+            sight: 9.0,
+            seconds: 8.0,
+        };
+        // The hill, which is all that is dry there.
+        let hill = [Vec3::new(-2.8, 0.7, -0.9), Vec3::new(-1.4, 3.0, 0.9)];
+        let hunter = Roam { chase: Some(chase), ..walker(hill) };
+        let size = Vec3::new(0.15, 0.12, 0.3);
+        let other = Roamer::new(&hunter, size, &mut around, 3);
+        around.physics.step(1.0 / 60.0);
+        let hunter = Roamer::new(&hunter, size, &mut around, 1);
+        around.physics.step(1.0 / 60.0);
+        let fly = Roam { within: hill, speed: 1.2, turn: 400.0, rest: 9.0, lands: true, ..Roam::default() };
+        let fly = Roamer::new(&fly, Vec3::new(0.04, 0.026, 0.06), &mut around, 2).named("fly");
+        let ids = [1, 2, 3].map(|i| Entity::from_raw_u32(i).unwrap());
+        let mut animals =
+            vec![(ids[0], Box::new(hunter)), (ids[1], Box::new(fly)), (ids[2], Box::new(other))];
+        let (mut caught, mut chased) = (0, 0);
+        run(&mut animals, &mut around, 180.0, |animals, _| {
+            let fly = &animals[1].1;
+            let after = |i: usize| matches!(animals[i].1.mind.task, Task::Chasing { .. });
+            assert!(!(after(0) && after(2)), "two go after one fly");
+            chased += usize::from(after(0) || after(2));
+            if fly.mind.bitten.is_some() && chased > 0 {
+                caught += 1;
+            }
+        });
+        assert!(chased > 30, "the hunter only chased for {chased} frames");
+        assert!(caught > 0, "it never got hold of the fly");
     }
 
     #[test]

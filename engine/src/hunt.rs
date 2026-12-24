@@ -6,7 +6,7 @@ use bevy::{app::AnimationSystems, platform::collections::HashMap, prelude::*, tr
 
 use crate::{
     legs::{self, whole},
-    physics::Physics,
+    physics::{FIXED, Physics},
     roam::{Prey, Roamer},
 };
 
@@ -45,6 +45,13 @@ pub struct Hunting {
 
 /// Prey takes off this long before the tongue arrives.
 const NOTICED: f32 = 0.13;
+/// Prey this much higher or lower is out of reach.
+const LEVEL: f32 = 0.4;
+/// It waits this near to where prey sits, for some to settle within reach.
+const LURKS: f32 = 0.6;
+/// How much farther than it strikes from it goes for that. What sits on the
+/// other shore is none of its business.
+const FARTHER: f32 = 1.5;
 /// How near the tongue has to come.
 const STICKS: f32 = 0.09;
 
@@ -129,6 +136,9 @@ pub fn watch(
         if !roamer.wants_to_hunt() {
             roamer.prey = None;
             roamer.hunting.target = None;
+            if roamer.is_full() {
+                roamer.mind.leader = None;
+            }
             continue;
         }
         let from = place.translation;
@@ -140,7 +150,7 @@ pub fn watch(
                 let free = Some(seen.entity) == kept || !taken.contains(&seen.entity);
                 let wanted = hunt.prey.contains(&seen.name) && Some(seen.entity) != refused;
                 let near = seen.at.xz().distance(from.xz()) < hunt.sight;
-                seen.entity != own && free && wanted && near && (seen.at.y - from.y).abs() < 0.4
+                seen.entity != own && free && wanted && near && (seen.at.y - from.y).abs() < LEVEL
             })
             .min_by(|a, b| {
                 let far = |seen: &Seen| {
@@ -153,8 +163,29 @@ pub fn watch(
         let Some(seen) = nearest else {
             roamer.prey = None;
             roamer.hunting.target = None;
+            // Nothing within reach, so its next trips go to where some sits that
+            // it could get near to. What is up on a leaf is left alone.
+            let [low, high] = roamer.roam.within;
+            let stays = roamer.mind.leader.is_some_and(|(place, _)| {
+                settled.iter().any(|seen| hunt.prey.contains(&seen.name) && seen.at.distance(place) < LURKS)
+            });
+            if !stays {
+                let far = |seen: &&Seen| seen.at.xz().distance(from.xz());
+                let there = settled
+                    .iter()
+                    .filter(|seen| hunt.prey.contains(&seen.name) && Some(seen.entity) != refused)
+                    .filter(|seen| far(seen) < hunt.sight * FARTHER)
+                    .filter(|seen| seen.at.cmpge(low).all() && seen.at.cmple(high).all())
+                    .filter(|seen| physics.below(seen.at, LEVEL, FIXED).is_some())
+                    .min_by(|a, b| far(a).total_cmp(&far(b)));
+                roamer.mind.leader = there.map(|seen| (seen.at, LURKS));
+                if there.is_some() {
+                    roamer.hurry_along();
+                }
+            }
             continue;
         };
+        roamer.mind.leader = None;
         let to = (seen.at - from).with_y(0.0);
         let off = to.length() - (spot - from).with_y(0.0).length();
         let above = spot.y - seen.at.y;

@@ -619,7 +619,7 @@ fn default_habit_seconds() -> f32 {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Chase {
-    /// Names of the walkers it goes after.
+    /// Names of those it goes after: walkers, and fliers once they have landed.
     pub prey: Vec<String>,
     /// Seconds between one go and the next.
     #[serde(default = "default_every")]
@@ -1309,8 +1309,18 @@ impl Scene {
                         return Err(format!("{label} goes to \"{at}\", which is not in the file"));
                     }
                 }
-                let prey = roam.chase.iter().flat_map(|chase| &chase.prey);
-                for other in prey.chain(&roam.follows) {
+                let lands = |name: &str| {
+                    let lander = |other: &&Object| other.roam.as_ref().is_some_and(|roam| roam.lands);
+                    self.objects.iter().filter(lander).any(|other| other.name == name)
+                };
+                for prey in roam.chase.iter().flat_map(|chase| &chase.prey) {
+                    if !walks(prey) && !lands(prey) {
+                        return Err(format!(
+                            "{label} looks for \"{prey}\", but no animal that walks or lands has that name"
+                        ));
+                    }
+                }
+                for other in &roam.follows {
                     if !walks(other) {
                         return Err(format!(
                             "{label} looks for \"{other}\", but no walking animal has that name"

@@ -555,16 +555,27 @@ or "life" but in the engine's own part around them.
 
 Now the whole model is switched off (`Disabled`, in `away.rs`) from ten pictures
 after an animal has left until it is there again. The small record of its life
-stays. Measured on the Mac with `fps 60`, the forest at its start:
+stays. Measured on the Mac with `fps 60`, the forest at its start, the three
+versions in turns, three rounds, means:
 
-| | processor for a picture | own part |
-|---|---|---|
-| before whole lives (f7d917e) | 34.3 ms | 4.7 ms |
-| with whole lives, others only hidden | 55.9 ms | 15.7 ms |
-| with whole lives, others switched off | 30.5 ms | 5.6 ms |
+| | pictures a second | processor for a picture | own part |
+|---|---|---|---|
+| before whole lives (f7d917e) | 55 | 65 ms | 10.7 ms |
+| with whole lives, others only hidden (e4ef513) | 42 | 77 ms | 23.7 ms |
+| with whole lives, others switched off | 52 | 70 ms | 12.9 ms |
+
+The valley costs the same with and without lives (64 to 65 ms and 63 to 67 ms).
+What is left: a forest that has lived for some minutes at 20 times the speed
+reached 46 pictures a second, with ten searches for a way each second, the
+longest 40 ms. Those should be spread over several pictures. In the valley,
+contacts between bodies (physics, 5 ms) are the largest part of the engine's own.
+
+The Mac runs at different speeds at different times: the same scene took 28 ms
+once and 65 ms a few minutes later. Compare versions only in turns, several
+times, and at 60 pictures a second, since 24 hide the difference.
 
 An animal's place is also written only when it moves, which spares the joints of
-those that rest. Measure such things at 60 pictures a second, not at 24.
+those that rest.
 
 ## Why not AMD's own FSR
 
