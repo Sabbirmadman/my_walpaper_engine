@@ -127,7 +127,7 @@ fn write_output() -> mpsc::SyncSender<Vec<u8>> {
             for frame in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
                 let result =
-                    Encoder::new(&mut jpeg, 88).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
+                    Encoder::new(&mut jpeg, 94).encode(&frame, WIDTH as u16, HEIGHT as u16, ColorType::Rgba);
                 if result.is_err() || done.send(jpeg).is_err() {
                     std::process::exit(0);
                 }

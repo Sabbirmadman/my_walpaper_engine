@@ -12,8 +12,13 @@ import bevy_pbr::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> low: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> high: vec4<f32>;
 
+// The same number for the same cell, exactly, from whichever side it is asked.
 fn speck(cell: vec2<f32>) -> f32 {
-    return fract(sin(dot(cell, vec2<f32>(127.1, 311.7))) * 43758.547);
+    let c = bitcast<vec2<u32>>(vec2<i32>(cell));
+    var h = (c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
 fn cloud(at: vec2<f32>) -> f32 {
@@ -37,22 +42,9 @@ fn cloud(at: vec2<f32>) -> f32 {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let corner = in.uv;
     var alpha = in.color.a;
-    if in.uv_b.y > 1.5 {
-        // Falling water. The pattern leaves the edge and falls with it, so it
-        // draws out into threads by itself.
-        let fell = corner.y;
-        let when = fell - globals.time;
-        let beside = in.uv_b.x;
-        let broad = cloud(vec2<f32>(beside * 9.0, when * 5.0));
-        let fine = cloud(vec2<f32>(beside * 34.0 + 7.0, when * 9.0));
-        // Closed at the edge, more and more torn on the way down.
-        let torn = smoothstep(0.02, 0.3, fell);
-        let threads = smoothstep(0.3 + 0.1 * torn, 0.62 + 0.1 * torn, broad * 0.55 + fine * 0.5);
-        let side = 1.0 - corner.x * corner.x;
-        alpha *= side * side * mix(0.2, 0.62, threads) * mix(0.55, 1.0, threads);
-    } else if in.uv_b.y > 0.5 {
+    if in.uv_b.y > 0.5 {
         let across = 1.0 - corner.x * corner.x;
-        alpha *= max(across, 0.0) * smoothstep(1.0, 0.4, abs(corner.y));
+        alpha *= max(across, 0.0) * smoothstep(1.0, 0.1, abs(corner.y));
     } else {
         let edge = max(1.0 - dot(corner, corner), 0.0);
         let seed = in.uv_b.x;

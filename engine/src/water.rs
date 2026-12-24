@@ -50,17 +50,22 @@ pub struct Pool {
     gravity: f32,
     springs: Vec<Spring>,
     volume: f32,
+    /// Water that is falling through the air, which will come back.
+    aloft: f32,
     soil_version: u32,
     pub burrow: Burrow,
 }
 
-/// A ribbon of water in the air, from the edge it left to where it lands.
-pub struct Strand {
-    /// Places along it, and how many seconds after the edge it gets there.
-    pub path: Vec<(Vec3, f32)>,
-    pub across: Vec3,
-    /// How much there is of it, from 0 to 1.
-    pub amount: f32,
+/// Water that has just run over an edge.
+pub struct Spill {
+    /// The column it left.
+    pub edge: usize,
+    pub at: Vec3,
+    pub speed: Vec2,
+    /// How wide and how deep the sheet is there.
+    pub wide: f32,
+    pub deep: f32,
+    pub volume: f32,
 }
 
 /// Lower drops than this only run down.
@@ -109,6 +114,7 @@ impl Pool {
             gravity: basin.gravity,
             springs: basin.springs.to_vec(),
             volume: 0.0,
+            aloft: 0.0,
             soil_version: 0,
             burrow: Burrow::default(),
         };
@@ -272,25 +278,8 @@ impl Pool {
         self.show();
     }
 
-    /// How steeply the surface leads from this column down to the next, for
-    /// water that runs that way.
-    fn fall(&self, i: usize) -> f32 {
-        let speed = self.speed(i);
-        if self.depth[i] < FILM || speed.length_squared() < 0.01 {
-            return 0.0;
-        }
-        let wide = self.wide.x as usize;
-        let (x, z) = (i % wide, i / wide);
-        if x == 0 || z == 0 || x + 1 == wide || z + 1 == self.wide.y as usize {
-            return 0.0;
-        }
-        let level = |i: usize| self.floor[i] + self.depth[i];
-        let slope = Vec2::new(level(i - 1) - level(i + 1), level(i - wide) - level(i + wide));
-        slope.dot(speed.normalize_or_zero()) / (2.0 * self.cell)
-    }
-
-    /// Water that tumbles down takes air along. The bubbles drift with it, and
-    /// rise and burst.
+    /// The finest bubbles, too small to follow one by one, make water white.
+    /// They drift with it and vanish.
     fn mix_air(&mut self, seconds: f32) {
         let wide = self.wide.x as usize;
         let old = std::mem::take(&mut self.bubbles);
@@ -309,23 +298,9 @@ impl Pool {
                     value(0, 0).lerp(value(1, 0), part.x).lerp(value(0, 1).lerp(value(1, 1), part.x), part.y);
                 let around = (old[i - 1] + old[i + 1] + old[i - wide] + old[i + wide]) / 4.0;
                 let kept = came.lerp(around, (seconds * 4.0).min(0.5)) * (-1.1 * seconds).exp();
-                let churned = ((self.fall(i) - 0.5) * 6.0).clamp(0.0, 12.0) * self.depth[i].min(0.05) / 0.05;
-                (kept + churned * seconds).min(1.0)
+                kept.min(1.0)
             })
             .collect();
-    }
-
-    /// Places where water drops steeply: where, how it moves there, and how
-    /// much of it falls each second.
-    pub fn falls(&self) -> Vec<(Vec3, Vec2, f32)> {
-        (0..self.depth.len())
-            .filter(|&i| self.fall(i) > 1.3)
-            .map(|i| {
-                let (at, speed) = (self.place(i), self.speed(i));
-                let height = self.floor[i] + self.depth[i];
-                (Vec3::new(at.x, height, at.y), speed, speed.length() * self.depth[i] * self.cell)
-            })
-            .collect()
     }
 
     /// Finds the edges that water leaves into the air.
@@ -351,38 +326,74 @@ impl Pool {
         }
     }
 
-    /// The water that is falling through the air now.
-    pub fn strands(&self) -> Vec<Strand> {
-        const STEP: f32 = 0.022;
-        let mut strands = Vec::new();
-        for i in (0..self.lips.len()).filter(|&i| self.lips[i] > 0.04) {
+    /// Takes away the water that has run over an edge, because it falls now.
+    pub fn spill(&mut self) -> Vec<Spill> {
+        let mut spills = Vec::new();
+        for i in (0..self.lips.len()).filter(|&i| self.lips[i] > 0.3) {
             let way = self.steady[i].normalize_or_zero();
             let from = self.place(i);
-            // Some of it always leaves faster than the rest.
-            let odd = ((i as f32 * 12.9898).sin() * 43_758.547).rem_euclid(1.0);
-            let speed = self.steady[i].length().clamp(0.65, 2.2) * (0.85 + 0.4 * odd);
-            let start = self.floor[i] + self.depth[i];
-            let mut path = Vec::new();
-            for step in 0..40 {
-                let time = step as f32 * STEP;
-                let at = from + way * speed * time;
-                let Some(under) = self.column(at.x, at.y) else { break };
-                let top = self.floor[under] + self.depth[under];
-                let free = start - self.gravity * time * time / 2.0;
-                let next = at + way * self.cell;
-                let ends = self.top(next.x, next.y).is_none_or(|next| top - next < 0.7 * self.cell);
-                if free < top && ends && start - top > DROP * 0.6 {
-                    path.push((Vec3::new(at.x, top - 0.02, at.y), time));
+            let mut taken = 0.0;
+            for cells in 1..=4 {
+                let at = from + way * cells as f32 * self.cell;
+                let Some(next) = self.column(at.x, at.y) else { break };
+                if next == i || self.floor[next] > self.floor[i] - 0.4 * self.cell {
+                    continue;
+                }
+                // Never what already stands in the water below.
+                if self.floor[next] + self.depth[next] < self.floor[i] - DROP * 0.8 && cells > 1 {
                     break;
                 }
-                path.push((Vec3::new(at.x, free.max(self.floor[under] + 0.025), at.y), time));
+                taken += std::mem::take(&mut self.depth[next]);
             }
-            if path.len() > 2 {
-                let amount = self.lips[i] * (self.depth[i] / 0.02).min(1.0);
-                strands.push(Strand { path, across: Vec3::new(-way.y, 0.0, way.x), amount });
+            if taken <= 0.0 {
+                continue;
             }
+            self.aloft += taken;
+            let edge = from + way * self.cell * 0.6;
+            spills.push(Spill {
+                edge: i,
+                at: Vec3::new(edge.x, self.floor[i] + 0.012, edge.y),
+                speed: way * self.steady[i].length().clamp(0.5, 2.4),
+                wide: self.cell * 1.1,
+                deep: self.depth[i].min(0.12),
+                volume: taken * self.cell * self.cell,
+            });
         }
-        strands
+        spills
+    }
+
+    /// Falling water comes back.
+    pub fn land(&mut self, x: f32, z: f32, volume: f32) {
+        let depth = volume / (self.cell * self.cell);
+        self.aloft = (self.aloft - depth).max(0.0);
+        if let Some(i) = self.column(x, z).filter(|&i| !self.walled[i]) {
+            self.depth[i] += depth;
+        }
+    }
+
+    /// A drop jumps out of the water, if there is enough.
+    pub fn take(&mut self, x: f32, z: f32, volume: f32) -> bool {
+        let depth = volume / (self.cell * self.cell);
+        let Some(i) = self.column(x, z).filter(|&i| self.depth[i] > depth * 2.0 + FILM) else { return false };
+        self.depth[i] -= depth;
+        self.aloft += depth;
+        true
+    }
+
+    /// All the water there is, wherever it is, in columns' depths.
+    #[cfg(test)]
+    pub fn total(&self) -> f32 {
+        self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft
+    }
+
+    #[cfg(test)]
+    pub fn in_the_air(&self) -> f32 {
+        self.aloft * self.cell * self.cell
+    }
+
+    /// Ground or stone under the water here.
+    pub fn floor_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.column(x, z).map(|i| self.floor[i])
     }
 
     /// Something fell in here and took some air along.
@@ -507,7 +518,7 @@ impl Pool {
 
     /// Puts back what has soaked away or dried up.
     fn settle(&mut self, seconds: f32) {
-        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held();
+        let now: f32 = self.depth.iter().sum::<f32>() + self.burrow.held() + self.aloft;
         let wet: Vec<usize> = (0..self.depth.len()).filter(|&i| self.depth[i] > 0.05).collect();
         if wet.is_empty() {
             return;
@@ -996,7 +1007,7 @@ mod tests {
     }
 
     fn total(pool: &Pool) -> f32 {
-        pool.depth.iter().sum::<f32>() + pool.burrow.held()
+        pool.total()
     }
 
     #[test]

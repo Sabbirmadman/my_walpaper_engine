@@ -291,11 +291,26 @@ impl Soil {
         std::mem::take(&mut self.changed).into_iter().map(|chunk| (chunk, self.mesh(chunk))).collect()
     }
 
+    /// The grid rounds corners off. Next to the walls that would leave a gap, so
+    /// there the surface goes right up to them.
+    fn against_wall(&self, at: Vec3) -> Vec3 {
+        if self.round {
+            return at;
+        }
+        let from = at.xz() - self.middle.xz();
+        let snap = |from: f32, half: f32| {
+            if half - from.abs() < 0.75 * self.cell { half.copysign(from) } else { from }
+        };
+        let to = self.middle.xz() + Vec2::new(snap(from.x, self.half.x), snap(from.y, self.half.y));
+        Vec3::new(to.x, at.y, to.y)
+    }
+
     fn mesh(&self, chunk: UVec3) -> Option<Mesh> {
         let first = chunk * CHUNK as u32;
         let last = (first + CHUNK as u32).min(self.size - 1);
         let surface = surface(first, last, |sample| self.field[self.index(sample)])?;
-        let points: Vec<_> = surface.points.iter().map(|&at| self.low + at * self.cell).collect();
+        let points: Vec<_> =
+            surface.points.iter().map(|&at| self.against_wall(self.low + at * self.cell)).collect();
         let normals: Vec<_> = points.iter().map(|&at| self.outward(at)).collect();
         // How deep below the open ground, which keeps moss out of tunnels, and
         // whether it is the bed of a stream.

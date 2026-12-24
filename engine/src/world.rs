@@ -25,7 +25,7 @@ use crate::{
     materials::{
         self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
     },
-    nature::Drawn,
+    nature::{Afloat, Drawn},
     physics::{FIXED, Loose, Physics},
     roam::{self, Around, Clips, Roamer},
     scene::{self, Light, Object, Scene, Shape, Sky, Terrain, Texture},
@@ -316,12 +316,17 @@ struct Placed {
     carrier: Option<Entity>,
     /// Its body, if it can be pushed.
     loose: Option<Loose>,
+    /// How far it reaches, if it lies on the water.
+    afloat: Option<f32>,
 }
 
 impl Placed {
     fn place<'a, 'b>(&self, part: &'a mut EntityCommands<'b>) -> &'a mut EntityCommands<'b> {
         if let Some(Loose { body, volume }) = self.loose {
             part.insert(Loose { body, volume });
+        }
+        if let Some(reach) = self.afloat {
+            part.insert(Afloat::new(self.place, reach));
         }
         match self.carrier {
             Some(carrier) => part.insert((self.place, ChildOf(carrier))),
@@ -455,7 +460,13 @@ impl Builder<'_> {
         let places = places.into_iter();
         let Some(roam) = &object.roam else {
             return places
-                .map(|Place { at, part }| Placed { place: at, part, carrier: None, loose: None })
+                .map(|Place { at, part }| Placed {
+                    place: at,
+                    part,
+                    carrier: None,
+                    loose: None,
+                    afloat: None,
+                })
                 .collect();
         };
         let seed = object.scatter.as_ref().map_or(0, |scatter| scatter.seed);
@@ -478,7 +489,7 @@ impl Builder<'_> {
             let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
             // It turns to face its way, so only the object's own rotation stays.
             let place = Transform { translation: Vec3::ZERO, rotation: turned(object.rotation), ..at };
-            copies.push(Placed { place, part, carrier: Some(carrier), loose: None });
+            copies.push(Placed { place, part, carrier: Some(carrier), loose: None, afloat: None });
         }
         copies
     }
@@ -492,6 +503,10 @@ impl Builder<'_> {
             let Some(points) = self.corners.get(file.as_str()).and_then(|pieces| pieces.get(name)) else {
                 continue;
             };
+            if object.floats {
+                copy.afloat = Some(span(points).xz().max_element() * copy.place.scale.x / 2.0);
+                continue;
+            }
             match piece.map(|piece| piece.body) {
                 Some(Body::Soft) => {}
                 Some(Body::Trunk) => {

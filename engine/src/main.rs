@@ -8,6 +8,7 @@
 
 mod air;
 mod camera;
+mod fall;
 mod legs;
 mod library;
 mod materials;
@@ -69,6 +70,7 @@ fn main() -> AppExit {
     app.add_plugins((
         air::AirPlugin,
         camera::CameraPlugin,
+        fall::FallPlugin,
         legs::LegsPlugin,
         library::LibraryPlugin,
         materials::MaterialsPlugin,

@@ -59,8 +59,13 @@ fn carried_waves(at: vec2<f32>, flow: vec2<f32>, time: f32) -> vec2<f32> {
     return mix(one, two, abs(1.0 - 2.0 * first)) * (1.0 + min(speed, 2.0) * 1.6);
 }
 
+// The same number for the same cell, exactly, from whichever side it is asked.
 fn speck(cell: vec2<f32>) -> f32 {
-    return fract(sin(dot(cell, vec2<f32>(127.1, 311.7))) * 43758.547);
+    let c = bitcast<vec2<u32>>(vec2<i32>(cell));
+    var h = (c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
 // Bubbles where water runs fast.
@@ -142,15 +147,19 @@ fn way_out(start: vec3<f32>, into: vec3<f32>) -> f32 {
 fn met(start: vec3<f32>, into: vec3<f32>, longest: f32, surface: f32) -> vec2<f32> {
 @if(DEPTH_PREPASS) {
     var before = 0.0;
-    for (var i = 1; i <= 18; i++) {
-        let part = f32(i) / 18.0;
-        var reach = longest * part * part;
-        let ndc = position_world_to_ndc(start + into * reach);
+    // Where it came nearest to something, in case the picture never shows the
+    // place that it really meets.
+    var closest = vec2<f32>(longest, 1e4);
+    for (var i = 1; i <= 24; i++) {
+        let part = f32(i) / 24.0;
+        let step = longest * part * part;
+        let ndc = position_world_to_ndc(start + into * step);
         let found = prepass_depth(vec4<f32>(ndc_to_frag_coord(ndc.xy), 0.0, 0.0), 0u);
         // Something in front of the water is not in it.
         if found > ndc.z && found <= surface {
             var near = before;
-            for (var j = 0; j < 6; j++) {
+            var reach = step;
+            for (var j = 0; j < 7; j++) {
                 let middle = (near + reach) / 2.0;
                 let there = position_world_to_ndc(start + into * middle);
                 let depth = prepass_depth(vec4<f32>(ndc_to_frag_coord(there.xy), 0.0, 0.0), 0u);
@@ -160,9 +169,22 @@ fn met(start: vec3<f32>, into: vec3<f32>, longest: f32, surface: f32) -> vec2<f3
                     near = middle;
                 }
             }
-            return vec2<f32>(reach, 1.0);
+            // Passing behind a fish or a leaf is not the same as meeting it.
+            // Taking it for that drew the edge of it over and over.
+            let last = position_world_to_ndc(start + into * reach);
+            let there = prepass_depth(vec4<f32>(ndc_to_frag_coord(last.xy), 0.0, 0.0), 0u);
+            let gap = abs(depth_ndc_to_view_z(there) - depth_ndc_to_view_z(last.z));
+            if gap < 0.02 + reach * 0.02 {
+                return vec2<f32>(reach, 1.0);
+            }
+            if gap < closest.y {
+                closest = vec2<f32>(reach, gap);
+            }
         }
-        before = reach;
+        before = step;
+    }
+    if closest.y < 1e4 {
+        return vec2<f32>(closest.x, 1.0);
     }
 }
     return vec2<f32>(longest, 0.0);
@@ -176,14 +198,6 @@ fn behind_it(place: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(view_transmission_texture, view_transmission_sampler, uv, 0.0).rgb;
 }
 
-// Threads of falling water: long, and quick.
-fn strands(beside: f32, height: f32, time: f32) -> f32 {
-    let down = height * 0.12 + time * 0.42;
-    let broad = foam_pattern(vec2<f32>(beside * 0.55, down * 0.6));
-    let fine = foam_pattern(vec2<f32>(beside * 2.1 + 9.0, down * 1.5));
-    return broad * 0.6 + fine * 0.5;
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var input = pbr_input_from_standard_material(in, is_front);
@@ -192,7 +206,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let top = in.world_normal.y > 0.02;
 @if(VERTEX_UVS_B) {
     // Dry columns only close the shape under the shore.
-    if top && in.uv_b.y < 0.5 {
+    if top && in.uv_b.y < 0.99 {
         discard;
     }
 }
@@ -257,10 +271,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let two = foam_pattern(at - flow * fract(first + 0.5) * 1.25 + 3.7);
             let bubbles = mix(one, two, abs(1.0 - 2.0 * first));
             foam = smoothstep(0.78, 0.98, bubbles + air * 0.62) * 0.85;
-            let lean = normalize(abs(in.world_normal.xz) + 0.001);
-            let height = in.world_position.y;
-            let threads = strands(at.x, height, time) * lean.y * lean.y + strands(at.y + 5.0, height, time) * lean.x * lean.x;
-            foam = max(foam * (1.0 - falling), falling * (0.12 + 0.88 * smoothstep(0.4, 0.68, threads)));
+            foam *= 1.0 - falling;
         }
         input.material.base_color = vec4<f32>(vec3<f32>(0.6, 0.66, 0.67) * foam, 1.0);
         input.material.perceptual_roughness = mix(input.material.perceptual_roughness, 0.75, foam);

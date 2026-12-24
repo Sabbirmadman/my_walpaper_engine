@@ -53,12 +53,16 @@ pub struct Build {
     pub radius: f32,
     /// Half the length of the straight part.
     pub half: f32,
+    /// Half of all the room it takes up, without legs stretched far out.
+    pub all: Vec3,
 }
 
 impl Build {
     pub fn new(size: Vec3) -> Self {
         let radius = (size.x.min(size.y) * 0.46).max(0.005);
-        Self { radius, half: (size.z * 0.42 - radius).max(0.0) }
+        let wide = size.x.min(size.z * 0.75);
+        let all = Vec3::new(wide * 0.45, size.y * 0.45, size.z * 0.5).max(Vec3::splat(0.005));
+        Self { radius, half: (size.z * 0.42 - radius).max(0.0), all }
     }
 
     /// How high its middle can be while it still stands on something.
@@ -175,10 +179,21 @@ impl Physics {
             .density(1.0)
             .friction(0.0)
             .friction_combine_rule(CoefficientCombineRule::Min)
-            .collision_groups(groups(ANIMAL, FIXED | WALL | ANIMAL | LOOSE));
+            .collision_groups(groups(ANIMAL, FIXED | WALL | LOOSE));
         let body =
             RigidBodyBuilder::dynamic().translation(at).lock_rotations().can_sleep(false).ccd_enabled(true);
-        self.world.insert(body, collider).0
+        let body = self.world.insert(body, collider).0;
+        // That one is slim, to get along between stones. For each other they
+        // are as large as they look.
+        let round = build.all.min_element() * 0.4;
+        let straight = build.all - round;
+        let shell = ColliderBuilder::round_cuboid(straight.x, straight.y, straight.z, round)
+            .density(0.0)
+            .friction(0.0)
+            .friction_combine_rule(CoefficientCombineRule::Min)
+            .collision_groups(groups(ANIMAL, ANIMAL));
+        self.world.insert_collider(shell, Some(body));
+        body
     }
 
     pub fn body(&self, handle: RigidBodyHandle) -> &RigidBody {
@@ -210,6 +225,17 @@ impl Physics {
         Some(Footing { height: at.y - hit.time_of_impact, up })
     }
 
+    /// What a small thing meets on its way: how far along, and which way that
+    /// side faces.
+    pub fn first_hit(&self, from: Vec3, way: Vec3, with: Group) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(from, way);
+        let (_, hit) =
+            self.world.query_pipeline_with_filter(filter(with)).cast_ray_and_get_normal(&ray, 1.0, false)?;
+        // The ground can be met from either side. From inside of something, the
+        // way out is free.
+        (hit.normal.dot(way) < 0.0).then_some((hit.time_of_impact, hit.normal))
+    }
+
     /// Whether a body fits here without touching anything.
     pub fn fits(&self, build: Build, at: Vec3, turn: Quat, except: Option<RigidBodyHandle>) -> bool {
         let mut filter = filter(FIXED | WALL | ANIMAL | LOOSE);
@@ -236,7 +262,7 @@ impl Physics {
     /// The way off another animal that this one is standing on.
     pub fn standing_on_animal(&self, handle: RigidBodyHandle) -> Option<Vec3> {
         let body = &self.world.bodies[handle];
-        let own = *body.colliders().first()?;
+        let own = *body.colliders().last()?;
         self.world.contact_pairs_with(own).find_map(|pair| {
             let other = if pair.collider1 == own { pair.collider2 } else { pair.collider1 };
             let other = self.world.colliders.get(other)?;
@@ -261,6 +287,36 @@ impl Physics {
             let against = |axis: usize| if speed[axis] * way[axis] < 0.0 { 0.0 } else { speed[axis] };
             body.set_linvel(Vec3::new(against(0), speed.y, against(2)), true);
         }
+    }
+
+    /// How far bodies are inside of the glass and of each other, in words.
+    pub fn audit(&self) -> String {
+        let (mut count, mut through, mut most, mut deepest, mut deep) = (0, 0, 0.0_f32, 0.0_f32, 0);
+        for (_, body) in self.world.bodies.iter() {
+            for &handle in body.colliders() {
+                let Some(collider) = self.world.colliders.get(handle) else { continue };
+                count += 1;
+                if let Some(inside) = self.inside {
+                    let bounds = collider.compute_aabb();
+                    let over = (inside.low - bounds.mins).max(bounds.maxs - inside.high).with_y(0.0);
+                    most = most.max(over.max_element());
+                    through += usize::from(over.max_element() > 0.01);
+                }
+                let into = self
+                    .world
+                    .contact_pairs_with(handle)
+                    .filter_map(|pair| pair.find_deepest_contact().map(|(_, contact)| -contact.dist))
+                    .fold(0.0, f32::max);
+                deepest = deepest.max(into);
+                deep += usize::from(into > 0.02);
+            }
+        }
+        format!(
+            "{count} bodies: {through} reach into the glass (at most {:.1} mm), {deep} are over 2 mm deep in \
+             something else (at most {:.1} mm)",
+            most * 100.0,
+            deepest * 100.0
+        )
     }
 
     pub fn step(&mut self, seconds: f32) {

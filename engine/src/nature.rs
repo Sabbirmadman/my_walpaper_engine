@@ -42,7 +42,62 @@ impl Plugin for NaturePlugin {
         app.init_resource::<Pool>()
             .init_resource::<Drawn>()
             .init_resource::<Deeds>()
-            .add_systems(Update, (carry_out, live, draw).chain());
+            .add_systems(Update, (carry_out, live, (draw, ride)).chain());
+    }
+}
+
+/// Lies on the water, held by a stem.
+#[derive(Component)]
+pub struct Afloat {
+    home: Transform,
+    reach: f32,
+    /// How far it has drifted from above its root, and how fast it goes.
+    off: Vec2,
+    speed: Vec2,
+    up: Vec3,
+}
+
+impl Afloat {
+    pub fn new(home: Transform, reach: f32) -> Self {
+        Self { home, reach, off: Vec2::ZERO, speed: Vec2::ZERO, up: Vec3::Y }
+    }
+}
+
+/// Leaves and flowers go up and down with the water, lean with its waves, and
+/// drift until the stem holds them.
+fn ride(time: Res<Time>, pool: Res<Pool>, mut all: Query<(&mut Transform, &mut Afloat)>) {
+    let seconds = time.delta_secs().min(0.05);
+    if seconds <= 0.0 {
+        return;
+    }
+    for (mut place, mut own) in &mut all {
+        let home = own.home.translation.xz();
+        let at = home + own.off;
+        let reach = own.reach * 0.6;
+        let [east, west, south, north] = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].map(|way| {
+            let there = at + way * reach;
+            pool.level(there.x, there.y)
+        });
+        let Some(middle) = pool.level(at.x, at.y) else {
+            // Left behind by the water, it lies on the bottom.
+            if let Some(floor) = pool.floor_at(at.x, at.y) {
+                place.translation.y += (floor + 0.01 - place.translation.y) * (seconds * 4.0).min(1.0);
+            }
+            continue;
+        };
+        let level = |side: Option<f32>| side.unwrap_or(middle);
+        let slope = Vec3::new(level(west) - level(east), 2.0 * reach.max(0.01), level(north) - level(south));
+        let part = 1.0 - (-6.0 * seconds).exp();
+        own.up = own.up.lerp(slope.normalize(), part).normalize();
+        let pull = (pool.flow(at.x, at.y) - own.speed) * 2.0 - own.off * 5.0;
+        own.speed += pull * seconds;
+        own.off = (own.off + own.speed * seconds).clamp_length_max(0.3);
+        // As high as the water under all of it, not only under its middle.
+        let height = (middle * 2.0 + level(east) + level(west) + level(south) + level(north)) / 6.0;
+        place.translation.x = home.x + own.off.x;
+        place.translation.z = home.y + own.off.y;
+        place.translation.y += (height + 0.006 - place.translation.y) * (1.0 - (-18.0 * seconds).exp());
+        place.rotation = Quat::from_rotation_arc(Vec3::Y, own.up) * own.home.rotation;
     }
 }
 
@@ -88,6 +143,7 @@ pub fn live(
     mut pool: ResMut<Pool>,
     mut roamers: Query<(&mut Transform, &mut Roamer)>,
     mut loose: Query<(&mut Transform, &Loose), Without<Roamer>>,
+    mut checked: Local<f32>,
 ) {
     let seconds = time.delta_secs().min(0.1);
     if seconds <= 0.0 {
@@ -111,6 +167,11 @@ pub fn live(
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
         }
+    }
+    *checked += seconds;
+    if crate::times::wanted() && *checked > 1.5 {
+        *checked = 0.0;
+        eprintln!("@time {}", physics.audit());
     }
     for (mut place, roamer) in &mut roamers {
         *place = roamer.shown(physics, *place, seconds);

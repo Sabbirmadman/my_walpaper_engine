@@ -239,6 +239,10 @@ pub struct Object {
     /// Not fixed in place: it falls, rolls and can be pushed.
     #[serde(default)]
     pub loose: bool,
+    /// Lies on the water, rides its waves and tugs at its stem in a current,
+    /// like the leaves of water lilies. Its `position` height doesn't matter.
+    #[serde(default)]
+    pub floats: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]
