@@ -136,6 +136,34 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   `{"flash": 3}`, the seconds from one flash to the next.
 - Glowing dust: tiny glowing spheres with `scatter` and `roam`.
 
+### Things that live
+
+An object with `food` is somewhere to eat, and an animal with a `life` goes there, grows old, dies and is followed by others. So a tank
+keeps itself going: light brings the food back, plants grow, bodies are carried off or rot and feed the plants around them, and
+young come out where there is enough for them.
+
+`"food": {"kind", "refill", "grows"}` on a model that stays put. Each copy has its own.
+
+- `kind` is any word that animals then name. `nectar` is in the flowers of a plant, which are found by their colour. Everything else is on
+  all of it: `algae` on water plants, `leaves`, `dead wood` on logs, `small pools` in bromeliads.
+- `refill` is the hours of life until it is all there again.
+- `grows` is the days until a plant is full-grown. It starts smaller, and shrinks a little where it is eaten. What it needs at full size is kept free.
+
+`"life": {...}` inside `roam`:
+
+| | |
+|---|---|
+| `eats` | kinds of food, and `bodies` for animals that died. Hunters use `hunt` instead |
+| `eating`, `meal`, `hungry` | the animation, how many seconds a meal takes, and seconds until the next |
+| `days` | the least and most days it lives. Without them it doesn't age |
+| `dying`, `rolls` | the animation, or how many degrees it rolls over: 172 for beetles and flies, 88 for fish and butterflies |
+| `born`, `young` | the kind of food in which young grow up out of sight, and how large they come out (0.1 to 1) |
+| `nest`, `carrying` | for ants: the name of the object they live in. They carry pieces of bodies there with this animation |
+
+`"day": 600` at the top of the file is how many seconds a day of life takes (3600 if left out). Fliers need `"lands": true` to sit on
+flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
+`engine/ANIMALS.md` says how each animal really lives, and what it eats.
+
 ## What makes it look real
 
 - One clear subject, off centre, with lower things around it and some empty ground.
@@ -149,6 +177,10 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 `terrarium-engine --inspect scenes/NAME.json` lists everything that clips, floats, hangs over, is buried or sticks out of
 the glass, worst first, as text and then as one line of JSON, and ends. Lengths are in mm (one unit is 100 mm).
 
+`terrarium-engine --live 20 scenes/NAME.json` lets the tank live for 20 days without drawing it and says ten times how everyone is,
+with the `fewest` there ever were of each kind. Use it after changing who eats whom: no kind may die out. With `TERRARIUM_LIFE=30`
+in front, life goes 30 times as fast as the animals move, which is quicker but makes them miss more meals.
+
 The running preview takes these lines on its input:
 
 | Line | What it does |
@@ -158,6 +190,7 @@ The running preview takes these lines on its input:
 | `outline all`, `outline off` | a line around everything: blue stone and wood, green plants, yellow animals |
 | `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows. An animal is followed as well. `pick` alone lets go of it |
 | `follow X Y` | goes along with the animal at that part of the picture. Beside all animals it returns to the view from before. Alone, it only takes the marks of `pick` away |
+| `life` | says how everyone is, as `@life` and JSON: days gone by, born, died, eaten, how many are grown, young, dead or not born yet, and how much food is left. `life 50` lets them age, grow and get hungry 50 times as fast, to see whether it lasts |
 | `build on`, `build off` | whether what is new in a scene file is shown one thing after the other |
 | `build again` | shows once more how the whole scene is put together |
 

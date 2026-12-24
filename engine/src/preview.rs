@@ -55,6 +55,7 @@ use crate::{
     check::{Checks, Say},
     edit::{Around, Editor},
     follow::Follow,
+    life::Clock,
     pace::Pace,
     times, usage,
     world::SceneFile,
@@ -232,7 +233,7 @@ fn obey(
     mut orbit: ResMut<Orbit>,
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
-    (mut editor, mut follow): (ResMut<Editor>, ResMut<Follow>),
+    (mut editor, mut follow, mut clock): (ResMut<Editor>, ResMut<Follow>, ResMut<Clock>),
 ) {
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
@@ -275,6 +276,10 @@ fn obey(
                 (Some(x), Some(y)) => follow.spot = Some(Vec2::new(x, y)),
                 // Only the marks go away.
                 _ => editor.let_go(),
+            },
+            "life" => match numbers.next() {
+                Some(speed) => clock.speed = speed.clamp(0.0, 1000.0),
+                None => clock.say = true,
             },
             "build" if rest == "again" => editor.again(),
             "build" => editor.building = rest != "off",

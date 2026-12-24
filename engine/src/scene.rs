@@ -28,6 +28,9 @@ pub struct Scene {
     /// How strongly everything is pulled down, in units per second squared.
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    /// How many seconds a day in the life of its animals and plants lasts.
+    #[serde(default = "default_day")]
+    pub day: f32,
     pub objects: Vec<Object>,
 }
 
@@ -243,6 +246,63 @@ pub struct Object {
     /// like the leaves of water lilies. Its `position` height doesn't matter.
     #[serde(default)]
     pub floats: bool,
+    /// Animals find something to eat here.
+    #[serde(default)]
+    pub food: Option<Food>,
+}
+
+/// Something that is eaten and comes back by itself. Each copy has its own.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Food {
+    /// Any word. Animals name it in what they eat. `nectar` is in the flowers
+    /// of a plant, everything else is on all of it.
+    pub kind: String,
+    /// Hours of life until it is all there again.
+    #[serde(default = "one")]
+    pub refill: f32,
+    /// Days until it is full-grown. It starts smaller, and gets smaller again
+    /// where it is eaten.
+    #[serde(default)]
+    pub grows: Option<f32>,
+}
+
+/// How an animal lives: what it eats, how old it gets, and where it is born.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Life {
+    /// Kinds of food, as objects name them. `bodies` are animals that died.
+    #[serde(default)]
+    pub eats: Vec<String>,
+    /// The animation for eating, and how many seconds that takes.
+    #[serde(default)]
+    pub eating: Option<String>,
+    #[serde(default = "default_meal")]
+    pub meal: f32,
+    /// Seconds until it is hungry again.
+    #[serde(default = "default_hunger")]
+    pub hungry: f32,
+    /// The least and the most days it lives. Without them it doesn't age.
+    #[serde(default)]
+    pub days: Option<[f32; 2]>,
+    /// The animation for dying. Without one it stops moving and lies down,
+    /// rolled over by so many degrees.
+    #[serde(default)]
+    pub dying: Option<String>,
+    #[serde(default)]
+    pub rolls: f32,
+    /// The kind of food in which its young grow up out of sight. They come out
+    /// there, this large, and only if there is enough of it.
+    #[serde(default)]
+    pub born: Option<String>,
+    #[serde(default = "default_young")]
+    pub young: f32,
+    /// The name of the object where it lives. It carries food there instead of
+    /// eating it at once, playing this animation, and calls the others.
+    #[serde(default)]
+    pub nest: Option<String>,
+    #[serde(default)]
+    pub carrying: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -343,6 +403,9 @@ pub struct Roam {
     /// Catches other animals that have settled near it.
     #[serde(default)]
     pub hunt: Option<Hunt>,
+    /// Lives: eats, grows old, dies, and others are born.
+    #[serde(default)]
+    pub life: Option<Life>,
 }
 
 /// How an animal catches others with its tongue. Lengths are in lengths of its
@@ -694,6 +757,18 @@ fn default_clear_ground() -> f32 {
 fn default_sight() -> f32 {
     1.8
 }
+fn default_day() -> f32 {
+    3600.0
+}
+fn default_meal() -> f32 {
+    8.0
+}
+fn default_hunger() -> f32 {
+    90.0
+}
+fn default_young() -> f32 {
+    0.4
+}
 fn default_hungry() -> f32 {
     25.0
 }
@@ -767,6 +842,9 @@ impl Scene {
 
     /// Finds the mistakes that would otherwise draw nothing, or take forever.
     fn check(&self) -> Result<(), String> {
+        if self.day <= 0.0 {
+            return Err("a day needs more than 0 seconds".into());
+        }
         if self.camera.position.distance(self.camera.target) < 0.01 {
             return Err("the camera's position and target are the same place".into());
         }
@@ -809,6 +887,36 @@ impl Scene {
                 })
             {
                 return Err(format!("{label} stands on \"{ground}\", which is not a terrain in the file"));
+            }
+            if let Some(food) = &object.food {
+                if !matches!(object.shape, Shape::Model { .. }) || object.roam.is_some() {
+                    return Err(format!("{label} has food, which only models that stay put can have"));
+                }
+                if food.refill <= 0.0 || food.grows.is_some_and(|days| days <= 0.0) {
+                    return Err(format!("{label} has food that needs more than 0 hours and days"));
+                }
+            }
+            if let Some(life) = object.roam.as_ref().and_then(|roam| roam.life.as_ref()) {
+                let is_food = |kind: &str| {
+                    self.objects.iter().any(|other| other.food.as_ref().is_some_and(|food| food.kind == kind))
+                };
+                for kind in life.eats.iter().filter(|kind| *kind != "bodies").chain(&life.born) {
+                    if !is_food(kind) {
+                        return Err(format!("{label} needs \"{kind}\", which no object has as its \"food\""));
+                    }
+                }
+                if let Some(nest) = &life.nest
+                    && !self.objects.iter().any(|other| other.name == *nest)
+                {
+                    return Err(format!("{label} lives in \"{nest}\", which is not in the file"));
+                }
+                if life.days.is_some_and(|[least, most]| least <= 0.0 || most < least)
+                    || !(0.1..=1.0).contains(&life.young)
+                {
+                    return Err(format!(
+                        "{label} needs days above 0, the least first, and young from 0.1 to 1"
+                    ));
+                }
             }
             if let Some(roam) = &object.roam {
                 let [low, high] = roam.within;

@@ -176,6 +176,9 @@ pub fn live(
         times::part("physics", || physics.step(part));
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());
+            if let Some(soil) = soil {
+                roamer.stay_above(physics, soil);
+            }
         }
     }
     *checked += seconds;

@@ -70,6 +70,18 @@ impl Build {
         self.radius * 1.9 + self.half * 1.1
     }
 
+    /// The same body when the animal is so much larger.
+    pub fn scaled(self, size: f32) -> Self {
+        Self { radius: self.radius * size, half: self.half * size, all: self.all * size }
+    }
+
+    /// What it is for other animals.
+    fn shell(self) -> SharedShape {
+        let round = self.all.min_element() * 0.4;
+        let straight = self.all - round;
+        SharedShape::round_cuboid(straight.x, straight.y, straight.z, round)
+    }
+
     pub fn shape(self) -> SharedShape {
         if self.half > 0.0 {
             SharedShape::capsule_z(self.half, self.radius)
@@ -185,15 +197,32 @@ impl Physics {
         let body = self.world.insert(body, collider).0;
         // That one is slim, to get along between stones. For each other they
         // are as large as they look.
-        let round = build.all.min_element() * 0.4;
-        let straight = build.all - round;
-        let shell = ColliderBuilder::round_cuboid(straight.x, straight.y, straight.z, round)
+        let shell = ColliderBuilder::new(build.shell())
             .density(0.0)
             .friction(0.0)
             .friction_combine_rule(CoefficientCombineRule::Min)
             .collision_groups(groups(ANIMAL, ANIMAL));
         self.world.insert_collider(shell, Some(body));
         body
+    }
+
+    /// Makes an animal's body as large as this one.
+    pub fn resize(&mut self, handle: RigidBodyHandle, build: Build) {
+        let colliders = self.world.bodies[handle].colliders().to_vec();
+        let shapes = [build.shape(), build.shell()];
+        for (collider, shape) in colliders.into_iter().zip(shapes) {
+            if let Some(collider) = self.world.colliders.get_mut(collider) {
+                collider.set_shape(shape);
+            }
+        }
+    }
+
+    /// Whether other animals bump into this one. They don't push the dead.
+    pub fn bumps(&mut self, handle: RigidBodyHandle, does: bool) {
+        let shell = self.world.bodies[handle].colliders().last().copied();
+        if let Some(shell) = shell.and_then(|shell| self.world.colliders.get_mut(shell)) {
+            shell.set_enabled(does);
+        }
     }
 
     pub fn body(&self, handle: RigidBodyHandle) -> &RigidBody {
