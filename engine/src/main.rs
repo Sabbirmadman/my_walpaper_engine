@@ -48,6 +48,7 @@ mod touch;
 mod upscale;
 mod usage;
 mod water;
+mod ways;
 mod world;
 
 use std::{path::PathBuf, time::Duration};

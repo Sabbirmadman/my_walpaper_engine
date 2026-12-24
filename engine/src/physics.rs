@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use rapier3d::{
     parry::{query::ShapeCastOptions, shape::HeightFieldFlags, utils::Array2},
     prelude::{
-        CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+        CoefficientCombineRule, Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
         InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray, RigidBody, RigidBodyBuilder,
         RigidBodyHandle, SharedShape, TriMeshFlags,
     },
@@ -291,6 +291,49 @@ impl Physics {
         self.world
             .cast_shape(&Pose::from_translation(from), to - from, &*shape.0, options, filter(FIXED))
             .map_or(1.0, |(_, hit)| hit.time_of_impact)
+    }
+
+    /// Whether there is room for a ball here among everything that stands still.
+    /// Who moves will be gone, and who is at the goal is who it goes to.
+    pub fn has_room(&self, own: RigidBodyHandle, radius: f32, at: Vec3, goal: Vec2) -> bool {
+        let counts = |_: ColliderHandle, collider: &Collider| {
+            let groups = collider.collision_groups();
+            if groups.memberships != ANIMAL {
+                return true;
+            }
+            let still = collider.parent().is_some_and(|other| self.body(other).linvel().length() < 0.05);
+            let there = collider.position().translation.xz().distance(goal) < 0.1 + radius;
+            groups.filter == ANIMAL && still && !there
+        };
+        let filter = filter(FIXED | WALL | ANIMAL | LOOSE).exclude_rigid_body(own).predicate(&counts);
+        self.world
+            .query_pipeline_with_filter(filter)
+            .intersect_shape(Pose::from_translation(at), &*SharedShape::ball(radius).0)
+            .next()
+            .is_none()
+    }
+
+    /// The first animal on this way: where it is and how it moves.
+    pub fn who_is_ahead(
+        &self,
+        own: RigidBodyHandle,
+        radius: f32,
+        at: Vec3,
+        way: Vec3,
+    ) -> Option<(Vec3, Vec3)> {
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let is_shell = |_: ColliderHandle, collider: &Collider| collider.collision_groups().filter == ANIMAL;
+        let filter = filter(ANIMAL).exclude_rigid_body(own).predicate(&is_shell);
+        let (hit, _) = self.world.cast_shape(
+            &Pose::from_translation(at),
+            way,
+            &*SharedShape::ball(radius).0,
+            options,
+            filter,
+        )?;
+        let other = self.world.colliders.get(hit)?;
+        Some((other.position().translation, self.body(other.parent()?).linvel()))
     }
 
     /// The way off another animal that this one is standing on.
