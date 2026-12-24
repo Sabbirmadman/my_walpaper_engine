@@ -39,7 +39,7 @@ for (const file of readdirSync(path.join(resources, "bin"))) chmodSync(path.join
 for (const file of readdirSync(import.meta.dirname).filter((name) => name !== "mac" && name !== "build.mjs")) {
   copy(path.join(import.meta.dirname, file), path.join(resources, "app", file));
 }
-for (const guide of ["SCENES.md", "ANIMALS.md"]) copy(path.join(engine, guide), path.join(resources, guide));
+for (const guide of ["SCENES.md", "ANIMALS.md", "DINOSAURS.md"]) copy(path.join(engine, guide), path.join(resources, guide));
 if (existsSync(path.join(engine, "skills"))) copy(path.join(engine, "skills"), path.join(resources, "skills"));
 copy(path.join(engine, "scenes"), path.join(resources, "scenes"));
 // The raw scans are only needed to make the models in the library.

@@ -84,7 +84,7 @@ export const TOOLS = [
     }, ["file"]),
 
   tool("list_files", "List files", "Every file in scenes, assets and skills, or in one folder, with its size in bytes. Also what was removed and can be put back.", { folder: text("Such as assets/library") }, [], true),
-  tool("read_file", "Read a file", "The text or picture in a file. SCENES.md says how scenes are written, and ANIMALS.md how the animals live.", { path: text("Such as SCENES.md or assets/models.json") }, ["path"], true),
+  tool("read_file", "Read a file", "The text or picture in a file. SCENES.md says how scenes are written, ANIMALS.md how the animals live, and DINOSAURS.md how the dinosaurs behaved.", { path: text("Such as SCENES.md or assets/models.json") }, ["path"], true),
   tool("write_file", "Write a file", "Makes or replaces a text file in scenes, assets or skills. A scene is checked by the engine first.", { path: text("Such as skills/planting/notes.md"), text: text("All of the new text") }, ["path", "text"]),
   tool("add_file", "Add a file", "Copies a model or picture from this computer into the app, such as one that was just made. It never replaces one.", { from: text("The whole path of the file on this computer"), path: text("Where it goes, such as assets/library/ivy.glb") }, ["from", "path"]),
   tool("move_file", "Move or rename a file", "Moves a file. Wallpapers that use it are changed to match.", { from: text("Such as assets/ivy.glb"), to: text("Such as assets/library/ivy.glb") }, ["from", "to"]),

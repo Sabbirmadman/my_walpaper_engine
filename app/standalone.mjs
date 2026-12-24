@@ -12,7 +12,7 @@ import { createApp } from "./server.mjs";
 const [engine, resources] = process.argv.slice(2).map((name) => path.resolve(name));
 const home = homeFolder();
 mkdirSync(home, { recursive: true });
-for (const guide of ["SCENES.md", "ANIMALS.md"]) cpSync(path.join(resources, guide), path.join(home, guide));
+for (const guide of ["SCENES.md", "ANIMALS.md", "DINOSAURS.md"]) cpSync(path.join(resources, guide), path.join(home, guide));
 
 // What came with the app before, so that what a person removed stays away.
 const list = path.join(home, "came-with-app.json");
