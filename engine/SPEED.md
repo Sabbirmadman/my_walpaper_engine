@@ -369,6 +369,19 @@ took about 12 s, and the picture stood still for as long.
 The first picture of the forest comes after 11 to 12 s the first time, and after 5
 to 6 s every other time. The desert jar takes 4.4 and 2.0 s.
 
+### How fast the gallery answers
+
+Every click in it shows within 30 ms, also the first one. The cards stay when nothing
+in them changed, a heart or a removal shows before the app has answered, and the
+lists of the other shelves are fetched when the gallery opens.
+
+Its pictures come from the engine, one at a time, 9 to 25 s each, and only for what
+has changed: the scene, a model in it or the engine. While other sessions were
+building, the app then stood still for up to 16 s, because it waited for the disk
+after each change to its database: 244 ms in the middle and up to 4.5 s, 60 times in
+a row. With `synchronous = NORMAL` it is 1 ms, and the longest wait seen in the app
+was 0.8 s. Small files for the engine are now written without waiting as well.
+
 ### Tried, and no help
 
 All in the forest on the Radeon, so a Mac may still answer differently.

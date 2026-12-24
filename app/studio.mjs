@@ -2,13 +2,16 @@
 // file is right, what clips or floats in it, and how it looks.
 
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 /** The picture sharpens, and models finish loading, over the first second or two. */
 const SETTLED = 60;
 const LONGEST = 40_000;
+/** Where nothing moves, the engine soon sends only one picture a second. */
+const AT_REST = 700;
 /** For letting a tank live, and about how many seconds go by in it meanwhile. */
 const LIVED = 60_000;
 const SECONDS = 700;
@@ -30,11 +33,12 @@ export function createStudio({ root, engine }) {
       for (const until = Date.now() + LONGEST; !engine() && !closed && Date.now() < until; ) await sleep(250);
       if (closed) throw new Error("The app is closing.");
       if (!engine()) throw new Error("The engine is not running yet. Its window says why, or try again in a minute.");
-      writeFileSync(file, typeof scene === "string" ? scene : JSON.stringify(scene));
+      // Nobody waits for the disk here, which takes seconds when it is busy.
+      await writeFile(file, typeof scene === "string" ? scene : JSON.stringify(scene));
       try {
         return await work(file);
       } finally {
-        rmSync(file, { force: true });
+        rm(file, { force: true }).catch(() => {});
       }
     });
     queue = result.catch(() => {});
@@ -77,13 +81,14 @@ export function createStudio({ root, engine }) {
       return { speed, ...JSON.parse(last.slice(6)) };
     });
 
-  /** A JPEG of the scene from its own camera. */
-  const photograph = (scene) =>
+  /** A JPEG of the scene from its own camera, after so many pictures. */
+  const photograph = (scene, settled = SETTLED) =>
     withScene(scene, (file) => new Promise((resolve, reject) => {
       const child = spawn(engine(), ["--preview", file], { cwd: root, windowsHide: true });
       running.add(child);
       let bytes = Buffer.alloc(0);
       let frames = 0;
+      let last = 0;
       let picture = null;
       let problem = "";
       const timer = setTimeout(() => child.kill(), LONGEST);
@@ -92,7 +97,9 @@ export function createStudio({ root, engine }) {
         bytes = Buffer.concat([bytes, data]);
         while (!picture && bytes.length >= 4 && bytes.length >= 4 + bytes.readUInt32LE(0)) {
           const size = 4 + bytes.readUInt32LE(0);
-          if (++frames === SETTLED) {
+          const rests = frames >= SETTLED / 2 && Date.now() - last > AT_REST;
+          last = Date.now();
+          if (++frames === settled || rests) {
             picture = Buffer.from(bytes.subarray(4, size));
             child.stdin.end();
           }

@@ -203,31 +203,35 @@ export function openAssets({ db, root, starters, studio, changed }) {
     return studio.photograph(stage(file, part));
   }
 
-  // Pictures for the gallery are made one at a time, while somebody looks at it.
-  let drawing = false;
   const failed = new Set();
-  async function drawMissing() {
-    if (drawing) return;
-    drawing = true;
-    try {
-      for (const file of files()) {
-        const row = measure(file);
-        if (row.pictured || isPicture(file) || !file.endsWith(".glb") || failed.has(`${file} ${row.changed}`)) continue;
-        try {
-          draw.run(await look(file), Date.now(), file);
-          changed();
-        } catch (error) {
-          failed.add(`${file} ${row.changed}`);
-          console.log(`No picture of ${file}: ${error.message}`);
-        }
+  /** Makes the pictures there are none of yet, for as long as they are `wanted()`. */
+  async function drawMissing(wanted) {
+    for (const file of files()) {
+      if (!wanted()) return;
+      const row = measure(file);
+      if (row.pictured || isPicture(file) || !file.endsWith(".glb") || failed.has(`${file} ${row.changed}`)) continue;
+      try {
+        draw.run(await look(file), Date.now(), file);
+        changed();
+      } catch (error) {
+        if (!wanted()) return;
+        failed.add(`${file} ${row.changed}`);
+        console.log(`No picture of ${file}: ${error.message}`);
       }
-    } finally {
-      drawing = false;
+    }
+  }
+
+  /** Reads what is new, a little at a time, so that the gallery is there at once later. */
+  async function prepare() {
+    for (const file of files()) {
+      if (existsSync(main(file))) measure(file);
+      await new Promise(setImmediate);
     }
   }
 
   return {
     all,
+    prepare,
     look,
     drawMissing,
     usedBy,
