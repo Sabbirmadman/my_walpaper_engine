@@ -287,9 +287,14 @@ pub struct Life {
     /// Seconds until it is hungry again.
     #[serde(default = "default_hunger")]
     pub hungry: f32,
-    /// The least and the most days it lives. Without them it doesn't age.
+    /// The least and the most days a real one lives. Without them it doesn't
+    /// age. Here that goes by in minutes, see `minutes`.
     #[serde(default)]
     pub days: Option<[f32; 2]>,
+    /// How many minutes one of middling age lives here. Left out, it follows
+    /// from the days: 10 for a fly, 20 for a frog, 40 for a large dinosaur.
+    #[serde(default)]
+    pub minutes: Option<f32>,
     /// The animation for dying. Without one it stops moving and lies down,
     /// rolled over by so many degrees.
     #[serde(default)]
@@ -1103,6 +1108,9 @@ impl Scene {
                     && !self.objects.iter().any(|other| other.name == *nest)
                 {
                     return Err(format!("{label} lives in \"{nest}\", which is not in the file"));
+                }
+                if life.minutes.is_some_and(|minutes| minutes <= 0.0) {
+                    return Err(format!("{label} has to live for more than 0 minutes"));
                 }
                 if life.days.is_some_and(|[least, most]| least <= 0.0 || most < least)
                     || !(0.1..=1.0).contains(&life.young)

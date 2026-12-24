@@ -17,12 +17,12 @@ use crate::{
     water::Pool,
 };
 
-/// How fast life goes by.
+/// How fast life goes by. How fast anything moves has nothing to do with it.
 #[derive(Resource)]
 pub struct Clock {
-    /// Seconds in a day of its life.
+    /// Seconds in a day of the tank, in which light brings food back.
     pub day: f32,
-    /// More than 1 lets everything age, grow and get hungry faster.
+    /// More than 1 lets everything age, grow, rot and get hungry faster.
     pub speed: f32,
     /// Say how everyone is, once.
     pub say: bool,
@@ -34,9 +34,30 @@ impl Default for Clock {
     }
 }
 
+/// How long real animals live, in days, and for how many minutes they do here.
+/// Between these it goes evenly, so whoever lives longer there does here.
+const LIVES: [(f32, f32); 4] = [(1.0, 5.0), (15.0, 10.0), (1000.0, 20.0), (10000.0, 40.0)];
+
+/// The minutes that a life of so many days takes here.
+fn minutes(days: f32) -> f32 {
+    let last = LIVES.len() - 2;
+    let part = LIVES[1..].iter().position(|&(end, _)| days <= end).unwrap_or(last);
+    let ((from, least), (to, most)) = (LIVES[part], LIVES[part + 1]);
+    least * (most / least).powf((days / from).ln() / (to / from).ln())
+}
+
+/// How many days of its life go by in a second.
+fn days_a_second(life: &Life) -> f32 {
+    let Some([least, most]) = life.days else { return 0.0 };
+    let days = (least + most) / 2.0;
+    days / (life.minutes.unwrap_or_else(|| minutes(days)) * 60.0)
+}
+
 /// What has happened since the scene was opened.
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct Census {
+    /// How long everything has lived, and how many days of the tank that is.
+    pub seconds: f64,
     pub days: f32,
     pub born: u32,
     pub died: u32,
@@ -87,10 +108,11 @@ impl Table {
         if self.days.is_some() { self.full * (SPROUT + (1.0 - SPROUT) * self.grown) } else { self.full }
     }
 
-    fn eat(&mut self) {
-        self.left = (self.left - 0.34).max(0.0);
+    /// `worth` is for how many meals this one has to do.
+    fn eat(&mut self, worth: f32) {
+        self.left = (self.left - 0.34 * worth).max(0.0);
         if self.days.is_some() && self.kind != "nectar" {
-            self.grown = (self.grown - 0.03).max(0.0);
+            self.grown = (self.grown - 0.03 * worth).max(0.0);
         }
     }
 
@@ -110,6 +132,10 @@ pub struct Living {
     until: f32,
     /// Seconds until it is hungry.
     appetite: f32,
+    /// Seconds since it got hungry, and how long it usually takes from then
+    /// until it has eaten. Its legs are no faster when life is.
+    hungry: f32,
+    trip: f32,
     /// Of its body, once it is dead.
     left: f32,
     /// Days until a young one can take its place, once it is gone.
@@ -127,8 +153,29 @@ impl Living {
         let mut random = Random::new(seed ^ 0x51fe);
         let until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
         let age = if until.is_finite() { until * random.between(0.05, 0.85) } else { 1.0 };
+        let trip = life.meal;
         let appetite = life.hungry * random.unit();
-        Self { age, until, appetite, left: 1.0, expecting: None, nest, wet: 0.0, shuns: Vec::new(), random }
+        Self {
+            age,
+            until,
+            appetite,
+            hungry: 0.0,
+            trip,
+            left: 1.0,
+            expecting: None,
+            nest,
+            wet: 0.0,
+            shuns: Vec::new(),
+            random,
+        }
+    }
+
+    /// How fast it gets hungry when life goes this fast. No faster than its
+    /// legs can keep up with, or it would starve on the way to its food. So its
+    /// meals are fewer then, and each does for more.
+    fn appetite_for(&self, every: f32, speed: f32) -> f32 {
+        let most = every / (self.trip.max(1.0) * TRIPS);
+        speed.min(most.max(1.0))
     }
 
     /// How large it is at its age. It is full-grown after a sixth of its life.
@@ -191,6 +238,8 @@ fn run_trial(
 
 /// Seconds between two looks at everyone.
 const LOOKS: f32 = 0.25;
+/// The time between two meals is at least so many times what one trip takes.
+const TRIPS: f32 = 3.0;
 /// Hours until a body that nobody finds has rotted.
 const ROTS: f32 = 24.0;
 /// Seconds under water after which one that lives on land is dead.
@@ -227,8 +276,10 @@ pub fn go_on(
     let _timed = crate::times::rest_of("life");
     let physics = &mut *physics;
     let soil = soil.as_deref();
-    let seconds = std::mem::take(&mut *waited) * clock.speed;
+    let moment = std::mem::take(&mut *waited);
+    let seconds = moment * clock.speed;
     let days = seconds / clock.day.max(1.0);
+    census.seconds += f64::from(seconds);
     census.days += days;
 
     for (_, mut table, mut place) in &mut tables {
@@ -277,7 +328,7 @@ pub fn go_on(
             roamer.grow(physics, size);
             continue;
         }
-        living.age += days;
+        living.age += seconds * days_a_second(&life);
         let at = physics.body(roamer.body).translation();
         let is_under =
             roamer.is_of_the_land(&pool, at) && pool.level(at.x, at.z).is_some_and(|level| at.y < level);
@@ -289,7 +340,11 @@ pub fn go_on(
             continue;
         }
         roamer.grow(physics, living.size(&life));
-        roamer.get_hungry(seconds * (1.0 - 1.0 / clock.speed.max(0.01)));
+        if let Some(every) = roamer.hunt().map(|hunt| hunt.hungry) {
+            // It gets hungry by itself as well, as fast as it moves.
+            roamer.get_hungry(moment * (living.appetite_for(every, clock.speed) - 1.0));
+        }
+        let faster = living.appetite_for(life.hungry, clock.speed);
 
         if let Some(place) = roamer.done.take() {
             if place == own {
@@ -300,8 +355,9 @@ pub fn go_on(
                 census.meals += 1;
                 living.shuns.clear();
                 living.appetite = life.hungry * living.random.between(0.7, 1.3);
+                living.trip += (std::mem::take(&mut living.hungry) - living.trip) * 0.3;
                 if let Ok((_, mut table, _)) = tables.get_mut(place) {
-                    table.eat();
+                    table.eat(clock.speed / faster);
                 } else {
                     bitten.push(place);
                     if let Some(nest) = living.nest {
@@ -321,8 +377,13 @@ pub fn go_on(
             living.shuns.push(place);
             living.appetite = living.appetite.max(living.random.between(1.0, 4.0));
         }
-        living.appetite -= seconds;
-        if living.appetite > 0.0 || !roamer.is_free() {
+        living.appetite -= moment * faster;
+        if living.appetite > 0.0 {
+            living.hungry = 0.0;
+            continue;
+        }
+        living.hungry += moment;
+        if !roamer.is_free() {
             continue;
         }
         let stay = life.meal * living.random.between(0.7, 1.3);
@@ -526,7 +587,7 @@ fn tell(
         })
         .collect();
     let about = json!({
-        "days": short(census.days), "born": census.born, "died": census.died,
+        "seconds": census.seconds.round(), "days": short(census.days), "born": census.born, "died": census.died,
         "eaten": census.eaten, "meals": census.meals, "pieces": census.pieces, "rotted": census.rotted,
         "animals": animals, "bodies": bodies, "food": food,
     });
@@ -582,6 +643,7 @@ mod tests {
             meal: 3.0,
             hungry: 12.0,
             days: Some([4.0, 8.0]),
+            minutes: Some(6.0),
             dying: None,
             rolls: 170.0,
             born: Some("wood".into()),
@@ -679,11 +741,32 @@ mod tests {
     }
 
     #[test]
+    fn whoever_lives_longer_does_here_too() {
+        let all = [1.0, 7.0, 15.0, 45.0, 600.0, 1000.0, 2000.0, 10000.0, 14600.0].map(minutes);
+        println!("{all:.1?}");
+        assert!(all.is_sorted_by(|a, b| a < b), "{all:?}");
+        assert!((all[2] - 10.0).abs() < 0.01 && (all[5] - 20.0).abs() < 0.01 && (all[7] - 40.0).abs() < 0.01);
+        assert!(all[0] >= 4.9 && all[8] < 50.0, "{all:?}");
+    }
+
+    #[test]
+    fn nobody_gets_hungry_faster_than_it_can_walk() {
+        let (mut world, _) = small_world(60.0, 1);
+        let mut all = world.query::<&mut Living>();
+        let mut one = all.iter_mut(&mut world).next().unwrap();
+        one.trip = 10.0;
+        assert_eq!(one.appetite_for(600.0, 1.0), 1.0);
+        assert_eq!(one.appetite_for(600.0, 5.0), 5.0);
+        assert_eq!(one.appetite_for(120.0, 20.0), 4.0);
+        assert_eq!(one.appetite_for(12.0, 20.0), 1.0, "it is never less hungry than at normal speed");
+    }
+
+    #[test]
     fn plants_grow_and_are_eaten() {
         let food = Food { kind: "leaves".into(), refill: 8.0, grows: Some(4.0) };
         let mut table = Table::new(&food, vec![], 0.2, Vec3::splat(2.0), 5);
         let before = table.size();
-        table.eat();
+        table.eat(1.0);
         assert!(table.size().x < before.x && table.left < 1.0);
         (0..50).for_each(|_| table.feed(0.5));
         assert_eq!(table.size(), Vec3::splat(2.0));

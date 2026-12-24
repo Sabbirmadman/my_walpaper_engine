@@ -169,12 +169,14 @@ young come out where there is enough for them.
 |---|---|
 | `eats` | kinds of food, and `bodies` for animals that died. Hunters use `hunt` instead |
 | `eating`, `meal`, `hungry` | the animation, how many seconds a meal takes, and seconds until the next |
-| `days` | the least and most days it lives. Without them it doesn't age |
+| `days` | the least and most days a real one lives. Without them it doesn't age. Here that goes by in minutes: about 10 for a fly, 20 for a frog or fish, 40 for a large dinosaur, and whoever lives longer there does here too |
+| `minutes` | how many minutes one of middling age lives here, if that should differ |
 | `dying`, `rolls` | the animation, or how many degrees it rolls over: 172 for beetles and flies, 88 for fish and butterflies |
 | `born`, `young` | the kind of food in which young grow up out of sight, and how large they come out (0.1 to 1) |
 | `nest`, `carrying` | for ants: the name of the object they live in. They carry pieces of bodies there with this animation |
 
-`"day": 600` at the top of the file is how many seconds a day of life takes (3600 if left out). Fliers need `"lands": true` to sit on
+`"day": 600` at the top of the file is how many seconds a day of the tank takes (3600 if left out). In it light brings food back, plants
+grow and bodies rot. Fliers need `"lands": true` to sit on
 flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
 `engine/ANIMALS.md` says how each animal really lives, and what it eats.
 
@@ -214,7 +216,8 @@ the glass, worst first, as text and then as one line of JSON, and ends. Lengths 
 
 `terrarium-engine --live 20 scenes/NAME.json` lets the tank live for 20 days without drawing it and says ten times how everyone is,
 with the `fewest` there ever were of each kind. Use it after changing who eats whom: no kind may die out. With `TERRARIUM_LIFE=30`
-in front, life goes 30 times as fast as the animals move, which is quicker but makes them miss more meals.
+in front, life goes 30 times as fast as the animals move, which is quicker. They then eat less often than hunger would ask, and each
+meal does for more, so nobody starves because its legs are too slow. Hunters catch less than they really would.
 
 The running preview takes these lines on its input:
 
@@ -225,7 +228,8 @@ The running preview takes these lines on its input:
 | `outline all`, `outline off` | a line around everything: blue stone and wood, green plants, yellow animals |
 | `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows. An animal is followed as well. `pick` alone lets go of it |
 | `follow X Y` | goes along with the animal at that part of the picture. Beside all animals it returns to the view from before. Alone, it only takes the marks of `pick` away |
-| `life` | says how everyone is, as `@life` and JSON: days gone by, born, died, eaten, how many are grown, young, dead or not born yet, and how much food is left. `life 50` lets them age, grow and get hungry 50 times as fast, to see whether it lasts |
+| `life` | says how everyone is, as `@life` and JSON: seconds and days of the tank gone by, born, died, eaten, how many are grown, young, dead or not born yet, and how much food is left |
+| `time 5`, `time 0` | lets everyone age, grow and get hungry 5 times as fast. They still move at their real speed. At 0 everything stands still, except the view |
 | `build on`, `build off` | whether what is new in a scene file is shown one thing after the other |
 | `build again` | shows once more how the whole scene is put together |
 

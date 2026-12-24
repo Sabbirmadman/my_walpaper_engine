@@ -594,7 +594,10 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         }
     }
     state.apply(world);
-    let speed = std::env::var("TERRARIUM_LIFE").ok().and_then(|speed| speed.parse().ok()).unwrap_or(1.0);
+    // Whoever changes the scene goes on at the speed they chose.
+    let chosen = world.get_resource::<Clock>().map(|clock| clock.speed).filter(|&speed| speed != 1.0);
+    let asked = || std::env::var("TERRARIUM_LIFE").ok()?.parse().ok();
+    let speed = chosen.or_else(asked).unwrap_or(1.0);
     world.insert_resource(Clock { day: scene.day, speed, ..default() });
     world.insert_resource(Census::default());
     world.insert_resource(looks.drawn);

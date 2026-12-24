@@ -76,7 +76,7 @@ impl Plugin for PacePlugin {
 /// Finds out whether the next picture would differ from this one.
 fn look(
     mut pace: ResMut<Pace>,
-    time: Res<Time<Real>>,
+    (time, inside): (Res<Time<Real>>, Res<Time<Virtual>>),
     moved: Query<(), Or<(Changed<GlobalTransform>, Changed<Mesh3d>)>>,
     coming: Query<(), With<Part>>,
     mut pictures: MessageReader<AssetEvent<Image>>,
@@ -98,8 +98,10 @@ fn look(
     {
         pace.touch();
     }
-    // Water and fog never rest.
-    if tide.is_some() || !moved.is_empty() || !coming.is_empty() || pictures.read().count() > 0 {
+    // Water and fog never rest, unless everything was told to stand still. Then
+    // animations write the same pose again and again, which is no move.
+    let alive = !inside.is_paused() && (tide.is_some() || !moved.is_empty());
+    if alive || !coming.is_empty() || pictures.read().count() > 0 {
         pace.wake();
     }
 }

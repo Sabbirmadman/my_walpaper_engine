@@ -160,6 +160,12 @@ while someone only looks:
 - The valley didn't reach 24 pictures a second on the M5, with or without these
   three. That was the stones, see below.
 
+### A tank that stands still
+
+With `time 0` nothing moves, so one picture a second is enough: 5 in 5 seconds on
+the M5, against 121 before. Animations write the same pose again and again while
+the clock stands, which `pace.rs` took for moves.
+
 ### Stones that never lay still
 
 In the dinosaur valley on the M5, while someone only looks:

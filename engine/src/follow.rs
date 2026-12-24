@@ -121,7 +121,7 @@ fn along(
     mut follow: ResMut<Follow>,
     mut orbit: ResMut<Orbit>,
     animals: Animals,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     mut before: Local<Option<(usize, usize)>>,
     mut waited: Local<f32>,
 ) {
