@@ -114,10 +114,14 @@ export function createApp({ root, port = 0, developing = false }) {
   let scene = {};
   let groups = [];
   let groupsOf = "";
+  let unlisted = "";
 
   // --- What the page is told ---
 
-  const news = () => `data: ${JSON.stringify({ ...state, developing, quality, tools, work: working(), wallpaper: about() })}\n\n`;
+  const news = () => {
+    const wallpaper = about();
+    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, tools, work: working(), wallpaper })}\n\n`;
+  };
   let closed = false;
   const tell = () => {
     if (closed) return; // The database is gone by then.
@@ -154,7 +158,18 @@ export function createApp({ root, port = 0, developing = false }) {
     if (!row) return null;
     // Sizes come from the model files, and this is asked several times a second.
     const now = `${file} ${text.length} ${row.changed} ${row.hidden}`;
-    if (now !== groupsOf) [groupsOf, groups] = [now, thingsIn(scene, row.hidden, assets.sizeOf)];
+    if (now !== groupsOf) {
+      // One odd scene must not end the whole program, as this runs from timers.
+      try {
+        groups = thingsIn(scene, row.hidden, assets.sizeOf);
+        unlisted = "";
+      } catch (error) {
+        console.log(`The things in ${file} can't be listed: ${error.message}`);
+        if (!groupsOf.startsWith(`${file} `)) groups = [];
+        unlisted = "Something in its file is written in a way that can't be read, so its things can't be listed here.";
+      }
+      groupsOf = now;
+    }
     return { ...row, groups, needsPicture: row.pictured < row.changed };
   }
 
