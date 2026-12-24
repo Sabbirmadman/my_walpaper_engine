@@ -4,7 +4,9 @@
 //! a JPEG. Input comes back on standard input, one command per line:
 //! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. `quality light`
 //! draws a smaller picture, which is less work, and `quality normal` the usual
-//! one. With `TERRARIUM_QUALITY=light` it starts with the light one.
+//! one. With `TERRARIUM_QUALITY=light` it starts with the light one. `fps 30` makes
+//! so many pictures a second at most, from 5 to 120, and `TERRARIUM_FPS=30` does
+//! so from the start, also in a window.
 //!
 //! For making scenes: `check` looks for things that clip or float and says so in
 //! lines that start with `@check` (as one line of JSON with `check json`).
@@ -211,7 +213,7 @@ fn rest(mut input: ResMut<Input>, pace: Res<Pace>, mut last: Local<Option<Instan
     let before = last.unwrap_or(now);
     let due = before + pace.wait();
     // Someone who turns the view sends more than there are pictures.
-    let soon = before + pace.wait().min(Pace::least());
+    let soon = before + pace.wait().min(pace.least());
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
     loop {
@@ -246,7 +248,7 @@ fn obey(
     let Ok(commands) = commands.get_mut() else { return };
     waiting.extend(commands.try_iter());
     if !waiting.is_empty() {
-        pace.touch();
+        pace.wake();
     }
     for line in waiting.drain(..) {
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
@@ -270,6 +272,11 @@ fn obey(
             "look" => {}
             "quality" if rest == "light" || rest == "normal" => {
                 to.entity(*camera).insert(quality(rest == "light"));
+            }
+            "fps" => {
+                if let Err(problem) = pace.choose(rest) {
+                    eprintln!("{problem}");
+                }
             }
             "open" => file.open(PathBuf::from(rest)),
             "check" => {

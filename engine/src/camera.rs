@@ -336,7 +336,7 @@ pub fn glide(
     // Too little to be seen, so it has arrived.
     let part = if left < 0.0005 { 1.0 } else { part };
     if left > 0.0005 {
-        pace.touch();
+        pace.wake();
     }
     now.target = now.target.lerp(orbit.target, part);
     now.turn = now.turn.lerp(turn, part);

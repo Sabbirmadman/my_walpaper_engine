@@ -27,6 +27,9 @@ const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 const LATE = 8;
 /** How the engine can draw. The first is used until one is chosen. */
 const QUALITIES = ["normal", "light"];
+/** The most pictures a second until some are chosen, and what the engine can do. */
+const USUAL_FPS = 24;
+const isFps = (number) => Number.isInteger(number) && number >= 5 && number <= 120;
 /** What assistants did last, for the page. */
 const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
@@ -93,6 +96,7 @@ export function createApp({ root, port = 0, developing = false }) {
   let editing = false;
   // For the whole app, not for one wallpaper.
   let quality = QUALITIES.find((one) => one === wallpapers.setting("quality")) ?? QUALITIES[0];
+  let fps = [Number(wallpapers.setting("fps"))].find(isFps) ?? USUAL_FPS;
   let told = "";
   let late = 0;
   let lastPicture = null;
@@ -120,7 +124,7 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const news = () => {
     const wallpaper = about();
-    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, tools, work: working(), wallpaper })}\n\n`;
+    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, fps, tools, work: working(), wallpaper })}\n\n`;
   };
   let closed = false;
   const tell = () => {
@@ -226,7 +230,7 @@ export function createApp({ root, port = 0, developing = false }) {
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
-    first: () => `quality ${quality}`,
+    first: () => `quality ${quality}\nfps ${fps}`,
     report(status, detail) {
       if (status === "running") useTools(true); // It may be a new engine.
       report(status, detail);
@@ -366,6 +370,12 @@ export function createApp({ root, port = 0, developing = false }) {
       quality = name;
       wallpapers.set("quality", name);
       command(`quality ${name}`);
+    },
+    "/fps": ({ number }) => {
+      if (!isFps(number)) throw new Error("The pictures a second have to be a whole number from 5 to 120.");
+      fps = number;
+      wallpapers.set("fps", String(number));
+      command(`fps ${number}`);
     },
     "/check": () => command("check json"),
     "/replay": () => command("build again"),

@@ -25,8 +25,9 @@ card named in the file; on another one, compare before and after instead.
 ## Rules that keep it light
 
 - **Draw only what changed.** `pace.rs` decides how often a picture is made:
-  never more than 24 a second for now, and one a second when nothing moves. Do
-  not write to a `Transform` that stays the same, or a still tank never rests.
+  so many a second as people choose on the page (`fps 30`, or `TERRARIUM_FPS=30`
+  from the start), 24 if they don't, and one a second when nothing moves. Do not
+  write to a `Transform` that stays the same, or a still tank never rests.
 - **Work out once what stays the same.** `ambient.rs` blurs the sky once per
   scene instead of in every picture.
 - **Share work between pictures.** `shade.rs` lets the lamps take turns drawing
@@ -200,6 +201,29 @@ The forest is as it was: 24 pictures and 77 % of one core.
   them. That is in `roam.rs`.
 - Tried, and worse: sending single stones to sleep in a pile that is awake. Rapier
   then forgets what they touch, and they sank into each other and burst apart.
+
+### How many pictures a second
+
+The forest at 1920x1080 as the live view shows it, on a Radeon RX 7600, with
+another live view open. Each number was measured twice for ten seconds, in the
+order 15, 24, 30, 60, 60, 30, 24, 15, counting the pictures that really came:
+
+| Chosen | Came | Of the processor | Of the card |
+|---|---|---|---|
+| 15 | 15.0 and 15.1 | 3.8 and 4.2 % | 33 % |
+| 24 | 24.0 and 23.9 | 4.5 and 5.4 % | 46 % |
+| 30 | 30.0 and 30.1 | 6.4 and 6.0 % | 55 % |
+| 60 | 60.0 and 60.1 | 11.3 and 10.9 % | 68 % |
+
+- The desert jar gives one picture a second with each of them, as nothing moves.
+- The forest reaches 60 only when nothing else needs the computer. While other
+  sessions built, it was 41 to 56. The page offers no more than that.
+- A stone falls equally fast at 15, 24, 30, 60 and 120, and lands on a thin
+  ground (a test in `nature.rs`). Water, animals and physics take small steps of
+  their own, up to six in a picture. Floating leaves lost time below 20 pictures
+  a second, now they don't.
+- Pictures come evenly on average, but some a little late and the next one soon
+  after: at 24, one gap in twenty is about 80 ms instead of 42.
 
 ### What the live view costs on top
 

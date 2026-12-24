@@ -1,8 +1,11 @@
-//! How often a new picture is made. Someone who turns the view gets a smooth
-//! one, a tank that lives on its own needs fewer, and one in which nothing
-//! moves needs none. This saves more than any faster drawing.
+//! How often a new picture is made. A tank in which something moves gets as many
+//! as people chose, and one in which nothing does needs none. This saves more
+//! than any faster drawing.
 
-use std::time::{Duration, Instant};
+use std::{
+    ops::RangeInclusive,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
@@ -13,11 +16,10 @@ use bevy::{
 
 use crate::{library::Part, tide::Tide};
 
-/// Never more pictures a second than this. 24 is what films have.
-const MOST: f32 = 24.0;
-/// Pictures a second while someone turns the view, and while they only look.
-const TOUCHED: f32 = 60.0;
-const ALIVE: f32 = 30.0;
+/// So many pictures a second, unless people choose otherwise. 24 is what films have.
+const USUAL: u32 = 24;
+/// What they can choose from.
+const CHOICE: RangeInclusive<u32> = 5..=120;
 /// Seconds between two looks at whether anything has changed.
 const ASLEEP: f32 = 1.0;
 /// For so long, the smoothing over time goes on making a still picture better.
@@ -25,25 +27,31 @@ const SETTLES: f32 = 3.0;
 
 #[derive(Resource)]
 pub struct Pace {
-    /// How long ago someone last moved the view, and anything last changed.
-    touched: f32,
+    /// The most pictures a second.
+    most: u32,
+    /// How long ago anything last changed.
     changed: f32,
     covered: bool,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { touched: 100.0, changed: 0.0, covered: false }
+        Self { most: USUAL, changed: 0.0, covered: false }
     }
 }
 
 impl Pace {
-    /// Someone is moving the view.
-    pub fn touch(&mut self) {
-        (self.touched, self.changed) = (0.0, 0.0);
+    /// With as many pictures a second as this says, such as `30`.
+    pub fn choose(&mut self, most: &str) -> Result<(), String> {
+        self.most = most.trim().parse().ok().filter(|most| CHOICE.contains(most)).ok_or_else(|| {
+            let (from, to) = CHOICE.into_inner();
+            format!("The pictures a second have to be a whole number from {from} to {to}, not \"{most}\".")
+        })?;
+        self.wake();
+        Ok(())
     }
 
-    /// Something else is new, such as another scene.
+    /// Something is new, such as another scene, or someone moves the view.
     pub fn wake(&mut self) {
         self.changed = 0.0;
     }
@@ -52,16 +60,14 @@ impl Pace {
     pub fn wait(&self) -> Duration {
         Duration::from_secs_f32(if self.covered || self.changed > SETTLES {
             ASLEEP
-        } else if self.touched < 1.0 {
-            1.0 / TOUCHED.min(MOST)
         } else {
-            1.0 / ALIVE.min(MOST)
+            1.0 / self.most as f32
         })
     }
 
     /// The shortest time between two pictures, whatever happens.
-    pub fn least() -> Duration {
-        Duration::from_secs_f32(1.0 / MOST)
+    pub fn least(&self) -> Duration {
+        Duration::from_secs_f32(1.0 / self.most as f32)
     }
 }
 
@@ -69,7 +75,13 @@ pub struct PacePlugin;
 
 impl Plugin for PacePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Pace>().add_systems(Last, (look, set).chain());
+        let mut pace = Pace::default();
+        if let Ok(most) = std::env::var("TERRARIUM_FPS")
+            && let Err(problem) = pace.choose(&most)
+        {
+            eprintln!("{problem}");
+        }
+        app.insert_resource(pace).add_systems(Last, (look, set).chain());
     }
 }
 
@@ -87,7 +99,6 @@ fn look(
     mut occluded: MessageReader<WindowOccluded>,
 ) {
     let seconds = time.delta_secs();
-    pace.touched += seconds;
     pace.changed += seconds;
     if let Some(message) = occluded.read().last() {
         pace.covered = message.occluded;
@@ -96,7 +107,7 @@ fn look(
     if held && motion.is_some_and(|motion| motion.delta != Vec2::ZERO)
         || scroll.is_some_and(|scroll| scroll.delta != Vec2::ZERO)
     {
-        pace.touch();
+        pace.wake();
     }
     // Water and fog never rest.
     if tide.is_some() || !moved.is_empty() || !coming.is_empty() || pictures.read().count() > 0 {
@@ -109,7 +120,7 @@ fn set(pace: Res<Pace>, settings: Option<ResMut<WinitSettings>>, mut last: Local
     let Some(mut settings) = settings else { return };
     // Every move of the mouse over the window asks for a picture.
     if let Some(last) = *last {
-        std::thread::sleep(Pace::least().saturating_sub(last.elapsed()));
+        std::thread::sleep(pace.least().saturating_sub(last.elapsed()));
     }
     *last = Some(Instant::now());
     let mode = UpdateMode::Reactive {
@@ -128,14 +139,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_still_tank_rests_and_a_touched_one_is_smooth() {
-        let mut pace = Pace { touched: 100.0, changed: 100.0, covered: false };
+    fn a_still_tank_rests_and_a_living_one_gets_what_was_chosen() {
+        let mut pace = Pace { changed: 100.0, ..default() };
         assert_eq!(pace.wait().as_secs_f32(), ASLEEP);
         pace.wake();
-        assert_eq!(pace.wait(), Duration::from_secs_f32(1.0 / ALIVE.min(MOST)));
-        pace.touch();
-        assert_eq!(pace.wait(), Duration::from_secs_f32(1.0 / TOUCHED.min(MOST)));
+        assert_eq!(pace.wait(), Duration::from_secs_f32(1.0 / USUAL as f32));
+        for most in [15, 60, 120] {
+            pace.choose(&most.to_string()).unwrap();
+            assert_eq!(pace.wait(), Duration::from_secs_f32(1.0 / most as f32));
+            assert_eq!(pace.least(), pace.wait());
+        }
         pace.covered = true;
         assert_eq!(pace.wait().as_secs_f32(), ASLEEP);
+    }
+
+    #[test]
+    fn the_window_is_told_too() {
+        let mut app = App::new();
+        app.init_resource::<Pace>().init_resource::<WinitSettings>().add_systems(Update, set);
+        for most in ["15", "60"] {
+            app.world_mut().resource_mut::<Pace>().choose(most).unwrap();
+            app.update();
+            let expected = Duration::from_secs_f32(1.0 / most.parse::<f32>().unwrap());
+            let settings = app.world().resource::<WinitSettings>();
+            for mode in [settings.focused_mode, settings.unfocused_mode] {
+                assert!(matches!(mode, UpdateMode::Reactive { wait, .. } if wait == expected), "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_number_changes_nothing() {
+        let mut pace = Pace::default();
+        pace.choose("30").unwrap();
+        for wrong in ["", "4", "121", "29.5", "-30", "many"] {
+            assert!(pace.choose(wrong).unwrap_err().contains("from 5 to 120"), "{wrong}");
+            assert_eq!(pace.most, 30);
+        }
     }
 }

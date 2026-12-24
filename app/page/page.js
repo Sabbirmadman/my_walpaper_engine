@@ -420,9 +420,12 @@ const TROUBLE = {
 let drawnTools = "";
 
 function showTools() {
-  const { tools, check, build, quality } = state;
+  const { tools, check, build, quality, fps } = state;
   for (const button of document.querySelectorAll("[data-quality]")) {
     button.setAttribute("aria-pressed", button.dataset.quality === quality);
+  }
+  for (const button of document.querySelectorAll("[data-fps]")) {
+    button.setAttribute("aria-pressed", Number(button.dataset.fps) === fps);
   }
   byId("hint").textContent = build
     ? `Placing ${build.step} of ${build.of}: ${build.name}`
@@ -449,6 +452,9 @@ function showTools() {
 byId("check").onclick = () => tell("/check");
 for (const button of document.querySelectorAll("[data-quality]")) {
   button.onclick = () => tell("/quality", { name: button.dataset.quality });
+}
+for (const button of document.querySelectorAll("[data-fps]")) {
+  button.onclick = () => tell("/fps", { number: Number(button.dataset.fps) });
 }
 byId("replay").onclick = () => tell("/replay");
 
