@@ -224,6 +224,7 @@ pub fn go_on(
         return;
     }
     let Some(mut physics) = physics else { return };
+    let _timed = crate::times::rest_of("life");
     let physics = &mut *physics;
     let soil = soil.as_deref();
     let seconds = std::mem::take(&mut *waited) * clock.speed;

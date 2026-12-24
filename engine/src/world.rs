@@ -2243,9 +2243,15 @@ fn outline(points: &[Vec3]) -> Vec<Vec3> {
     found
 }
 
+/// So many more rounds the physics takes to work out what a loose thing lies
+/// on. With only the usual ones, pebbles under a stone a thousand times as heavy
+/// tremble and creep for ever.
+const EXACTLY: usize = 8;
+
 /// Stones are about two and a half times as heavy as water.
-fn loose(physics: &mut Physics, points: &[Vec3], place: Transform) -> Option<Loose> {
+pub fn loose(physics: &mut Physics, points: &[Vec3], place: Transform) -> Option<Loose> {
     let body = physics.add_loose(points, place, 2.5)?;
+    physics.body_mut(body).set_additional_solver_iterations(EXACTLY);
     Some(Loose { body, volume: physics.body(body).mass() / 2.5 })
 }
 
