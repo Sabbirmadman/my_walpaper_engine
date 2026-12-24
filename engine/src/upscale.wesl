@@ -140,12 +140,15 @@ fn full(at: vec2<i32>) -> vec3<f32> {
 }
 
 // Brings fine detail out as much as it can without new edges, as AMD's RCAS.
+// What only few pictures know, such as beating wings, still has steps in its
+// edges and is smoothed instead.
 @fragment
 fn sharpen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(position.xy);
     let b = full(at + vec2<i32>(0, -1));
     let d = full(at + vec2<i32>(-1, 0));
-    let e = full(at);
+    let here = textureLoad(before, at, 0);
+    let e = here.rgb;
     let f = full(at + vec2<i32>(1, 0));
     let h = full(at + vec2<i32>(0, 1));
     let low = min(min(b, d), min(f, h));
@@ -154,9 +157,16 @@ fn sharpen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let to_white = (1.0 - high) / min(4.0 * low - 4.0, vec3<f32>(-1e-4));
     let room = max(-to_black, to_white);
     let part = clamp(max(room.r, max(room.g, room.b)), -0.1875, 0.0) * sizes.sharpness;
-    let crisp = clamp(((b + d + f + h) * part + e) / (4.0 * part + 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    var shown = clamp(((b + d + f + h) * part + e) / (4.0 * part + 1.0), vec3<f32>(0.0), vec3<f32>(1.0));
+    let new_here = 1.0 - saturate((here.a - 1.0) / 6.0);
+    if new_here > 0.0 {
+        let corners = full(at + vec2<i32>(-1, -1)) + full(at + vec2<i32>(1, -1))
+            + full(at + vec2<i32>(-1, 1)) + full(at + vec2<i32>(1, 1));
+        let smooth_here = 0.25 * e + 0.125 * (b + d + f + h) + 0.0625 * corners;
+        shown = mix(shown, smooth_here, new_here);
+    }
     // A little unevenness hides the steps in soft gradients.
     let grain = fract(52.9829189 * fract(dot(position.xy, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
-    let even = max(crisp + grain / 255.0, vec3<f32>(0.0));
+    let even = max(shown + grain / 255.0, vec3<f32>(0.0));
     return vec4<f32>(even * even, 1.0);
 }

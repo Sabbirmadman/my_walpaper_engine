@@ -47,6 +47,10 @@ card named in the file; on another one, compare before and after instead.
   into a sharp one, in the way of AMD's FSR 2. It is made for every graphics
   card, but not tried on Apple's yet. `SMALLER` in `camera.rs` says how much
   smaller.
+- **Let people choose a lighter picture.** `quality light` draws half of each
+  side (`LIGHT` in `camera.rs`), and `quality normal` goes back, at any time.
+  `TERRARIUM_QUALITY=light` starts that way, also for `tools/speed.mjs`. It is a
+  little softer, and wings show it most. Memory stays the same.
 - **Draw see-through skin as solid points with gaps,** as `fin.wesl` does for fins
   and wings. Bevy draws blended things after the water, so they would vanish
   behind it, and every layer would cost again.
@@ -92,6 +96,14 @@ Compare only within a row, because other tanks were open too.
 | Contact shadows for one lamp instead of three | 11.9 | 11.6 |
 | The same at 3840x2160, only drawing solid things | 14.4 | 12.5 |
 | No shadows on clear glass and water, with the row above (other tanks open) | 21.4 | 14.0 |
+| Light quality instead of normal (other tanks open) | 18.7 | 14.0 |
+| The same at 3840x2160 | 24.5 | 17.4 |
+| The same in the desert jar | 3.1 | 2.6 |
+| The same in the desert jar at 3840x2160 | 7.8 | 6.1 |
+
+Light and normal took turns every four seconds in one run. Next to its neighbours
+in time, light took 21 to 29 % less in all, and 28 to 36 % less for solid things.
+Shadows, water and animals cost the same in both.
 
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
@@ -115,6 +127,16 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   leaves: no difference.
 - **A ground that leaves out what moss covers,** and patterns that hardly show: no
   difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+
+### Smooth edges on what moves
+
+What is new in a picture, such as a beating wing, has no earlier pictures to be
+put together from, so its edges had steps and dots. `upscale.wesl` smooths only
+such points, and sharpening went from 0.5 to 0.3, because it made the dots
+stronger (0.8 was worst). The pattern of dots on butterflies and dragonflies fell
+by about a third at both qualities. Its cost was too small to tell from other
+tanks. A ratio of 1.7 flickered as much as 2.0 and had hardly fewer dots, so light
+has 2.0.
 
 ### Measuring something small
 

@@ -2,7 +2,9 @@
 //!
 //! Each frame goes to standard output as a length (4 bytes, little endian) and
 //! a JPEG. Input comes back on standard input, one command per line:
-//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`.
+//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. `quality light`
+//! draws a smaller picture, which is less work, and `quality normal` the usual
+//! one. With `TERRARIUM_QUALITY=light` it starts with the light one.
 //!
 //! For making scenes: `check` looks for things that clip or float and says so in
 //! lines that start with `@check` (as one line of JSON with `check json`).
@@ -51,7 +53,7 @@ use jpeg_encoder::{ColorType, Encoder};
 use wgpu::SubmissionIndex;
 
 use crate::{
-    camera::{Eye, Orbit},
+    camera::{Eye, Orbit, quality},
     check::{Checks, Say},
     edit::{Around, Editor},
     follow::Follow,
@@ -234,6 +236,8 @@ fn obey(
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
     (mut editor, mut follow, mut clock): (ResMut<Editor>, ResMut<Follow>, ResMut<Clock>),
+    camera: Single<Entity, With<Eye>>,
+    mut to: Commands,
 ) {
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
@@ -258,6 +262,9 @@ fn obey(
             }
             "zoom" => orbit.zoom(numbers.next().unwrap_or(0.0)),
             "reset" => orbit.reset(),
+            "quality" if rest == "light" || rest == "normal" => {
+                to.entity(*camera).insert(quality(rest == "light"));
+            }
             "open" => file.open(PathBuf::from(rest)),
             "check" => {
                 checks.say = Some(if rest == "json" { Say::Json } else { Say::Text });
