@@ -43,6 +43,7 @@ mod sources;
 mod spare;
 mod tide;
 mod times;
+mod touch;
 mod upscale;
 mod usage;
 mod water;
@@ -169,7 +170,7 @@ fn main() -> AppExit {
     if !inspect && live.is_none() {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
-    app.add_plugins((follow::FollowPlugin, life::LifePlugin, upscale::UpscalePlugin));
+    app.add_plugins((follow::FollowPlugin, life::LifePlugin, touch::TouchPlugin, upscale::UpscalePlugin));
     if let Some(days) = live {
         app.add_plugins(life::TrialPlugin { days });
     }
