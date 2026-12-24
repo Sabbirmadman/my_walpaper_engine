@@ -253,7 +253,11 @@ impl Senses {
         let flew = self.is(State::InAir);
         let flies = free && (flew || facts.gap > long * 0.1);
         if self.set(State::InAir, flies) && flew && facts.touches {
-            self.note(Event::Landed, (-was.y).max(0.0) / unit);
+            // Coming off the ground for a moment on the way isn't worth telling.
+            let hard = -was.y / unit;
+            if hard > 0.05 {
+                self.note(Event::Landed, hard);
+            }
         }
 
         let down = if flies && facts.falls { -facts.speed.y / unit } else { 0.0 };
@@ -454,6 +458,14 @@ mod tests {
                 assert!((hard - 1.0).abs() < 0.1, "{hard}");
             }
         }
+    }
+
+    #[test]
+    fn a_bump_on_the_way_is_no_landing() {
+        let mut senses = settled();
+        let hop = Facts { speed: Vec3::Y * -0.01, touches: false, gap: LONG * 0.2, ..standing() };
+        let found = count(&mut senses, [hop, hop, standing(), hop, standing()]);
+        assert_eq!(found[Event::Landed as usize], 0);
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub fn filter<'a>(with: Group) -> QueryFilter<'a> {
 
 /// For so many seconds something has to lie still before it sleeps.
 const CALM: f32 = 0.4;
+/// What is where it shouldn't be is pushed out this many times as fast as it is
+/// far in, each second, instead of being put elsewhere.
+pub const EASE: f32 = 20.0;
 
 /// The size of an animal's body, as a rounded length along the way it faces.
 #[derive(Clone, Copy, Debug)]
@@ -556,10 +559,14 @@ impl Physics {
         let at = body.translation();
         let (way, _) = inside.push_in(at - half, at + half);
         if way != Vec3::ZERO {
-            body.set_translation(at + way, true);
-            let speed = body.linvel();
-            let against = |axis: usize| if speed[axis] * way[axis] < 0.0 { 0.0 } else { speed[axis] };
-            body.set_linvel(Vec3::new(against(0), speed.y, against(2)), true);
+            // It is pushed back, never put there, which would be seen as a jump.
+            let (speed, back) = (body.linvel(), (way * EASE).clamp_length_max(1.5));
+            let along = |axis: usize| match back[axis] {
+                0.0 => speed[axis],
+                back if back > 0.0 => speed[axis].max(back),
+                back => speed[axis].min(back),
+            };
+            body.set_linvel(Vec3::new(along(0), speed.y, along(2)), true);
         }
     }
 
@@ -635,6 +642,25 @@ pub struct Loose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glass_pushes_and_never_puts() {
+        let mut physics = Physics::new(0.0);
+        physics.inside = Some(Inside { low: Vec3::new(-2.0, 0.0, -1.0), high: Vec3::new(2.0, 2.0, 1.0) });
+        let build = Build { radius: 0.1, half: 0.1, all: Vec3::splat(0.1) };
+        let body = physics.add_animal(build, Vec3::new(1.8, 1.0, 0.0));
+        let half = Vec3::new(0.5, 0.0, 0.2);
+        let mut last = physics.body(body).translation();
+        for _ in 0..120 {
+            physics.step(1.0 / 60.0);
+            physics.keep_in(body, half);
+            let at = physics.body(body).translation();
+            assert!(at.distance(last) < 0.03, "it jumped from {last} to {at}");
+            last = at;
+        }
+        assert!(last.x + half.x < 2.0, "it is still in the glass at {last}");
+    }
+
     use crate::scene::Terrain;
 
     #[test]
