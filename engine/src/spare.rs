@@ -1,7 +1,9 @@
-//! Large blocks of memory straight from the system, on a Mac only. Its own
-//! `malloc` keeps blocks that were freed, which after loading a scene are
-//! hundreds of megabytes that still count as used. It offers no way to hand
-//! them back: `malloc_zone_pressure_relief` does nothing there.
+//! Large blocks of memory straight from the system, on a Mac and on Windows.
+//! What usually hands out memory there keeps blocks that were freed, which
+//! after loading a scene are hundreds of megabytes that still count as used. On
+//! a Mac it offers no way to hand them back: `malloc_zone_pressure_relief` does
+//! nothing there. On Windows, small blocks that stay end up between them, and
+//! with every change of a scene more was kept.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -15,32 +17,83 @@ static MEMORY: Memory = Memory;
 struct Memory;
 
 /// From how many bytes on a block comes straight from the system. That takes
-/// longer than `malloc`, so not for the many small ones.
-const LARGE: usize = 256 << 10;
-/// The system hands out whole pages of this size.
-const PAGE: usize = 16 << 10;
-
-unsafe extern "C" {
-    fn mmap(at: *mut c_void, size: usize, may: i32, kind: i32, file: i32, from: i64) -> *mut c_void;
-    fn munmap(at: *mut c_void, size: usize) -> i32;
-}
-
-const READ_AND_WRITE: i32 = 1 | 2;
-const PRIVATE_WITHOUT_FILE: i32 = 0x2 | 0x1000;
+/// longer, so not for the many small ones.
+const LARGE: usize = 64 << 10;
 
 /// The same for every call about one block, as each gets the same layout.
 fn is_large(layout: Layout) -> bool {
     layout.size() >= LARGE && layout.align() <= PAGE
 }
 
-fn map(size: usize) -> *mut u8 {
-    // SAFETY: a new block of its own, which overlaps nothing.
-    let block = unsafe { mmap(ptr::null_mut(), size, READ_AND_WRITE, PRIVATE_WITHOUT_FILE, -1, 0) };
-    // It says -1 when there is none.
-    if block.addr() == usize::MAX { ptr::null_mut() } else { block.cast() }
+#[cfg(target_os = "macos")]
+mod pages {
+    use super::{c_void, ptr};
+
+    /// The system hands out whole pages of this size.
+    pub const PAGE: usize = 16 << 10;
+
+    unsafe extern "C" {
+        fn mmap(at: *mut c_void, size: usize, may: i32, kind: i32, file: i32, from: i64) -> *mut c_void;
+        fn munmap(at: *mut c_void, size: usize) -> i32;
+    }
+
+    const READ_AND_WRITE: i32 = 1 | 2;
+    const PRIVATE_WITHOUT_FILE: i32 = 0x2 | 0x1000;
+
+    /// Empty pages, or null when there are none.
+    pub fn map(size: usize) -> *mut u8 {
+        // SAFETY: a new block of its own, which overlaps nothing.
+        let block = unsafe { mmap(ptr::null_mut(), size, READ_AND_WRITE, PRIVATE_WITHOUT_FILE, -1, 0) };
+        // It says -1 when there is none.
+        if block.addr() == usize::MAX { ptr::null_mut() } else { block.cast() }
+    }
+
+    /// Gives a block back.
+    ///
+    /// # Safety
+    /// It has to come from `map` with this size, and nobody may use it any more.
+    pub unsafe fn unmap(block: *mut u8, size: usize) {
+        // SAFETY: the caller sees to it.
+        unsafe { munmap(block.cast(), size) };
+    }
 }
 
-// SAFETY: every block comes from `mmap` or `malloc` as a whole, and goes back to
+#[cfg(windows)]
+mod pages {
+    use super::{c_void, ptr};
+
+    /// The system hands out whole pages of this size.
+    pub const PAGE: usize = 4 << 10;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(at: *mut c_void, size: usize, kind: u32, may: u32) -> *mut c_void;
+        fn VirtualFree(at: *mut c_void, size: usize, kind: u32) -> i32;
+    }
+
+    const COMMIT_AND_RESERVE: u32 = 0x1000 | 0x2000;
+    const READ_AND_WRITE: u32 = 0x4;
+    const RELEASE: u32 = 0x8000;
+
+    /// Empty pages, or null when there are none.
+    pub fn map(size: usize) -> *mut u8 {
+        // SAFETY: a new block of its own, which overlaps nothing.
+        unsafe { VirtualAlloc(ptr::null_mut(), size, COMMIT_AND_RESERVE, READ_AND_WRITE).cast() }
+    }
+
+    /// Gives a block back.
+    ///
+    /// # Safety
+    /// It has to come from `map`, and nobody may use it any more.
+    pub unsafe fn unmap(block: *mut u8, _size: usize) {
+        // SAFETY: the caller sees to it. The system knows the size, and wants 0.
+        unsafe { VirtualFree(block.cast(), 0, RELEASE) };
+    }
+}
+
+use pages::{PAGE, map, unmap};
+
+// SAFETY: every block comes from `map` or `System` as a whole, and goes back to
 // the one it came from, which its layout tells.
 unsafe impl GlobalAlloc for Memory {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -57,7 +110,7 @@ unsafe impl GlobalAlloc for Memory {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if is_large(layout) {
             // SAFETY: it came from `map` with this size.
-            unsafe { munmap(block.cast(), layout.size()) };
+            unsafe { unmap(block, layout.size()) };
         } else {
             // SAFETY: it came from `System` with this layout.
             unsafe { System.dealloc(block, layout) };
