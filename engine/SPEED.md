@@ -184,19 +184,26 @@ while someone only looks:
 - The valley didn't reach 24 pictures a second on the M5, with or without these
   three. That was the stones, see below.
 
+### A tank that stands still
+
+With `time 0` nothing moves, so one picture a second is enough: 5 in 5 seconds on
+the M5, against 121 before. Animations write the same pose again and again while
+the clock stands, which `pace.rs` took for moves.
+
 ### Stones that never lay still
 
 In the dinosaur valley on the M5, while someone only looks:
 
 | | Before | After |
 |---|---|---|
-| Pictures a second | 18 | 24 |
-| Of one core | 123 % | 81 % |
-| Longest wait for a picture | 190 to 250 ms | 88 ms |
+| Pictures a second | 20 to 21 | 24 |
+| Of one core | 117 to 120 % | 81 % |
+| Longest wait for a picture | 190 to 230 ms | 86 ms |
 | Own work for a picture | about 30 ms | 6 ms |
 | Physics in that | 7 to 9 ms | 4.2 ms |
 
-The forest is as it was: 24 pictures and 77 % of one core.
+The forest is as it was: 24 pictures and 77 % of one core. Let the Mac rest for
+half a minute before each run: without that, the old version came to only 18.
 
 - **A heavy stone on small ones needs more rounds.** With the 4 that Rapier takes,
   pebbles under a stone a thousand times as heavy trembled and crept up to 5 cm
@@ -520,6 +527,27 @@ minutes, and about 2 ms at most for one trip (M5).
   pushed, for almost no gain.
 - Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`
   says each search, so look for that after changing what animals decide.
+
+## Whole lives
+
+Kinds that have young need room for more animals than there are. Those that were
+not there yet were only hidden, and still cost as much as the others: all of
+their joints were moved and animated for every picture. This was missed at first,
+because 24 pictures a second hide it, and because the time was not in "animals"
+or "life" but in the engine's own part around them.
+
+Now the whole model is switched off (`Disabled`, in `away.rs`) from ten pictures
+after an animal has left until it is there again. The small record of its life
+stays. Measured on the Mac with `fps 60`, the forest at its start:
+
+| | processor for a picture | own part |
+|---|---|---|
+| before whole lives (f7d917e) | 34.3 ms | 4.7 ms |
+| with whole lives, others only hidden | 55.9 ms | 15.7 ms |
+| with whole lives, others switched off | 30.5 ms | 5.6 ms |
+
+An animal's place is also written only when it moves, which spares the joints of
+those that rest. Measure such things at 60 pictures a second, not at 24.
 
 ## Why not AMD's own FSR
 

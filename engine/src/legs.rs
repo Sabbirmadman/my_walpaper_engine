@@ -465,7 +465,7 @@ pub fn stand(
     let seconds = time.delta_secs().min(0.1);
     for (owner, mut roamer, mut legs) in &mut animals {
         let Ok(&body) = places.get(owner) else { continue };
-        if !legs.ready {
+        if !legs.ready || roamer.is_away() {
             continue;
         }
         let feels = Feels { physics: &physics, body, with: roamer.stands_on() };

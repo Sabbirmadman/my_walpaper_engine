@@ -186,7 +186,7 @@ pub fn live(
         if let Some(player) = &mut player {
             player.stay_above(physics, soil);
         }
-        for (_, roamer) in &roamers {
+        for (_, roamer) in roamers.iter().filter(|(_, roamer)| !roamer.is_away()) {
             physics.keep_in(roamer.body, roamer.half());
             if let Some(soil) = soil {
                 roamer.stay_put(physics, soil);
@@ -200,7 +200,8 @@ pub fn live(
     }
     times::part("standing", || {
         for (mut place, roamer) in &mut roamers {
-            *place = roamer.shown(physics, *place, seconds);
+            // Written only when it moves, as all of its joints move with it.
+            place.set_if_neq(roamer.shown(physics, *place, seconds));
         }
     });
     for (mut place, stone) in &mut loose {

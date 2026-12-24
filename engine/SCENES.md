@@ -168,7 +168,7 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 
 An object with `food` is somewhere to eat, and an animal with a `life` goes there, grows old, dies and is followed by others. So a tank
 keeps itself going: light brings the food back, plants grow, bodies are carried off or rot and feed the plants around them, and
-young come out where there is enough for them.
+two grown ones lay eggs, out of which young ones hatch and grow up.
 
 `"food": {"kind", "refill", "grows"}` on a model that stays put. Each copy has its own.
 
@@ -181,14 +181,21 @@ young come out where there is enough for them.
 
 | | |
 |---|---|
-| `eats` | kinds of food, and `bodies` for animals that died. Hunters use `hunt` instead |
+| `eats` | kinds of food, `bodies` for animals that died, and `"NAME eggs"` for the eggs of another animal. Who finds nothing for eight meals starves. Hunters use `hunt` instead |
 | `eating`, `meal`, `hungry` | the animation, how many seconds a meal takes, and seconds until the next |
-| `days` | the least and most days it lives. Without them it doesn't age |
+| `days` | the least and most days a real one lives. Without them it doesn't age. Here that goes by in minutes: about 10 for a fly, 20 for a frog or fish, 40 for a large dinosaur, and whoever lives longer there does here too |
+| `minutes` | how many minutes one of middling age lives here, if that should differ |
 | `dying`, `rolls` | the animation, or how many degrees it rolls over: 172 for beetles and flies, 88 for fish and butterflies |
-| `born`, `young` | the kind of food in which young grow up out of sight, and how large they come out (0.1 to 1) |
+| `born` | where two grown ones lay their eggs: a kind of food, `"water"` for a shallow place, or the name of an object, such as a nest. Without it they have no young |
+| `eggs` | `{"count", "days", "every", "size", "thick", "color", "clear", "hatches"}`: how many at once, days until they hatch and until the next ones, how long one is compared to the grown animal, how thick for its length, its colour, and whether light goes through. `hatches` names another animal of the scene if the young have their own model. A chrysalis is an egg as well |
+| `young`, `grown` | how large it hatches (0.05 to 1), and after which part of its life it is full-grown (0.3 if left out). A butterfly comes out with small wings that spread quickly: 0.4 and 0.08 |
+| `becomes` | the name of another animal of the scene that it turns into at the end of its days, at the size it has then |
+| `most` | how many there can be with their eggs, twice the count if left out. They lay seldom when there are more than at the start, and more often when few are left |
+| `dead` | it lies there dead from the start, where the object is, for others to eat |
 | `nest`, `carrying` | for ants: the name of the object they live in. They carry pieces of bodies there with this animation |
 
-`"day": 600` at the top of the file is how many seconds a day of life takes (3600 if left out). Fliers need `"lands": true` to sit on
+`"day": 600` at the top of the file is how many seconds a day of the tank takes (3600 if left out). In it light brings food back, plants
+grow and bodies rot. Fliers need `"lands": true` to sit on
 flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
 `engine/ANIMALS.md` says how each animal really lives, and what it eats.
 
@@ -205,7 +212,7 @@ Walkers can also live together. All of this goes inside `roam`:
 - `habits`: things it does between trips, each `{"animation", "often", "seconds", "at"}`. `often` is compared with an
   ordinary rest, which is 1. `at` is `"water"`, to walk to a shore and drink, or the name of an object to walk to and
   stop at, such as a carcass or a bush. Without `at` it does it where it stands (graze, call).
-- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds"}`. Now and then it
+- `chase`: `{"prey": [names], "every", "speed", "animation", "stride", "attack", "sight", "seconds", "catches"}`. `catches` (0.15) is how often a grown one with a life dies when it is caught, young and old ones three times as often. Now and then it
   runs after the nearest of those it sees, and plays `attack` when it gets there.
 - `flee`: `{"speed", "animation", "stride"}`, how it runs when something comes after it. Without it, a little faster
   than it walks.
@@ -226,9 +233,10 @@ Walkers can also live together. All of this goes inside `roam`:
 `terrarium-engine --inspect scenes/NAME.json` lists everything that clips, floats, hangs over, is buried or sticks out of
 the glass, worst first, as text and then as one line of JSON, and ends. Lengths are in mm (one unit is 100 mm).
 
-`terrarium-engine --live 20 scenes/NAME.json` lets the tank live for 20 days without drawing it and says ten times how everyone is,
+`terrarium-engine --live 20 scenes/NAME.json` lets the tank live for 20 days without drawing it and says 40 times how everyone is,
 with the `fewest` there ever were of each kind. Use it after changing who eats whom: no kind may die out. With `TERRARIUM_LIFE=30`
-in front, life goes 30 times as fast as the animals move, which is quicker but makes them miss more meals.
+in front, life goes 30 times as fast as the animals move, which is quicker. They then eat less often than hunger would ask, and each
+meal does for more, so nobody starves because its legs are too slow. Hunters catch less than they really would.
 
 The running preview takes these lines on its input:
 
@@ -239,7 +247,8 @@ The running preview takes these lines on its input:
 | `outline all`, `outline off` | a line around everything: blue stone and wood, green plants, yellow animals |
 | `pick X Y` | chooses what is at that part of the picture (0 to 1): its outline, name, place, size and arrows. An animal is followed as well. `pick` alone lets go of it |
 | `follow X Y` | goes along with the animal at that part of the picture. Beside all animals it returns to the view from before. Alone, it only takes the marks of `pick` away |
-| `life` | says how everyone is, as `@life` and JSON: days gone by, born, died, eaten, how many are grown, young, dead or not born yet, and how much food is left. `life 50` lets them age, grow and get hungry 50 times as fast, to see whether it lasts |
+| `life` | says how everyone is, as `@life` and JSON: seconds and days of the tank gone by, born, died, eaten, how many are eggs, young, grown, old, dead or not born yet, where eggs and bodies lie, and how much food is left |
+| `time 5`, `time 0` | lets everyone age, grow and get hungry 5 times as fast. They still move at their real speed. At 0 everything stands still, except the view |
 | `build on`, `build off` | whether what is new in a scene file is shown one thing after the other |
 | `build again` | shows once more how the whole scene is put together |
 

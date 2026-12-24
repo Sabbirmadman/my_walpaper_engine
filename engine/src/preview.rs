@@ -289,7 +289,8 @@ fn obey(
     mut orbit: ResMut<Orbit>,
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
-    (mut editor, mut follow, mut clock): (ResMut<Editor>, ResMut<Follow>, ResMut<Clock>),
+    (mut editor, mut follow): (ResMut<Editor>, ResMut<Follow>),
+    (mut clock, mut time): (ResMut<Clock>, ResMut<Time<Virtual>>),
     (mut graphics, mut player): (ResMut<Graphics>, ResMut<Player>),
 ) {
     let Input(commands, waiting) = &mut *input;
@@ -357,10 +358,17 @@ fn obey(
                     player.look(right, down);
                 }
             }
-            "life" => match numbers.next() {
-                Some(speed) => clock.speed = speed.clamp(0.0, 1000.0),
+            // Everything stands still at 0. Otherwise only life goes faster:
+            // whatever moves does so as fast as ever.
+            "time" => match numbers.next() {
+                Some(speed) if speed > 0.0 => {
+                    clock.speed = speed.min(1000.0);
+                    time.unpause();
+                }
+                Some(_) => time.pause(),
                 None => clock.say = true,
             },
+            "life" => clock.say = true,
             "build" if rest == "again" => editor.again(),
             "build" => editor.building = rest != "off",
             _ => {}

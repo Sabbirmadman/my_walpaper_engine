@@ -12,6 +12,7 @@
 
 mod air;
 mod ambient;
+mod away;
 mod camera;
 mod check;
 mod edit;
@@ -125,14 +126,16 @@ fn main() -> AppExit {
         }
     }
 
-    if check {
-        return match scene::Scene::load(&path) {
-            Ok(_) => AppExit::Success,
+    // Those that say something and end would wait for ever for a faulty scene.
+    if check || inspect || live.is_some() {
+        match scene::Scene::load(&path) {
+            Ok(_) if check => return AppExit::Success,
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("{error}");
-                AppExit::error()
+                return AppExit::error();
             }
-        };
+        }
     }
 
     let wallpaper = match wallpaper {
@@ -247,6 +250,7 @@ fn main() -> AppExit {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
     app.add_plugins((
+        away::AwayPlugin,
         follow::FollowPlugin,
         graphics::GraphicsPlugin,
         habits::HabitPlugin,

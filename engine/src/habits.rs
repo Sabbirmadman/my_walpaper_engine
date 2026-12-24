@@ -67,12 +67,14 @@ pub struct Mind {
     pub spots: Vec<Option<(Vec3, f32)>>,
     /// What it last went after, which goes on running from it for a while.
     pub after: Option<(Entity, f32)>,
+    /// Somebody just got hold of it, and how often a grown one dies of that.
+    pub bitten: Option<f32>,
 }
 
 impl Mind {
     /// What it was up to is over, as when it dies.
     pub fn forget(&mut self) {
-        (self.task, self.leader, self.after) = (Task::Free, None, None);
+        (self.task, self.leader, self.after, self.bitten) = (Task::Free, None, None, None);
     }
 }
 
@@ -168,7 +170,7 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             .min_by(|a, b| a.at.distance(from).total_cmp(&b.at.distance(from)))
     };
 
-    let mut scared = Vec::new();
+    let (mut scared, mut bitten) = (Vec::new(), Vec::new());
     for (entity, roamer) in animals.iter_mut() {
         let entity = *entity;
         let Some(seen) = find(entity) else { continue };
@@ -203,6 +205,15 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
                 }
                 _ => {}
             }
+        }
+        if let (Some(chase), Some((prey, _)), Task::Busy { clip, .. }) =
+            (&roamer.roam.chase, roamer.mind.after, roamer.mind.task)
+            && clip == roamer.roam.habits.len() + 1
+        {
+            // It caught up, and bites.
+            let near = |prey: &&Seen| prey.at.distance(seen.at) < (seen.length + prey.length) * 0.65;
+            bitten.extend(find(prey).filter(near).map(|prey| (prey.entity, chase.catches)));
+            roamer.mind.after = None;
         }
         if let Some((prey, left)) = roamer.mind.after {
             roamer.mind.after = (left > seconds).then_some((prey, left - seconds));
@@ -242,7 +253,18 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
         if let Some((_, roamer)) = animals.iter_mut().find(|(entity, _)| *entity == prey) {
             if !matches!(roamer.mind.task, Task::Fleeing { .. }) {
                 roamer.flee_from(around, from);
+                // A young one hides behind the one it follows.
+                if let (Some((leader, near)), Task::Fleeing { to, .. }) =
+                    (roamer.mind.leader, &mut roamer.mind.task)
+                {
+                    *to = leader + (leader - from).with_y(0.0).normalize_or_zero() * near * 0.8;
+                }
             }
+        }
+    }
+    for (prey, catches) in bitten {
+        if let Some((_, roamer)) = animals.iter_mut().find(|(entity, _)| *entity == prey) {
+            roamer.mind.bitten = Some(catches);
         }
     }
 }
@@ -323,6 +345,7 @@ mod tests {
         let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
         let half = |from: f32, to: f32| [BANK[0].with_x(from), BANK[1].with_x(to)];
         let chase = Chase {
+            catches: 0.0,
             prey: vec!["meal".into()],
             every: 1.0,
             speed: 0.9,
@@ -352,6 +375,7 @@ mod tests {
         let (mut physics, soil, mut pool) = world();
         let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
         let chase = Chase {
+            catches: 0.0,
             prey: vec!["meal".into()],
             every: 5.0,
             speed: 0.9,

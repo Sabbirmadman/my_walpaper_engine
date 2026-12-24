@@ -315,7 +315,8 @@ pub fn glide(
     mut orbit: ResMut<Orbit>,
     mut pace: ResMut<Pace>,
     camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Eye>>,
-    time: Res<Time>,
+    // Also while everything in the tank stands still.
+    time: Res<Time<Real>>,
     mut now: Local<Now>,
 ) {
     let (mut place, mut lens, mut exposure, mut grading) = camera.into_inner();

@@ -293,27 +293,83 @@ pub struct Life {
     /// Seconds until it is hungry again.
     #[serde(default = "default_hunger")]
     pub hungry: f32,
-    /// The least and the most days it lives. Without them it doesn't age.
+    /// The least and the most days a real one lives. Without them it doesn't
+    /// age. Here that goes by in minutes, see `minutes`.
     #[serde(default)]
     pub days: Option<[f32; 2]>,
+    /// How many minutes one of middling age lives here. Left out, it follows
+    /// from the days: 10 for a fly, 20 for a frog, 40 for a large dinosaur.
+    #[serde(default)]
+    pub minutes: Option<f32>,
     /// The animation for dying. Without one it stops moving and lies down,
     /// rolled over by so many degrees.
     #[serde(default)]
     pub dying: Option<String>,
     #[serde(default)]
     pub rolls: f32,
-    /// The kind of food in which its young grow up out of sight. They come out
-    /// there, this large, and only if there is enough of it.
+    /// Where two grown ones lay their eggs: at a kind of food, in `water`, or at
+    /// an object, such as a nest. Without it they have no young.
     #[serde(default)]
     pub born: Option<String>,
+    #[serde(default)]
+    pub eggs: Eggs,
+    /// How large it hatches, compared to a full-grown one, and after which part
+    /// of its life it is full-grown.
     #[serde(default = "default_young")]
     pub young: f32,
+    #[serde(default = "default_grown")]
+    pub grown: f32,
+    /// The name of another animal that it turns into at the end of its days,
+    /// as a tadpole becomes a frog.
+    #[serde(default)]
+    pub becomes: Option<String>,
+    /// How many there can be at most, with their eggs. Twice as many as at the
+    /// start if left out.
+    #[serde(default)]
+    pub most: Option<usize>,
+    /// It lies there dead from the start, for others to eat.
+    #[serde(default)]
+    pub dead: bool,
     /// The name of the object where it lives. It carries food there instead of
     /// eating it at once, playing this animation, and calls the others.
     #[serde(default)]
     pub nest: Option<String>,
     #[serde(default)]
     pub carrying: Option<String>,
+}
+
+/// The eggs of an animal, or whatever else its young come out of.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields, default)]
+pub struct Eggs {
+    pub count: usize,
+    /// Days until they hatch, and between two times that eggs are laid. Left
+    /// out, both follow from how long the animal lives.
+    pub days: Option<f32>,
+    pub every: Option<f32>,
+    /// How long one is, compared to a full-grown animal, and how thick for that.
+    pub size: Option<f32>,
+    pub thick: f32,
+    pub color: [f32; 3],
+    /// Whether light goes through them, as through the spawn of a frog.
+    pub clear: bool,
+    /// The name of the animal that hatches, if that is another object.
+    pub hatches: Option<String>,
+}
+
+impl Default for Eggs {
+    fn default() -> Self {
+        Self {
+            count: 2,
+            days: None,
+            every: None,
+            size: None,
+            thick: 0.7,
+            color: [0.85, 0.8, 0.7],
+            clear: false,
+            hatches: None,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]
@@ -479,6 +535,19 @@ impl Default for Flight {
     }
 }
 
+impl Object {
+    /// How many copies there can be: of an animal that has young, more than
+    /// there are at the start.
+    pub fn room(&self) -> usize {
+        let count = self.scatter.as_ref().map_or(1, |scatter| scatter.count);
+        let life = self.roam.as_ref().and_then(|roam| roam.life.as_ref());
+        life.map_or(count, |life| {
+            let twice = if life.born.is_some() { count * 2 } else { count };
+            life.most.unwrap_or(twice).max(count)
+        })
+    }
+}
+
 /// How an animal climbs. Steep sides are found by themselves.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -562,6 +631,14 @@ pub struct Chase {
     /// Longest it keeps running.
     #[serde(default = "default_chase_seconds")]
     pub seconds: f32,
+    /// How often a grown one that it caught up with dies of it, from 0 to 1, if
+    /// that one has a life. Young and old ones get away less often.
+    #[serde(default = "default_catches")]
+    pub catches: f32,
+}
+
+fn default_catches() -> f32 {
+    0.15
 }
 
 fn default_every() -> f32 {
@@ -957,6 +1034,9 @@ fn default_hunger() -> f32 {
 fn default_young() -> f32 {
     0.4
 }
+fn default_grown() -> f32 {
+    0.3
+}
 fn default_hungry() -> f32 {
     25.0
 }
@@ -1134,21 +1214,48 @@ impl Scene {
                 let is_food = |kind: &str| {
                     self.objects.iter().any(|other| other.food.as_ref().is_some_and(|food| food.kind == kind))
                 };
-                for kind in life.eats.iter().filter(|kind| *kind != "bodies").chain(&life.born) {
-                    if !is_food(kind) {
+                let is_there = |name: &str| self.objects.iter().any(|other| other.name == name);
+                let is_animal = |name: &str| {
+                    self.objects.iter().any(|other| {
+                        other.name == name && other.roam.as_ref().is_some_and(|roam| roam.life.is_some())
+                    })
+                };
+                for kind in &life.eats {
+                    let eggs = kind.strip_suffix(" eggs").is_some_and(is_animal);
+                    if kind != "bodies" && !eggs && !is_food(kind) {
                         return Err(format!("{label} needs \"{kind}\", which no object has as its \"food\""));
                     }
+                }
+                if let Some(born) = &life.born
+                    && born != "water"
+                    && !is_food(born)
+                    && !is_there(born)
+                {
+                    return Err(format!(
+                        "{label} lays its eggs at \"{born}\", which is neither food, water nor an object here"
+                    ));
+                }
+                for other in life.eggs.hatches.iter().chain(&life.becomes) {
+                    if !is_animal(other) {
+                        return Err(format!("{label} needs \"{other}\", an animal with a life of its own"));
+                    }
+                }
+                if !(0.02..=1.0).contains(&life.grown) || life.eggs.count == 0 || life.eggs.count > 40 {
+                    return Err(format!("{label} needs grown from 0.02 to 1, and 1 to 40 eggs"));
                 }
                 if let Some(nest) = &life.nest
                     && !self.objects.iter().any(|other| other.name == *nest)
                 {
                     return Err(format!("{label} lives in \"{nest}\", which is not in the file"));
                 }
+                if life.minutes.is_some_and(|minutes| minutes <= 0.0) {
+                    return Err(format!("{label} has to live for more than 0 minutes"));
+                }
                 if life.days.is_some_and(|[least, most]| least <= 0.0 || most < least)
-                    || !(0.1..=1.0).contains(&life.young)
+                    || !(0.05..=1.0).contains(&life.young)
                 {
                     return Err(format!(
-                        "{label} needs days above 0, the least first, and young from 0.1 to 1"
+                        "{label} needs days above 0, the least first, and young from 0.05 to 1"
                     ));
                 }
             }

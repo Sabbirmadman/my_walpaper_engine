@@ -5,7 +5,7 @@
 //! Otherwise a new one is worked out in a thread of its own, while the old one
 //! goes on, and takes its place in one go.
 
-mod animals;
+pub mod animals;
 mod filling;
 mod lighting;
 pub mod shelf;
@@ -41,6 +41,7 @@ use shelf::{Models, Shelf};
 
 use crate::{
     air::Air,
+    away::Model,
     camera::Orbit,
     check::{self, Checks, Kind, Tag},
     edit::Editor,
@@ -48,7 +49,7 @@ use crate::{
     leaves,
     library::{self, Body, Part, Piece},
     lie,
-    life::{Census, Clock, Living, Morsel, Table},
+    life::{self, Census, Clock, Living, Morsel, Pod, Table},
     materials::{
         self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
     },
@@ -604,7 +605,10 @@ fn put_up(world: &mut World, built: Built, new: bool) {
         }
     }
     state.apply(world);
-    let speed = std::env::var("TERRARIUM_LIFE").ok().and_then(|speed| speed.parse().ok()).unwrap_or(1.0);
+    // Whoever changes the scene goes on at the speed they chose.
+    let chosen = world.get_resource::<Clock>().map(|clock| clock.speed).filter(|&speed| speed != 1.0);
+    let asked = || std::env::var("TERRARIUM_LIFE").ok()?.parse().ok();
+    let speed = chosen.or_else(asked).unwrap_or(1.0);
     world.insert_resource(Clock { day: scene.day, speed, ..default() });
     world.insert_resource(Census::default());
     world.insert_resource(looks.drawn);
@@ -1103,10 +1107,15 @@ impl<'a> Builder<'a> {
             let (x, z) = (home.position.x, home.position.z);
             Some(Vec3::new(x, home.position.y + self.height(home, x, z), z))
         });
+        let homes = self.homes(roam);
+        // Those that are not born yet have a place as well.
+        let (first, all) = (places.len(), object.room());
+        let is_first = |i: usize| i < first && there == 0 || there > 0 && (i - there) * all < (all - there) * first;
         let mut around =
             Around { physics: &mut self.physics, soil: self.soil.as_ref(), pool: &mut self.pool };
         let mut copies = Vec::new();
-        for (i, Place { at, part, .. }) in places.into_iter().enumerate().skip(there) {
+        let given = places.iter().map(|place| (place.at, place.part.clone())).cycle().take(all.max(first));
+        for (i, (at, part)) in given.enumerate().skip(there) {
             let size = match &object.shape {
                 Shape::Model { file, .. } => self
                     .models
@@ -1130,13 +1139,24 @@ impl<'a> Builder<'a> {
                 };
                 Some((other.position, wide * Vec3::from(other.scale).max_element() * 0.5))
             });
-            let living = roam.life.as_ref().map(|life| Living::new(life, nest, seed));
+            let mut living = roam.life.as_ref().map(|life| Living::new(life, nest, homes.clone(), seed));
             if let (Some(living), Some(life)) = (&living, &roam.life) {
                 roamer.grow(around.physics, living.size(life));
+                if life.dead {
+                    // It lies where the scene has it, and turned like that.
+                    let middle = at.translation + Vec3::Y * roamer.sits();
+                    around.physics.body_mut(roamer.body).set_translation(middle, true);
+                    roamer.facing = turned(object.rotation);
+                }
+            }
+            if !is_first(i) {
+                living = living.map(Living::unborn);
+                roamer.leave(around.physics);
             }
             around.physics.step(animals::MOMENT);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
-            let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
+            let parts = (PartOfScene, roamer, start, Visibility::default(), Model::default());
+            let carrier = commands.spawn(parts).id();
             if let Some(living) = living {
                 commands.entity(carrier).insert(living);
             }
@@ -1154,7 +1174,65 @@ impl<'a> Builder<'a> {
                 table: None,
             });
         }
+        self.show_eggs(object, &copies);
         self.show(object, copies);
+    }
+
+    /// Where the objects stand at which such an animal lays its eggs.
+    fn homes(&self, roam: &Roam) -> Vec<(Vec3, f32)> {
+        let Some(born) = roam.life.as_ref().and_then(|life| life.born.as_ref()) else { return Vec::new() };
+        let still = self.scene.objects.iter().filter(|one| one.name == *born && one.roam.is_none());
+        let home = |one: &Object| {
+            let (x, z) = (one.position.x, one.position.z);
+            let part = match &one.shape {
+                Shape::Model { parts, .. } => parts.first().map(String::as_str),
+                _ => None,
+            };
+            let wide = self.size_of(one, part).xz().min_element() * Vec3::from(one.scale).max_element() * 0.5;
+            (Vec3::new(x, one.position.y + self.height(one, x, z), z), wide)
+        };
+        still.map(home).collect()
+    }
+
+    /// An egg for each of these animals, for when it is in one.
+    fn show_eggs(&mut self, object: &Object, copies: &[Placed]) {
+        let lays = |one: &&Object| {
+            let life = one.roam.as_ref().and_then(|roam| roam.life.as_ref());
+            life.is_some_and(|life| life.born.is_some() && life.eggs.hatches.as_ref().unwrap_or(&one.name) == &object.name)
+        };
+        let Some(mother) = self.scene.objects.iter().find(lays) else { return };
+        let Some(life) = mother.roam.as_ref().and_then(|roam| roam.life.clone()) else { return };
+        let size = self.size_of(mother, None) * Vec3::from(mother.scale);
+        let long = life::egg_size(&life) * size.z;
+        let thick = long * life.eggs.thick;
+        let owners: Vec<_> = copies.iter().filter_map(|copy| copy.carrier).collect();
+        self.steps.push(Box::new(move |commands, store, _| {
+            let ball = Sphere::new(0.5).mesh().ico(3).unwrap_or_else(|_| Cuboid::default().into());
+            let mesh = store.meshes.add(ball);
+            let [red, green, blue] = life.eggs.color;
+            let clear = life.eggs.clear;
+            let look = store.plain.add(StandardMaterial {
+                base_color: Color::srgba(red, green, blue, if clear { 0.45 } else { 1.0 }),
+                alpha_mode: if clear { AlphaMode::Blend } else { AlphaMode::Opaque },
+                perceptual_roughness: if clear { 0.12 } else { 0.55 },
+                ..default()
+            });
+            // Clear things are not drawn under water, so what is inside of a
+            // clear egg is a body of its own.
+            let core = clear.then(|| {
+                let dark = Color::srgb(red * 0.3, green * 0.3, blue * 0.3);
+                store.plain.add(StandardMaterial { base_color: dark, perceptual_roughness: 0.5, ..default() })
+            });
+            for of in owners {
+                let pod = Pod { of, size: Vec3::new(thick, thick, long), there: 0.0 };
+                let parts = (PartOfScene, pod, Mesh3d(mesh.clone()), MeshMaterial3d(look.clone()));
+                let mut egg = commands.spawn((parts, Transform::from_scale(Vec3::splat(1e-4)), Visibility::Hidden));
+                if let Some(core) = &core {
+                    let place = Transform::from_scale(Vec3::splat(0.5));
+                    egg.with_child((Mesh3d(mesh.clone()), MeshMaterial3d(core.clone()), place));
+                }
+            }
+        }));
     }
 
     /// How large a model is before it is scaled.
