@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 use bevy::{
@@ -44,6 +45,11 @@ use crate::{
 const MM: f32 = 100.0;
 /// Animals are looked at more closely.
 const FIRM: f32 = 0.02;
+/// While the grid is open, the time between two looks at the animals.
+const AGAIN: Duration = Duration::from_secs(1);
+/// After so many looks without it, a trouble is gone. One would make it flicker
+/// where an animal breathes against a stone.
+const GONE: u8 = 2;
 
 /// What a thing is, which decides what it may touch.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +69,12 @@ pub enum Kind {
     },
     /// Glass that holds the scene. Others lean on it, but don't go through.
     Glass,
+}
+
+impl Kind {
+    pub fn is_animal(self) -> bool {
+        matches!(self, Self::Walker | Self::Free { .. })
+    }
 }
 
 /// Says which object of the scene something that is drawn belongs to.
@@ -98,7 +110,14 @@ pub struct Trouble {
     /// hidden behind stones and soil counts for little.
     pub seen: f32,
     #[serde(skip)]
-    key: (usize, usize),
+    tag: Tag,
+    /// Where to point at it, as the thing itself has it, wherever it goes. For
+    /// an animal that is the middle of its body.
+    #[serde(skip)]
+    on: Vec3,
+    /// In how many looks since it was found it wasn't there.
+    #[serde(skip)]
+    missed: u8,
 }
 
 /// How one thing sits.
@@ -119,12 +138,26 @@ pub struct Report {
     pub things: usize,
     pub seconds: f32,
     pub troubles: Vec<Trouble>,
-    /// Everything that was looked at.
-    tags: Vec<Tag>,
     sits: Vec<Sits>,
 }
 
+impl Tag {
+    /// The same for every part of one thing, and for no other.
+    pub fn key(&self) -> (usize, usize) {
+        (self.object, self.copy)
+    }
+}
+
 impl Trouble {
+    /// Where it is now that the thing has moved to `place`.
+    pub fn place(&self, place: &GlobalTransform) -> Vec3 {
+        place.transform_point(self.on)
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self.tag.key() == other.tag.key() && self.what == other.what && self.other == other.other
+    }
+
     fn say(&self) -> String {
         let Self { name, copy, other, at: [x, y, z], mm, part, seen, .. } = self;
         let share = part * 100.0;
@@ -156,6 +189,31 @@ impl Trouble {
 }
 
 impl Report {
+    /// Takes over what a new look at the animals found. What was known already
+    /// keeps its place in the list, so that it can be read.
+    fn renew(&mut self, mut new: Vec<Trouble>, sits: Vec<Sits>) {
+        self.troubles.retain_mut(|old| {
+            if !old.tag.kind.is_animal() {
+                return true;
+            }
+            if let Some(i) = new.iter().position(|one| one.is_same(old)) {
+                *old = new.swap_remove(i);
+            } else {
+                old.missed += 1;
+            }
+            old.missed < GONE
+        });
+        for one in new {
+            let before = self.troubles.iter().position(|other| other.seen < one.seen);
+            self.troubles.insert(before.unwrap_or(self.troubles.len()), one);
+        }
+        for one in sits {
+            if let Some(old) = self.sits.iter_mut().find(|old| old.name == one.name && old.copy == one.copy) {
+                *old = one;
+            }
+        }
+    }
+
     /// The whole report in lines of plain text, the most visible trouble first.
     pub fn text(&self, most: usize) -> Vec<String> {
         let mut kinds = BTreeMap::new();
@@ -200,7 +258,26 @@ pub struct Checks {
     /// Look again, even if there is a report already.
     pub again: bool,
     report: Option<Report>,
-    coming: Option<Mutex<mpsc::Receiver<Report>>>,
+    coming: Option<Mutex<mpsc::Receiver<Looked>>>,
+    /// While the grid is open: everything as it was last looked at, the models
+    /// of the animals, and when they were looked at.
+    kept: Option<Kept>,
+    animals: Known,
+    last: Duration,
+}
+
+/// Everything in its place, ready to look at some of it again.
+struct Kept {
+    things: Vec<Thing>,
+    around: Around,
+}
+
+/// What a look at the scene brings back.
+struct Looked {
+    report: Report,
+    kept: Kept,
+    /// Whether it was only at the animals.
+    animals: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -300,7 +377,8 @@ impl Raw {
 }
 
 /// Collects everything that is drawn, once all of it is there, and has it
-/// looked at beside the drawing.
+/// looked at beside the drawing. While the grid is open, the animals are looked
+/// at again and again, as nothing else goes anywhere.
 #[expect(clippy::too_many_arguments, clippy::type_complexity, reason = "each is something Bevy hands in")]
 fn gather(
     mut checks: ResMut<Checks>,
@@ -310,59 +388,86 @@ fn gather(
     (waiting, roamers): (Query<(), With<Part>>, Query<&Roamer>),
     (soil, pool, physics): (Option<Res<Soil>>, Res<Pool>, Option<Res<Physics>>),
     camera: Option<Single<(&GlobalTransform, &Projection), With<Eye>>>,
+    time: Res<Time<Real>>,
     mut settled: Local<u32>,
 ) {
     let (Some(physics), Some(camera)) = (physics, camera) else { return };
-    let wanted = checks.again || ((checks.grid || checks.say.is_some()) && checks.report.is_none());
-    if (!wanted && alone.is_none()) || checks.coming.is_some() {
+    let checks = &mut *checks;
+    if checks.coming.is_some() {
         return;
     }
-    let ready =
-        !tags.is_empty() && waiting.is_empty() && tags.iter().all(|(entity, ..)| drawn.is_there(entity));
-    if let Some(alone) = &mut alone {
-        alone.frames += 1;
-        // Something that never loads shouldn't keep it waiting for ever.
-        if alone.frames < 3600 && !ready {
+    if !checks.grid && checks.kept.is_some() {
+        // The animals go on, so what was found is soon wrong.
+        checks.forget();
+    }
+    let first = checks.grid && checks.kept.is_none();
+    let all = checks.again || first || (checks.say.is_some() && checks.report.is_none()) || alone.is_some();
+    if !all && (!checks.grid || time.elapsed().saturating_sub(checks.last) < AGAIN) {
+        return;
+    }
+    if all {
+        let ready =
+            !tags.is_empty() && waiting.is_empty() && tags.iter().all(|(entity, ..)| drawn.is_there(entity));
+        if let Some(alone) = &mut alone {
+            alone.frames += 1;
+            // Something that never loads shouldn't keep it waiting for ever.
+            if alone.frames < 3600 && !ready {
+                return;
+            }
+        } else if !ready {
             return;
         }
-    } else if !ready {
-        return;
+        // Animals need a moment to stand properly.
+        *settled += 1;
+        if alone.is_some() && *settled < 90 {
+            return;
+        }
+        checks.again = false;
     }
-    // Animals need a moment to stand properly.
-    *settled += 1;
-    if alone.is_some() && *settled < 90 {
-        return;
-    }
-    checks.again = false;
+    checks.last = time.elapsed();
 
-    let mut known = Known::default();
+    // The models of animals are needed again soon.
+    let (mut known, mut animals) = (Known::default(), std::mem::take(&mut checks.animals));
     let mut jobs: BTreeMap<(usize, usize), Job> = BTreeMap::new();
-    for (entity, tag, place, parent) in &tags {
-        let origin = place.affine();
+    for (entity, tag, place, parent) in tags.iter().filter(|(_, tag, ..)| all || tag.kind.is_animal()) {
         let at = place.translation();
         let roamer = parent.and_then(|parent| roamers.get(parent.parent()).ok());
-        let job = jobs.entry((tag.object, tag.copy)).or_insert_with(|| Job {
+        let job = jobs.entry(tag.key()).or_insert_with(|| Job {
             tag: tag.clone(),
-            origin,
+            origin: place.affine(),
             parts: Vec::new(),
             stands: roamer.is_some_and(Roamer::stands),
             level: pool.level(at.x, at.z),
         });
-        job.parts.extend(drawn.parts(entity, &mut known));
+        let known = if tag.kind.is_animal() { &mut animals } else { &mut known };
+        job.parts.extend(drawn.parts(entity, known));
     }
+    if checks.grid {
+        checks.animals = animals;
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    let jobs: Vec<_> = jobs.into_values().collect();
     let (view, lens) = *camera;
     let fov = if let Projection::Perspective(lens) = lens { lens.fov } else { 0.6 };
-    let around = Around {
-        solids: Vec::new(),
-        cushions: Vec::new(),
-        soil: soil.as_deref().cloned(),
-        inside: physics.inside,
-        eye: view.translation(),
-        points: 1080.0 / (2.0 * (fov / 2.0).tan()),
-    };
+    let (eye, points) = (view.translation(), 1080.0 / (2.0 * (fov / 2.0).tan()));
     let (sender, coming) = mpsc::channel();
-    let jobs: Vec<_> = jobs.into_values().collect();
-    std::thread::spawn(move || sender.send(look(jobs, around)));
+    let kept = checks.kept.take();
+    if let Some(mut kept) = kept.filter(|_| !all) {
+        (kept.around.eye, kept.around.points) = (eye, points);
+        std::thread::spawn(move || sender.send(look_again(jobs, kept)));
+    } else {
+        let around = Around {
+            solids: Vec::new(),
+            cushions: Vec::new(),
+            soil: soil.as_deref().cloned(),
+            inside: physics.inside,
+            eye,
+            points,
+        };
+        std::thread::spawn(move || sender.send(look(jobs, around)));
+    }
     checks.coming = Some(Mutex::new(coming));
 }
 
@@ -516,7 +621,7 @@ pub fn all_at_once<T: Send, U: Send>(list: Vec<T>, work: impl Fn(T) -> U + Sync)
     done.into_inner().unwrap_or_default()
 }
 
-fn look(jobs: Vec<Job>, mut around: Around) -> Report {
+fn look(jobs: Vec<Job>, mut around: Around) -> Looked {
     let since = std::time::Instant::now();
     let mut things: Vec<Thing> = all_at_once(jobs, prepare);
     things.sort_by_key(|thing| thing.key);
@@ -534,8 +639,28 @@ fn look(jobs: Vec<Job>, mut around: Around) -> Report {
     }
     let mut troubles = once_each(troubles, &things);
     troubles.sort_by(|a, b| b.seen.total_cmp(&a.seen));
-    let tags = things.iter().map(|thing| thing.tag.clone()).collect();
-    Report { things: things.len(), seconds: since.elapsed().as_secs_f32(), troubles, tags, sits }
+    let report = Report { things: things.len(), seconds: since.elapsed().as_secs_f32(), troubles, sits };
+    Looked { report, kept: Kept { things, around }, animals: false }
+}
+
+/// Looks at the animals in their new places. Nothing else has to know about
+/// them, as nothing rests on an animal. One processor is enough for the few.
+fn look_again(jobs: Vec<Job>, mut kept: Kept) -> Looked {
+    let since = std::time::Instant::now();
+    let mut moved = Vec::new();
+    for thing in jobs.into_iter().map(prepare) {
+        if let Ok(i) = kept.things.binary_search_by_key(&thing.key, |old| old.key) {
+            kept.things[i] = thing;
+            moved.push(i);
+        }
+    }
+    let (mut sits, mut troubles) = (Vec::new(), Vec::new());
+    for (one, found) in moved.iter().map(|&i| judge(&kept.things, i, &kept.around)) {
+        sits.push(one);
+        troubles.extend(found.into_iter().map(|(trouble, _)| trouble));
+    }
+    let report = Report { things: moved.len(), seconds: since.elapsed().as_secs_f32(), troubles, sits };
+    Looked { report, kept, animals: true }
 }
 
 /// Two stones in each other are found from both sides. The smaller one is said
@@ -551,8 +676,8 @@ fn once_each(troubles: Vec<(Trouble, Option<usize>)>, things: &[Thing]) -> Vec<T
             found.push(trouble);
             continue;
         };
-        let pair = (trouble.key.min(other), trouble.key.max(other));
-        let smaller = size(trouble.key) <= size(other);
+        let pair = (trouble.tag.key().min(other), trouble.tag.key().max(other));
+        let smaller = size(trouble.tag.key()) <= size(other);
         match pairs.entry(pair) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(trouble);
@@ -575,7 +700,7 @@ fn once_each(troubles: Vec<(Trouble, Option<usize>)>, things: &[Thing]) -> Vec<T
 fn prepare(job: Job) -> Thing {
     let Job { tag, origin, parts, stands, level } = job;
     let mut thing = Thing {
-        key: (tag.object, tag.copy),
+        key: tag.key(),
         origin,
         stands,
         level,
@@ -670,7 +795,10 @@ fn judge(things: &[Thing], i: usize, around: &Around) -> Found {
             mm: far * MM,
             part: (area / whole).min(1.0),
             seen,
-            key: thing.key,
+            tag: thing.tag.clone(),
+            // A leg is soon somewhere else, the body is not.
+            on: thing.origin.inverse().transform_point3(if kind.is_animal() { thing.middle } else { at }),
+            missed: 0,
         };
         let pair = other.filter(|&i| !things[i].shells.is_empty() && !thing.shells.is_empty());
         found.push((trouble, pair));
@@ -687,7 +815,7 @@ fn judge(things: &[Thing], i: usize, around: &Around) -> Found {
         shells: near.iter().flat_map(|&j| &things[j].shells).collect(),
     };
     let size = thing.low.distance(thing.high);
-    let is_animal = matches!(kind, Kind::Walker | Kind::Free { .. });
+    let is_animal = kind.is_animal();
     // Where a plant grows out of something.
     let rooted = Rooted::new(&thing.origin, &thing.soft);
     let plant = matches!(kind, Kind::Plant | Kind::Tree | Kind::Floating).then_some(&rooted);
@@ -882,10 +1010,18 @@ fn judge(things: &[Thing], i: usize, around: &Around) -> Found {
 }
 
 fn receive(mut checks: ResMut<Checks>, alone: Option<Res<Alone>>, mut exit: MessageWriter<AppExit>) {
-    let Some(report) = checks.coming.as_ref().and_then(|coming| coming.lock().ok()?.try_recv().ok()) else {
+    let Some(looked) = checks.coming.as_ref().and_then(|coming| coming.lock().ok()?.try_recv().ok()) else {
         return;
     };
+    let Looked { report, kept, animals } = looked;
     checks.coming = None;
+    checks.kept = checks.grid.then_some(kept);
+    if animals {
+        if let Some(old) = &mut checks.report {
+            old.renew(report.troubles, report.sits);
+        }
+        return;
+    }
     if alone.is_some() {
         for line in report.text(60) {
             println!("{line}");
@@ -908,7 +1044,14 @@ fn receive(mut checks: ResMut<Checks>, alone: Option<Res<Alone>>, mut exit: Mess
 impl Checks {
     /// Forgets what it found, because the scene is another one now.
     pub fn forget(&mut self) {
-        (self.report, self.coming) = (None, None);
+        (self.report, self.coming, self.kept) = (None, None, None);
+        self.animals = Known::default();
+    }
+
+    /// Whether it knows how a thing sits at the moment. Animals move on, and are
+    /// only followed while the grid is open.
+    pub fn knows(&self, kind: Kind) -> bool {
+        self.is_ready() && (self.grid || !kind.is_animal())
     }
 
     pub fn is_ready(&self) -> bool {
@@ -921,10 +1064,80 @@ impl Checks {
 
     /// What is wrong and with which thing, the most visible trouble first.
     pub fn wrong(&self) -> impl Iterator<Item = (&Tag, &Trouble)> {
-        let report = self.report.as_ref();
-        report.into_iter().flat_map(|report| {
-            let tags: HashMap<_, _> = report.tags.iter().map(|tag| ((tag.object, tag.copy), tag)).collect();
-            report.troubles.iter().filter_map(move |one| Some((*tags.get(&one.key)?, one)))
-        })
+        self.report.iter().flat_map(|report| &report.troubles).map(|one| (&one.tag, one))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block of this size, 1 by 1 by 1 if it is 1, standing at `at`.
+    fn block(object: usize, kind: Kind, size: f32, at: Vec3) -> Job {
+        let raw = raw(&Cuboid::from_length(size).into()).unwrap();
+        let place = Affine3A::from_translation(at + Vec3::Y * size / 2.0);
+        let name = if kind.is_animal() { "frog" } else { "stone" }.into();
+        Job {
+            tag: Tag { object, name, copy: 1, nth: 0, part_of: None, kind },
+            origin: place,
+            parts: vec![(Arc::new(raw), Pose::Still(place))],
+            stands: true,
+            level: None,
+        }
+    }
+
+    fn frog(x: f32) -> Job {
+        block(1, Kind::Walker, 0.2, Vec3::new(x, 1.0, 0.0))
+    }
+
+    #[test]
+    fn a_frog_is_followed_out_of_a_stone_and_back() {
+        let around = Around {
+            solids: Vec::new(),
+            cushions: Vec::new(),
+            soil: None,
+            inside: None,
+            eye: Vec3::new(0.0, 2.0, 9.0),
+            points: 1000.0,
+        };
+        let stone = || block(0, Kind::Solid, 1.0, Vec3::ZERO);
+        let wall = || block(2, Kind::Solid, 1.0, Vec3::new(1.0, 0.5, 0.0));
+        let Looked { mut report, mut kept, .. } = look(vec![stone(), frog(0.45), wall()], around);
+        let of_frog = |report: &Report| report.troubles.iter().filter(|one| one.name == "frog").count();
+        assert_eq!(of_frog(&report), 1);
+        let found = report.troubles.iter().find(|one| one.name == "frog").unwrap();
+        let there = GlobalTransform::from(frog(0.45).origin);
+        assert!(found.place(&there).distance(there.translation()) < 0.02);
+        let away = GlobalTransform::from(frog(-3.0).origin);
+        assert!(found.place(&away).distance(away.translation()) < 0.02);
+
+        for (x, count) in [(0.0, 1), (0.0, 0), (0.45, 1), (0.46, 1)] {
+            let looked = look_again(vec![frog(x)], kept);
+            kept = looked.kept;
+            report.renew(looked.report.troubles, looked.report.sits);
+            assert_eq!(of_frog(&report), count, "at {x}");
+        }
+        assert_eq!(report.things, 3);
+    }
+
+    #[test]
+    fn what_is_known_keeps_its_place_in_the_list() {
+        let one = |object, seen| Trouble {
+            name: "frog".into(),
+            copy: object,
+            what: "inside",
+            other: "stone".into(),
+            at: [0.0; 3],
+            mm: 3.0,
+            part: 0.1,
+            seen,
+            tag: block(object, Kind::Walker, 1.0, Vec3::ZERO).tag,
+            on: Vec3::ZERO,
+            missed: 0,
+        };
+        let mut report = Report { troubles: vec![one(1, 9.0), one(2, 5.0)], ..default() };
+        report.renew(vec![one(3, 7.0), one(2, 20.0), one(1, 4.0)], Vec::new());
+        let order: Vec<_> = report.troubles.iter().map(|one| one.tag.object).collect();
+        assert_eq!(order, [3, 1, 2]);
     }
 }
