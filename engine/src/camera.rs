@@ -11,7 +11,10 @@ use bevy::{
     },
     post_process::bloom::Bloom,
     prelude::*,
-    render::view::{ColorGrading, ColorGradingGlobal},
+    render::{
+        camera::MipBias,
+        view::{ColorGrading, ColorGradingGlobal},
+    },
 };
 
 use crate::{
@@ -125,8 +128,18 @@ impl Plugin for CameraPlugin {
     }
 }
 
-/// Draws two thirds of each side, as FSR does for quality.
+/// How many times smaller each side is drawn. This is what FSR takes for quality.
 const SMALLER: f32 = 1.5;
+/// The same for whoever wants a lighter picture.
+const LIGHT: f32 = 2.0;
+
+/// What makes the full picture from a smaller one, in light quality or the
+/// normal one. The camera can get the other one at any time.
+pub fn quality(light: bool) -> (MipBias, Upscale) {
+    let smaller = if light { LIGHT } else { SMALLER };
+    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { smaller }, 0.5);
+    (upscale.finer(), upscale)
+}
 
 fn spawn(mut commands: Commands) {
     let mut camera = commands.spawn((
@@ -150,8 +163,7 @@ fn spawn(mut commands: Commands) {
         // picture while everything is prepared again.
         in_water(Vec3::ONE, 1.0),
     ));
-    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { SMALLER }, 0.5);
-    camera.insert((upscale.finer(), upscale));
+    camera.insert(quality(std::env::var("TERRARIUM_QUALITY").is_ok_and(|name| name == "light")));
     if without("ssao") {
         camera.remove::<ScreenSpaceAmbientOcclusion>();
     }
