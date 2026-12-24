@@ -3,7 +3,7 @@
 
 use bevy::{ecs::system::SystemState, platform::collections::HashMap, prelude::*};
 
-use super::{Builder, Store};
+use super::{Builder, Looks, Models, Store};
 use crate::{
     check::Tag,
     physics::Physics,
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The others hardly move on while new ones look for a place.
-const MOMENT: f32 = 1e-4;
+pub const MOMENT: f32 = 1e-4;
 
 /// Whether nothing but animals, words and the camera has changed.
 pub fn only(before: &Scene, after: &Scene) -> bool {
@@ -80,34 +80,40 @@ pub fn change(world: &mut World, before: &Scene, after: &Scene) {
     let stays = stays(before, after);
     take_out(world, &mut physics, &stays);
 
+    world.insert_resource(physics);
+
     let scene = solids::fitted(after);
-    let mut builder = Builder::new(&scene, physics);
-    builder.pool = world.remove_resource::<Pool>().unwrap_or_default();
-    builder.soil = world.remove_resource::<Soil>();
-    builder.moment = MOMENT;
-    let new: Vec<_> = scene
-        .objects
-        .iter()
-        .enumerate()
-        .filter(|(_, object)| object.roam.is_some())
+    let animals = scene.objects.iter().enumerate().filter(|(_, object)| object.roam.is_some());
+    let new = animals
         .map(|(i, object)| {
             let there = stays.iter().flatten().find(|(new, _)| *new == i).map_or(0, |(_, there)| *there);
             (object, there)
         })
         .filter(|(object, there)| *there < count(object))
         .collect();
-    // Also what they have habits at, to know how wide that is.
-    let wanted = |other: &&Object| {
-        let mut habits =
-            new.iter().filter_map(|(object, _)| object.roam.as_ref()).flat_map(|roam| &roam.habits);
-        other.roam.is_none() && habits.any(|habit| habit.at.as_ref() == Some(&other.name))
-    };
-    builder.read_models(new.iter().map(|(object, _)| *object).chain(scene.objects.iter().filter(wanted)));
+    put_in(world, &scene, new);
+    if crate::times::wanted() {
+        eprintln!("@time {:.0} ms to open: only animals", since.elapsed().as_secs_f32() * 1000.0);
+    }
+}
+
+/// Puts animals into the open scene. Of each kind, some may be there already.
+pub fn put_in(world: &mut World, scene: &Scene, new: Vec<(&Object, usize)>) {
+    let Some(physics) = world.remove_resource::<Physics>() else { return };
+    let mut builder = Builder::new(scene, physics);
+    builder.pool = world.remove_resource::<Pool>().unwrap_or_default();
+    builder.soil = world.remove_resource::<Soil>();
+    builder.models = world.remove_resource::<Models>().unwrap_or_default();
+    builder.read_models(new.iter().map(|(object, _)| *object));
     let mut state = SystemState::<(Commands, Store)>::new(world);
     if let Ok((mut commands, mut store)) = state.get_mut(world) {
         for (object, there) in new {
             let places = builder.places(object, &mut solids::Solids::default());
-            builder.spawn(&mut commands, &mut store, object, places, there);
+            builder.set_free(&mut commands, object, places, there);
+        }
+        let mut looks = Looks::new(scene);
+        for step in builder.steps {
+            step(&mut commands, &mut store, &mut looks);
         }
     }
     state.apply(world);
@@ -116,9 +122,7 @@ pub fn change(world: &mut World, before: &Scene, after: &Scene) {
     }
     world.insert_resource(builder.pool);
     world.insert_resource(builder.physics);
-    if crate::times::wanted() {
-        eprintln!("@time {:.0} ms to open: only animals", since.elapsed().as_secs_f32() * 1000.0);
-    }
+    world.insert_resource(builder.models);
 }
 
 /// Removes the animals that don't stay, and tells the others their new numbers.

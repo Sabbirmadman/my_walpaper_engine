@@ -13,9 +13,9 @@ def flat(x, y, k=0.):
     return np.stack([x, y, 0 * x + k], -1)
 
 
-def feather(L, W, pairs, slope, outline, wide, dark, light, stalk, bow=0., lobes=None, start=.06, rib=.0016, seed=1, gloss=0., foot=(.36, .25, .15)):
+def feather(L, W, pairs, slope, outline, wide, dark, light, stalk, bow=0., lobes=None, start=.06, rib=.0016, seed=1, gloss=0., foot=(.36, .25, .15), cut=.62, point=None):
     """A leaf with leaflets on both sides of its stalk. slope: how much the leaflets point forward. outline(s): how long they
-    are along the leaf, 0 to 1. wide: half the width of a leaflet. lobes: the distance between the notches in it."""
+    are along the leaf, 0 to 1. wide: half the width of a leaflet. lobes: the distance between the notches in it, cut: how deep they are. point: leaflets that end in a point."""
     step = L * (1 - start) / pairs
 
     def look(x, y):
@@ -34,12 +34,12 @@ def feather(L, W, pairs, slope, outline, wide, dark, light, stalk, bow=0., lobes
             long_ = np.maximum(outline(np.clip(s, 0, 1)), 1e-3) * W / 2 * (.84 + .16 * uneven)
             q = r / long_
             d = (x - at - run) * lean + (uneven - .5) * .10 * step * q
-            w = wide * np.clip(1 - q ** 3.2, 0, 1) ** .6 * np.clip(.62 + 3 * q, 0, 1)
+            w = wide * (np.clip(1 - q ** 3.2, 0, 1) ** .6 if point is None else np.clip(1 - q, 0, 1) ** point) * np.clip(.62 + 3 * q, 0, 1)
             fold = 0
             if lobes:
                 size = lobes * (1 - .35 * q)
                 e = np.abs(((r / lean - np.abs(d) * .55) / size) % 1 - .5) * 2
-                w = w * (1 - .62 * e ** 3)
+                w = w * (1 - cut * e ** 3)
                 fold = e
             inside = (np.abs(d) < w) & (q < 1) & (at > L * start * .5) & (s < 1)
             top = np.where(inside, 1 - np.abs(d) / np.maximum(w, 1e-9), -1)
