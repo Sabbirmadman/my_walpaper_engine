@@ -80,6 +80,7 @@ Compare only within a row, because other tanks were open too.
 | Two thirds of each side, scaled up | 29.4 | 21.4 |
 | Contact shadows for one lamp instead of three | 11.9 | 11.6 |
 | The same at 3840x2160, only drawing solid things | 14.4 | 12.5 |
+| No shadows on clear glass and water, with the row above (other tanks open) | 21.4 | 14.0 |
 
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
@@ -131,13 +132,16 @@ runs.
 
 Measured parts say what is worth doing, so measure before starting one.
 
-1. Take work off the processor: physics, and the number of drawing steps.
-2. Join models into new ones, such as two or three rocks into one boulder. A
+1. Change only what changed. A changed scene file makes `world.rs` build the
+   whole tank again, about 12 s for the forest, while no picture is drawn: sky
+   4.3, settling 2.7, plants 2.7, hard things 1.5, the rest 1.2.
+2. Take work off the processor: physics, and the number of drawing steps.
+3. Join models into new ones, such as two or three rocks into one boulder. A
    scene can already put them into each other; joining them once when the scene
    loads, without the faces hidden inside, would save those faces.
-3. Bake what never changes: the light of fixed lamps on fixed things. It saves
+4. Bake what never changes: the light of fixed lamps on fixed things. It saves
    part of the shadow work and of the lamps in the shaders. Animals, moving
    plants and water would still need live light, and a scene would take longer to
    load, or need more memory.
-4. Make pictures in between (frame generation), once 24 a second is not the limit
+5. Make pictures in between (frame generation), once 24 a second is not the limit
    any more.
