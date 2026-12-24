@@ -152,7 +152,7 @@ while someone only looks:
 | Following an animal in the open | none | 0.04 | none | 0.02 |
 | Following an ant among stones | none | 0.27 | none | not measured |
 
-- The search for a way itself is 0.5 to 1.2 ms of work a second in the forest.
+- The search for a way itself is 0.5 to 0.8 ms of work a second in the forest.
 - Following cost 0.72 ms with an ant while something hid it: the camera tried up
   to 36 directions in every picture. Now it does that four times a second.
 - **The valley doesn't reach 24 pictures a second on the M5,** with or without
