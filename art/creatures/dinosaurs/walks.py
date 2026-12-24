@@ -8,13 +8,16 @@ how far one round of the clip carries the animal, in body lengths.
 A foot that stays down moves back through the model at one even speed, so an
 engine that plays the clip as fast as the animal goes shows no sliding."""
 
+import io
 import math
 import sys
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import glb_clips  # noqa: E402
 from glb_clips import Model, about, times  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parents[3] / "engine/assets/dino"
@@ -234,7 +237,8 @@ THEROPODS = {
         pelvis="DEF-pelvis", spine=["DEF-spine.01", "DEF-spine.02", "DEF-spine.03", "DEF-spine.04"],
         neck=["DEF-neck.01", "DEF-neck.02", "DEF-neck.03", "DEF-neck.04"], head="DEF-head",
         tail=[f"DEF-tail.{i:02}" for i in range(1, 13)], arms=["DEF-upperarm"],
-        bob=0.05, sway=0.05, roll=3.0, yaw=5.0, jaw=("DEF-jaw", -15)),
+        bob=0.12, sway=0.085, roll=5.5, yaw=7.5, heave=8.0, work=15.0, wave=4.5, lag=0.065,
+        jaw=("DEF-jaw", -20), corner=0.62, turns=(60.0, 2.4)),
     # Small and light: quicker steps, a higher foot, less weight to move over.
     "raptor": dict(
         seconds=1.3, stride=0.28, duty=0.6, lift=0.45, fold={"LowerArm": -35},
@@ -281,6 +285,41 @@ def fold_arms(model, bones):
         model.stand[node, "rotation"] = turned
 
 
+def darken_mouth(model, back_of):
+    """Darkens the red inside of the mouth behind `back_of` of the head's
+    length: it shows at the corner of a shut mouth, and reads as open."""
+    head = model.of("DEF-head", "DEF-jaw", "DEF-tongue")
+    z = model.points[:, 2]
+    low, high = z[head].min(), z[head].max()
+    # Not the eyes, which are red too and sit high.
+    y = model.points[:, 1]
+    hind = head & (z < low + back_of * (high - low)) & (y < y[head].min() + 0.65 * np.ptp(y[head]))
+    part = model.doc["meshes"][0]["primitives"][0]
+    glb_clips.SIZES["VEC2"] = 2
+    uv = model.read(part["attributes"]["TEXCOORD_0"]).astype(float)
+    index = model.read(part["indices"]).astype(int).reshape(-1, 3)
+    material = model.doc["materials"][part["material"]]
+    source = model.doc["textures"][material["pbrMetallicRoughness"]["baseColorTexture"]["index"]]["source"]
+    view = model.doc["bufferViews"][model.doc["images"][source]["bufferView"]]
+    start, length = view.get("byteOffset", 0), view["byteLength"]
+    image = Image.open(io.BytesIO(bytes(model.blob[start : start + length]))).convert("RGB")
+    mask = Image.new("L", image.size, 0)
+    for corners in index[hind[index].all(axis=1)]:
+        ImageDraw.Draw(mask).polygon([tuple(uv[i] * image.size) for i in corners], fill=255, outline=255)
+    pixels = np.array(image).astype(float)
+    red = (np.array(mask) > 0) & (pixels[..., 0] > 1.5 * pixels[..., 1]) & (pixels[..., 0] > 1.3 * pixels[..., 2])
+    pixels[red] = pixels[red] * 0.12 + np.array([40.0, 30.0, 22.0])
+    for quality in range(92, 40, -4):
+        out = io.BytesIO()
+        Image.fromarray(pixels.astype(np.uint8)).save(out, "JPEG", quality=quality)
+        if out.tell() <= length:
+            break
+    assert out.tell() <= length
+    model.blob[start : start + out.tell()] = out.getvalue()
+    view["byteLength"] = out.tell()
+    model.blob[start + out.tell() : start + length] = bytes(length - out.tell())
+
+
 def bend(model, turns, places, hip, knee, end_joint, goal, pole):
     """Turns a leg's two bones so that `end_joint` is at `goal`, the knee
     towards `pole`. Says how far the goal was out of reach."""
@@ -305,15 +344,21 @@ def bend(model, turns, places, hip, knee, end_joint, goal, pole):
 
 def theropod(name, kind):
     model = Model(ASSETS / (name + ".glb"), "idle")
-    model.forget(["walk"])
+    model.forget(["walk", "start", "stop", "turn_left", "turn_right"])
     marks = model.doc["asset"].setdefault("extras", {})
     if "fold" in kind and not marks.get("arms folded"):
         fold_arms(model, kind["fold"])
         marks["arms folded"] = True
+    if "corner" in kind and not marks.get("mouth darkened"):
+        darken_mouth(model, kind["corner"])
+        marks["mouth darkened"] = True
     stand, stood = model.pose({})
     where = {i: stand[i][:3, 3].copy() for i in stand}
     # As the engine measures it: standing, not as the mesh was bound.
-    long = np.ptp(model.skin({})[:, 2])
+    whole = model.skin({})
+    long = np.ptp(whole[:, 2])
+    # What the engine turns it about, when it turns on the spot: its middle.
+    middle = np.array([(whole[:, 0].min() + whole[:, 0].max()) / 2, 0.0, (whole[:, 2].min() + whole[:, 2].max()) / 2])
     duty, seconds = kind["duty"], kind["seconds"]
     pelvis = model.joint(kind["pelvis"])
     legs = []
@@ -329,8 +374,7 @@ def theropod(name, kind):
     cycle = kind["stride"] * long
     half = cycle * duty / 2
     height = kind["lift"] * leg
-    frames = 48
-    moments = [seconds * k / frames for k in range(frames + 1)]
+    speed = cycle / seconds
 
     def turn(turns, places, node, quat):
         """Turns a node by `quat`, measured in the model, on top of what it has."""
@@ -344,77 +388,116 @@ def theropod(name, kind):
         _, turned = model.pose(turns, places)
         turns[node] = times(back(turned[model.parent[node]]), quat)
 
-    drop = 0.02 * leg
-    for attempt in range(10):
-        poses, short, soles = [], 0.0, []
-        for moment_ in moments:
-            t = (moment_ / seconds) % 1.0
-            turns, places = {}, {}
-            # Over the standing leg it is highest, and leans to it.
-            over = math.cos(2 * math.pi * (t - duty / 2))
-            bob = kind["bob"] * leg * math.cos(4 * math.pi * (t - duty / 2))
-            sway = kind["sway"] * leg * over
-            yaw = -kind["yaw"] * math.cos(2 * math.pi * t)
-            roll = kind["roll"] * over
-            above = model.parent.get(pelvis)
-            frame = np.identity(3) if above is None else stand[above][:3, :3]
-            places[pelvis] = model.part(pelvis, "translation", [0, 0, 0]) \
-                + np.linalg.solve(frame, np.array([sway, bob - drop, 0.0]))
-            turn(turns, places, pelvis, times(rolled(yaw, Y), rolled(roll, Z)))
-            for bone in kind["spine"]:
-                turn(turns, places, model.joint(bone),
-                     times(rolled(-1.5 * yaw / len(kind["spine"]), Y), rolled(-roll / len(kind["spine"]), Z)))
-            # The neck takes out what the body does, so that the eyes stay level.
-            neck = [model.joint(bone) for bone in kind["neck"]]
-            reach = np.linalg.norm(where[model.joint(kind["head"])] - where[neck[0]])
-            nod = math.degrees(bob / reach)
-            for bone in neck:
-                turn(turns, places, bone, times(rolled(0.5 * yaw / len(neck), Y), rolled(0.7 * nod / len(neck), X)))
-            turn(turns, places, model.joint(kind["head"]), rolled(0.3 * nod, X))
-            if "jaw" in kind:
-                # It stands with its mouth open, and walks with it closed.
-                turn(turns, places, model.joint(kind["jaw"][0]), rolled(kind["jaw"][1], X))
-            # The tail swings against the hips, each joint a little later.
-            for k, bone in enumerate(kind["tail"]):
-                lag = 0.035 * k
-                turn(turns, places, model.joint(bone), times(
-                    rolled(0.26 * kind["yaw"] * math.cos(2 * math.pi * (t - lag)), Y),
-                    rolled(0.55 * math.cos(4 * math.pi * (t - duty / 2 - lag)), X)))
-            for side, phase in zip(kind["sides"], (0.5, 0.0)):
-                for bone in kind["arms"]:
-                    turn(turns, places, model.joint(bone + side), rolled(5 * math.cos(2 * math.pi * (t + phase)), X))
+    def posed(t, feet, drop, amount=1.0, bend_to=0.0):
+        """The pose at the share `t` of a round, with each foot as `feet` says:
+        (ahead, up, heel, curl, swivel). `amount` is how much the body moves as
+        in walking; `bend_to` turns it towards that side, head first."""
+        turns, places = {}, {}
+        # Over the standing leg it is highest, and leans to it.
+        over = math.cos(2 * math.pi * (t - duty / 2))
+        bob = amount * kind["bob"] * leg * math.cos(4 * math.pi * (t - duty / 2))
+        sway = amount * kind["sway"] * leg * over
+        # Turning, the hips keep still and the wave runs from the head back.
+        yaw = -kind["yaw"] * math.cos(2 * math.pi * t) * amount * (0.4 if bend_to else 1.0)
+        roll = amount * kind["roll"] * over
 
-            now = []
-            for one_leg in legs:
-                part = (t + one_leg["phase"]) % 1.0
-                hip, knee, ankle, ball = (one_leg[k] for k in ("hip", "knee", "ankle", "ball"))
-                if part < duty:
-                    u = part / duty
-                    ahead, up = half - 2 * half * u, 0.0
-                    # The heel settles, and comes up late to push off.
-                    heel = along(u, [(0, -6), (0.15, 0), (0.55, 0), (1.0, 38)])
-                    curl = 0.0
-                else:
-                    u = (part - duty) / (1 - duty)
-                    ahead = -half + 2 * half * u * u * (3 - 2 * u)
-                    up = height * math.sin(math.pi * u) ** 1.2
-                    heel = along(u, [(0, 38), (0.3, 50), (0.8, -12), (1.0, -6)])
-                    curl = along(u, [(0, 0), (0.3, 38), (0.6, 20), (0.85, -10), (1.0, 0)])
-                lean = rolled(heel, X)
-                toe_goal = where[ball] + [0.0, up, ahead]
-                goal = toe_goal - spin(lean, where[ball] - where[ankle])
-                short = max(short, bend(model, turns, places, hip, knee, ankle, goal, one_leg["pole"]))
-                set_world(turns, places, ankle, times(lean, stood[ankle]))
-                for toe in one_leg["toes"]:
-                    set_world(turns, places, toe, times(rolled(curl, X), stood[toe]))
-                now.append(model.pose(turns, places)[0][ball][:3, 3])
-            poses.append((turns, places))
-            soles.append(now)
-        if short < 0.002 * leg:
-            break
-        drop += 1.2 * short + 0.002 * leg
+        def lead(late):
+            """How far a part is ahead of the hips, the further back the later."""
+            return bend_to * (1.0 + 0.35 * math.cos(4 * math.pi * (t - late)))
 
-    speed = cycle / seconds
+        above = model.parent.get(pelvis)
+        frame = np.identity(3) if above is None else stand[above][:3, :3]
+        places[pelvis] = model.part(pelvis, "translation", [0, 0, 0]) \
+            + np.linalg.solve(frame, np.array([sway, bob - drop, 0.0]))
+        turn(turns, places, pelvis, times(rolled(yaw, Y), rolled(roll, Z)))
+        # The chest goes against the hips, and dips just after them.
+        heave = amount * kind.get("heave", 0.0) * math.cos(4 * math.pi * (t - duty / 2 - 0.08))
+        for bone in kind["spine"]:
+            turn(turns, places, model.joint(bone), times(
+                rolled((-1.5 * yaw + 10.0 * lead(0.2)) / len(kind["spine"]), Y),
+                times(rolled(-1.4 * roll / len(kind["spine"]), Z), rolled(heave / len(kind["spine"]), X))))
+        # The neck takes out what the body does, so that the eyes stay level.
+        neck = [model.joint(bone) for bone in kind["neck"]]
+        reach = np.linalg.norm(where[model.joint(kind["head"])] - where[neck[0]])
+        nod = math.degrees(bob / reach)
+        # And it works against the body with each step, so that it bends.
+        work = -amount * kind.get("work", 0.0) * math.cos(4 * math.pi * (t - duty / 2 - 0.14))
+        for bone in neck:
+            turn(turns, places, bone, times(
+                rolled((0.5 * yaw + 22.0 * lead(0.1)) / len(neck), Y),
+                rolled((0.7 * nod + work - heave) / len(neck), X)))
+        turn(turns, places, model.joint(kind["head"]),
+             times(rolled(12.0 * lead(0.0), Y), rolled(0.3 * nod - 0.7 * work, X)))
+        if "jaw" in kind:
+            # It stands with its mouth open, and walks with it closed.
+            turn(turns, places, model.joint(kind["jaw"][0]), rolled(kind["jaw"][1], X))
+        # The tail swings against the hips, each joint a little later. Turning,
+        # it stays behind and swings out last.
+        for k, bone in enumerate(kind["tail"]):
+            lag = kind.get("lag", 0.035) * k
+            behind = -34.0 * lead(0.3 + lag / 2) / len(kind["tail"])
+            turn(turns, places, model.joint(bone), times(
+                rolled(amount * 0.26 * kind["yaw"] * math.cos(2 * math.pi * (t - lag)) + behind, Y),
+                rolled(amount * kind.get("wave", 0.55) * math.cos(4 * math.pi * (t - duty / 2 - lag)), X)))
+        for side, phase in zip(kind["sides"], (0.5, 0.0)):
+            for bone in kind["arms"]:
+                turn(turns, places, model.joint(bone + side),
+                     rolled(amount * 5 * math.cos(2 * math.pi * (t + phase)), X))
+
+        short, soles = 0.0, []
+        for one_leg, (ahead, up, heel, curl, swivel) in zip(legs, feet):
+            hip, knee, ankle, ball = (one_leg[k] for k in ("hip", "knee", "ankle", "ball"))
+            around = rolled(swivel, Y)
+            lean = times(around, rolled(heel, X))
+            toe_goal = middle + spin(around, where[ball] - middle) + [0.0, up, ahead]
+            goal = toe_goal - spin(lean, where[ball] - where[ankle])
+            short = max(short, bend(model, turns, places, hip, knee, ankle, goal, spin(around, one_leg["pole"])))
+            set_world(turns, places, ankle, times(lean, stood[ankle]))
+            for toe in one_leg["toes"]:
+                set_world(turns, places, toe, times(times(around, rolled(curl, X)), stood[toe]))
+            soles.append(model.pose(turns, places)[0][ball][:3, 3])
+        return turns, places, short, soles
+
+    def draw(name_, length, frames, at):
+        """Draws a clip from `at(share)`, which gives what `posed` takes, and
+        sinks the hips as far as the feet need to reach."""
+        moments = [length * k / frames for k in range(frames + 1)]
+        drop = 0.02 * leg
+        for attempt in range(10):
+            poses, short, soles = [], 0.0, []
+            for k in range(frames + 1):
+                t, feet, amount, bend_to = at(k / frames)
+                turns, places, missed, now = posed(t, feet, drop * amount, amount, bend_to)
+                short = max(short, missed)
+                poses.append((turns, places))
+                soles.append(now)
+            if short < 0.002 * leg:
+                break
+            drop += 1.2 * short + 0.002 * leg
+        model.add(name_, moments, poses)
+        return moments, soles, short, drop
+
+    def stepping(t, phase):
+        """Where a foot is in its round: whether down, and how far through."""
+        part = (t + phase) % 1.0
+        return (True, part / duty) if part < duty else (False, (part - duty) / (1 - duty))
+
+    # The heel settles, and comes up late to push off.
+    heel_down = [(0, -6), (0.15, 0), (0.55, 0), (1.0, 38)]
+    heel_up = [(0, 38), (0.3, 50), (0.8, -12), (1.0, -6)]
+    curled = [(0, 0), (0.3, 38), (0.6, 20), (0.85, -10), (1.0, 0)]
+    ease = lambda u: u * u * (3 - 2 * u)
+
+    def walking(t, phase):
+        down, u = stepping(t, phase)
+        if down:
+            return half - 2 * half * u, 0.0, along(u, heel_down), 0.0, 0.0
+        return (-half + 2 * half * ease(u), height * math.sin(math.pi * u) ** 1.2,
+                along(u, heel_up), along(u, curled), 0.0)
+
+    moments, soles, short, drop = draw(
+        "walk", seconds, 48, lambda k: (k % 1.0, [walking(k % 1.0, l["phase"]) for l in legs], 1.0, 0.0))
+    frames = len(moments) - 1
     worst = 0.0
     for i, one_leg in enumerate(legs):
         for k in range(frames):
@@ -422,11 +505,63 @@ def theropod(name, kind):
             if first + 1.0 / frames < duty:
                 wrong = np.linalg.norm(soles[k + 1][i] - soles[k][i] - [0.0, 0.0, -cycle / frames])
                 worst = max(worst, wrong / (cycle / frames))
-    model.add("walk", moments, poses)
-    model.save()
     print(f"{name:22} stride {kind['stride']:.3f}  round {seconds:.2f}s  speed {speed:.3f} a second in the model  "
           f"drop {drop / leg:.1%}  short {short / leg:.1%}  stray {worst:.0%}  "
           f"left foot down 0 to {duty:.2f}, right 0.50 to {(0.5 + duty) % 1:.2f}")
+
+    if "turns" in kind:
+        angle, length = kind["turns"]
+        for name_, side in (("turn_left", 1.0), ("turn_right", -1.0)):
+            def turning(k, side=side):
+                t = k % 1.0
+                feet = []
+                for one_leg in legs:
+                    down, u = stepping(t, one_leg["phase"])
+                    reach = side * angle * duty / 2
+                    if down:
+                        # Planted: it falls behind as the body comes round.
+                        feet.append((0.0, 0.0, 0.0, 0.0, reach - 2 * reach * u))
+                    else:
+                        feet.append((0.0, 0.8 * height * math.sin(math.pi * u) ** 1.2,
+                                     along(u, [(0, 0), (0.3, 30), (0.8, -8), (1.0, 0)]),
+                                     along(u, curled) * 0.7, -reach + 2 * reach * ease(u)))
+                return t, feet, 0.8, side
+            _, _, short, _ = draw(name_, length, 48, turning)
+            print(f"{name:22} {name_}: {angle} degrees a round of {length:.2f}s ({angle / length:.0f} a second), "
+                  f"short {short / leg:.1%}")
+
+        # Off from standing: the right foot stays, the left one steps out, and
+        # the body gathers speed until the walk's first moment.
+        ahead_first = walking(0.0, legs[1]["phase"])[0]
+        length = 2 * -ahead_first / speed
+
+        def starting(k):
+            gone = speed * length * k * k / 2
+            left = (half * ease(k), height * math.sin(math.pi * k) ** 1.2 * 0.8,
+                    along(k, [(0, 0), (0.3, 35), (0.75, -12), (1.0, -6)]), along(k, curled), 0.0)
+            right = (-gone, 0.0, along(k, [(0, 0), (0.6, 0), (1.0, walking(0.0, legs[1]["phase"])[2])]), 0.0, 0.0)
+            return 0.0, [left, right], ease(k), 0.0
+
+        draw("start", length, 24, starting)
+        print(f"{name:22} start: {length:.2f}s, speed rising evenly from 0 to the walk's; ends at its moment 0")
+
+        # And to a stand from the walk's first moment: the left foot stays, the
+        # right one is brought up beside it, and the body loses speed.
+        stop_length = 2 * half / speed
+
+        def stopping(k):
+            gone = speed * stop_length * (k - k * k / 2)
+            u = min(k / 0.8, 1.0)
+            back_ = ahead_first
+            left = (half - gone, 0.0, along(k, [(0, -6), (0.15, 0), (1.0, 0)]), 0.0, 0.0)
+            right = (back_ * (1 - ease(u)), height * math.sin(math.pi * u) ** 1.2 * 0.7,
+                     along(u, [(0, walking(0.0, legs[1]["phase"])[2]), (0.3, 30), (0.8, -8), (1.0, 0)]),
+                     along(u, curled) * 0.6, 0.0)
+            return 0.0, [left, right], 1.0 - ease(k), 0.0
+
+        draw("stop", stop_length, 32, stopping)
+        print(f"{name:22} stop: {stop_length:.2f}s, speed falling evenly from the walk's to 0; begins at its moment 0")
+    model.save()
 
 
 # A four-legged walk as heavy animals walk it: left hind, left fore, right

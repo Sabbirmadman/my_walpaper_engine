@@ -40,7 +40,7 @@ def tips(model, pose, look=0.0, turn=0.0, breath=0.0):
            pose["neck"] * (1 - look) - 32 * look, turn * 0.7)
     spread(["DEF-head"], pose["head"] * (1 - look) + 10 * look, turn * 0.3)
     # Lying down it shuts its mouth, which stands open.
-    spread(["DEF-jaw"], -15 * min(pose["hips"] / 0.08, 1.0))
+    spread(["DEF-jaw"], -20 * min(pose["hips"] / 0.08, 1.0))
     spread(["DEF-tail.01", "DEF-tail.02", "DEF-tail.03"], pose["tail"])
     spread(["DEF-tail.05", "DEF-tail.06", "DEF-tail.07", "DEF-tail.08"], pose["end"])
     return out
