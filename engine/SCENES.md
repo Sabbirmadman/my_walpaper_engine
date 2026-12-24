@@ -130,7 +130,10 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   start just above the water to keep them dry.
 - `speed` is units each second: snail 0.03, frog 0.25, fish 0.5, butterfly 0.8. `rest` is the longest pause in seconds.
 - `moving` and `resting` name the model's animations. A model that stays put uses `animation` in its shape instead.
-- Glowing dust or fireflies: tiny glowing spheres with `scatter` and `roam`.
+- Fireflies: `firefly.glb` with `scatter` and `roam`, `"lands": true`, `"moving": "fly"` and `"resting": "idle"`. They flash by
+  themselves, together, and show best in a dim scene. Any model flashes if a glowing material in its file has the extras
+  `{"flash": 3}`, the seconds from one flash to the next.
+- Glowing dust: tiny glowing spheres with `scatter` and `roam`.
 
 ## What makes it look real
 

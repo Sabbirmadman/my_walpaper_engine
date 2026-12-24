@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use bevy::{
     asset::{AssetId, embedded_asset},
-    gltf::GltfMaterial,
+    gltf::{GltfMaterial, GltfMaterialExtras},
     light::NotShadowCaster,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
@@ -16,7 +16,7 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use crate::{soil::Soil, water::Pool};
+use crate::{pace::Pace, soil::Soil, water::Pool};
 
 pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
 pub type FinMaterial = ExtendedMaterial<StandardMaterial, Fin>;
@@ -136,11 +136,22 @@ pub struct SceneLook {
     /// Middle of the water's surface, and half its size.
     pub water: Option<(Vec3, Vec3)>,
     made: HashMap<AssetId<GltfMaterial>, Handle<SurfaceMaterial>>,
+    /// Lights on animals that flash, such as fireflies.
+    lamps: HashMap<AssetId<StandardMaterial>, Lamp>,
+}
+
+/// All animals of one kind share their lamp, so they flash together, as many
+/// fireflies really do, and only one material changes.
+struct Lamp {
+    surface: Handle<SurfaceMaterial>,
+    full: LinearRgba,
+    every: f32,
+    shown: f32,
 }
 
 impl SceneLook {
     pub fn new(water: Option<(Vec3, Vec3)>) -> Self {
-        Self { water, made: HashMap::new() }
+        Self { water, ..default() }
     }
 
     pub fn settings(&self) -> SurfaceSettings {
@@ -186,20 +197,54 @@ pub struct Skin {
 /// Seconds until a wet animal is dry.
 const DRYING: f32 = 45.0;
 
+/// Seconds from one flash to the next, which a model file says in the extras of
+/// a glowing material: `{"flash": 2}`.
+fn flash(extras: Option<&GltfMaterialExtras>) -> Option<f32> {
+    let extras: serde_json::Value = serde_json::from_str(&extras?.value).ok()?;
+    let every = extras.get("flash")?.as_f64()? as f32;
+    (every.is_finite() && every > 0.0).then_some(every)
+}
+
+/// How bright a lamp is, from 0 to 1: it swells, fades more slowly, and goes out.
+fn brightness(seconds: f64, every: f32) -> f32 {
+    let at = (seconds / every as f64).fract() as f32;
+    let light = if at < 0.2 { at / 0.2 } else { 1.0 - (at - 0.2) / 0.4 }.clamp(0.0, 1.0);
+    light * light * (3.0 - 2.0 * light)
+}
+
+fn flash_lamps(
+    mut look: ResMut<SceneLook>,
+    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
+    mut pace: ResMut<Pace>,
+    time: Res<Time>,
+) {
+    for lamp in look.lamps.values_mut() {
+        let light = brightness(time.elapsed_secs_f64(), lamp.every);
+        if light == lamp.shown {
+            continue;
+        }
+        if let Some(mut surface) = surfaces.get_mut(&lamp.surface) {
+            surface.base.emissive = lamp.full * light;
+            lamp.shown = light;
+            pace.wake();
+        }
+    }
+}
+
 /// Gives a whole model from a file the engine's surfaces, once it appears.
 pub fn dress(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
-    plain: Query<&MeshMaterial3d<StandardMaterial>>,
+    plain: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialExtras>)>,
     materials: Res<Assets<StandardMaterial>>,
     (mut surfaces, mut fins): (ResMut<Assets<SurfaceMaterial>>, ResMut<Assets<FinMaterial>>),
-    look: Res<SceneLook>,
+    mut look: ResMut<SceneLook>,
 ) {
     let mut own_fins: HashMap<AssetId<StandardMaterial>, Handle<FinMaterial>> = HashMap::new();
     let mut own: HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>> = HashMap::new();
     for part in children.iter_descendants(ready.entity) {
-        let Ok(old) = plain.get(part) else { continue };
+        let Ok((old, extras)) = plain.get(part) else { continue };
         let Some(base) = materials.get(&old.0) else { continue };
         if matches!(base.alpha_mode, AlphaMode::Blend) {
             // Bevy draws see-through things after the water, which would hide them.
@@ -213,11 +258,18 @@ pub fn dress(
                 .insert((MeshMaterial3d(fin.clone()), NotShadowCaster));
             continue;
         }
-        let surface = own.entry(old.0.id()).or_insert_with(|| {
-            let mut settings = look.settings();
-            settings.state = Vec4::new(0.0, 1.0, 0.0, 0.0);
+        let mut settings = look.settings();
+        settings.state = Vec4::new(0.0, 1.0, 0.0, 0.0);
+        let mut add = || {
             surfaces.add(SurfaceMaterial { base: base.clone(), extension: Surface { settings, ..default() } })
-        });
+        };
+        let surface = match flash(extras) {
+            Some(every) => {
+                let new = || Lamp { surface: add(), full: base.emissive, every, shown: -1.0 };
+                &look.lamps.entry(old.0.id()).or_insert_with(new).surface
+            }
+            None => own.entry(old.0.id()).or_insert_with(add),
+        };
         commands
             .entity(part)
             .remove::<MeshMaterial3d<StandardMaterial>>()
@@ -265,6 +317,28 @@ impl Plugin for MaterialsPlugin {
             .add_plugins(MaterialPlugin::<GlassMaterial>::default())
             .add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .init_resource::<SceneLook>()
-            .add_systems(Update, soak_and_dry);
+            .add_systems(Update, (soak_and_dry, flash_lamps));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lamp_swells_fades_and_goes_out() {
+        assert!((brightness(0.4, 2.0) - 1.0).abs() < 1e-4);
+        assert!(brightness(0.2, 2.0) < 0.6 && brightness(0.8, 2.0) < 0.6);
+        assert_eq!(brightness(1.5, 2.0), 0.0);
+        assert!((brightness(0.4 + 2.0e7, 2.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_model_file_says_how_often_it_flashes() {
+        let extras = |value: &str| GltfMaterialExtras { value: value.into() };
+        assert_eq!(flash(Some(&extras(r#"{"flash": 2}"#))), Some(2.0));
+        assert_eq!(flash(Some(&extras(r#"{"flash": 0}"#))), None);
+        assert_eq!(flash(Some(&extras("{}"))), None);
+        assert_eq!(flash(None), None);
     }
 }
