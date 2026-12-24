@@ -492,6 +492,24 @@ impl Physics {
         self.world.query_pipeline_with_filter(filter).intersect_shape(pose, &*shape.0).next().is_none()
     }
 
+    /// Whether another animal is where this one would sit, with so much room all
+    /// round it. Much smaller ones don't bother it. The dead, those that aren't
+    /// born yet and those that are away have no shell that could be found.
+    pub fn has_company(&self, own: RigidBodyHandle, build: Build, at: Vec3, turn: Quat, room: f32) -> bool {
+        let size = build.all.length();
+        let counts = |_: ColliderHandle, collider: &Collider| {
+            collider.collision_groups().filter == ANIMAL
+                && collider.shape().compute_local_bounding_sphere().radius() > size * 0.3
+        };
+        let filter = filter(ANIMAL).exclude_rigid_body(own).predicate(&counts);
+        let shape = Build { all: build.all + room, ..build }.shell();
+        self.world
+            .query_pipeline_with_filter(filter)
+            .intersect_shape(Pose::from_parts(at, turn), &*shape.0)
+            .next()
+            .is_some()
+    }
+
     /// The first animal on this way: where it is and how it moves.
     pub fn who_is_ahead(
         &self,

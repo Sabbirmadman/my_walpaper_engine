@@ -65,6 +65,8 @@ pub struct Roamer {
     /// Which part of its feet have a hold, and how long it has sat badly.
     holds: f32,
     uneasy: f32,
+    /// How long until it looks again whether it sits against another one.
+    looks_round: f32,
     /// How its body lies now, with all the leaning.
     lies: Quat,
     /// Looks for its first place again, now that it knows how it stands.
@@ -350,6 +352,7 @@ impl Roamer {
             leg: 0.0,
             holds: 1.0,
             uneasy: 0.0,
+            looks_round: 0.0,
             lies: facing,
             unplaced: false,
             comes: 0,
@@ -1010,6 +1013,22 @@ impl Roamer {
         matches!(self.kind, Kind::Hops(_)) || swims
     }
 
+    /// Whether it moves on because it sits against another one. Each looks at a
+    /// moment of its own, so usually only one of the two goes.
+    fn gives_way(&mut self, around: &Around, at: Vec3, seconds: f32) -> bool {
+        self.looks_round -= seconds;
+        if self.looks_round > 0.0 {
+            return false;
+        }
+        self.looks_round = self.random.between(1.0, 3.0);
+        self.has_company(around.physics, at)
+    }
+
+    /// Whether it sits against another one.
+    pub fn has_company(&self, physics: &Physics, at: Vec3) -> bool {
+        physics.has_company(self.body, self.build, at, self.facing, 0.0)
+    }
+
     /// A free place to go, as the middle of the body. With `from`, one that it
     /// can go to in a straight line.
     fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
@@ -1051,6 +1070,11 @@ impl Roamer {
                     continue;
                 }
                 at.y = ground.height + self.build.radius * 1.15 / ground.up.y;
+                let room = self.length * 0.5;
+                if around.physics.has_company(self.body, self.build, at, self.facing, room) {
+                    best = best.or(Some(at));
+                    continue;
+                }
                 if let Some((height, _)) = self.rests(around, at, self.facing) {
                     at.y = height;
                 } else if around.physics.fits(self.build, at, self.facing, Some(self.body)) {
@@ -1728,6 +1752,9 @@ impl Roamer {
         if self.rest > 0.0 {
             self.rest -= seconds;
             self.speed *= (-6.0 * seconds).exp();
+            if self.gives_way(around, at, seconds) {
+                self.rest = 0.0;
+            }
             if self.rest <= 0.0 && !self.wants_to_climb(around, at) {
                 self.next_goal(around, at);
             }
@@ -1870,7 +1897,7 @@ impl Roamer {
                 self.rest -= seconds;
                 self.speed = 0.0;
                 // It doesn't stay where it can't sit well.
-                if self.uneasy > 0.5 {
+                if self.uneasy > 0.5 || self.gives_way(around, at, seconds) {
                     self.rest = self.rest.min(0.0);
                 }
                 if self.rest <= 0.0 && self.wants_to_climb(around, at) {
@@ -2300,6 +2327,9 @@ impl Roamer {
             let fits = || around.physics.fits(self.build, land, turned_to(leap), Some(self.body));
             let height = sits.or_else(|| (self.is_penned(from) && fits()).then_some(land.y))?;
             let land = land.with_y(height);
+            if around.physics.has_company(self.body, self.build, land, turned_to(leap), 0.0) {
+                return None;
+            }
             // The arc has to pass over what is between.
             let gravity = around.physics.gravity();
             let (speed, time) = self.leap_to(hop, from, land, gravity);
@@ -3334,6 +3364,35 @@ pub(crate) mod tests {
             assert_eq!(found[1], u32::from(falls), "at {speed}: {found:?}");
             assert!(falls || found[0] > 0, "at {speed}: {found:?}");
         }
+    }
+
+    #[test]
+    fn only_the_living_of_about_its_size_are_company() {
+        let (mut physics, soil, mut pool) = course();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut first = rests_at(&mut around, 0.0);
+        let mut other = rests_at(&mut around, 0.0);
+        let at = around.physics.body(other.body).translation();
+        assert!(first.has_company(around.physics, at) && !other.has_company(around.physics, at + Vec3::X));
+        // An ant doesn't bother it, but it bothers the ant.
+        let small = Build { all: first.build.all * 0.1, ..first.build };
+        assert!(around.physics.has_company(first.body, small, at, first.facing, 0.0));
+        let large = Build { all: first.build.all * 10.0, ..first.build };
+        assert!(!around.physics.has_company(first.body, large, at, first.facing, 0.0));
+        // It gives way instead of sitting there for ever.
+        around.physics.body_mut(first.body).set_translation(at, true);
+        assert!((0..240).any(|_| first.gives_way(&around, at, 1.0 / 60.0)));
+        // One that isn't born yet has a body that is switched off.
+        around.physics.body_mut(other.body).set_enabled(false);
+        lives(&mut first, &mut around, 0.1, &[]);
+        assert!(!first.has_company(around.physics, at));
+        around.physics.body_mut(other.body).set_enabled(true);
+        lives(&mut first, &mut around, 0.1, &[]);
+        let at = around.physics.body(other.body).translation();
+        assert!(first.has_company(around.physics, at));
+        other.die(around.physics);
+        lives(&mut first, &mut around, 0.1, &[]);
+        assert!(!first.has_company(around.physics, at));
     }
 
     #[test]

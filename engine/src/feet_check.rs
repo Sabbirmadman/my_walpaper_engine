@@ -77,6 +77,8 @@ struct Found {
     seconds: f32,
     /// Sitting or standing still.
     still: f32,
+    /// Sitting against another one.
+    company: f32,
     /// For how long it does so now.
     now: f32,
     looks: u32,
@@ -332,6 +334,8 @@ fn measure(
         found.knees += if roamer.stands() && legs.limbs().any(is_up) { seconds } else { 0.0 };
         if roamer.still() {
             found.still += seconds;
+            let at = physics.body(roamer.body).translation();
+            found.company += if roamer.has_company(&physics, at) { seconds } else { 0.0 };
             found.now += seconds;
         } else {
             found.now = 0.0;
@@ -539,12 +543,13 @@ fn measure(
                 )
             };
             text += &format!(
-                "{i} {} {:.0} s, still {:.0} s | worst foot {} | toe {} | deepest body {:.1} mm, {:.1} s, limb \
+                "{i} {} {:.0} s, still {:.0} s, against others {:.0} s | worst foot {} | toe {} | deepest body {:.1} mm, {:.1} s, limb \
                  {:.1} mm, {:.1} s | hangs {:.1} s | knees up {:.1} s | gets nowhere {:.1} s | climbs {:.0} s, up to {:.1} | {} points, {} feet carry | \
                  stays {:.0} s at {:.1} | swims {:.0} s, at most {:.0} s at {:.1} | walks {:.0} s, leaps {:.0} s, {} times | slides {:.1} % of {:.1}, {:.2} standing, pulled {} times | limp {} times, {:.1} s | {}\n",
                 roamer.moves(),
                 found.seconds,
                 found.still,
+                found.company,
                 range(&found.foot, found.feet_off),
                 range(&found.toe, found.toes_off),
                 found.body * 100.0,
