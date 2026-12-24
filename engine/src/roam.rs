@@ -16,6 +16,7 @@ use crate::{
     scene::{Hop, Hunt, Life, Roam},
     shapes::Random,
     soil::Soil,
+    triggers::{self, Deed, Event, Facts, Senses, State, When},
     water::Pool,
     ways::Walker,
 };
@@ -114,6 +115,16 @@ pub struct Roamer {
     penned: (Vec3, u8),
     /// Where it last came down from something steep, or didn't get up it.
     climbed: Option<Vec3>,
+    /// What physics finds out about it.
+    pub senses: Senses,
+    /// Its legs have given way: its body and legs are left to physics.
+    limp: bool,
+    /// Which way it faced before the last step.
+    faced: Vec3,
+    /// Which of its reactions has a clip that plays now, and how many such
+    /// events there were, since each is played once.
+    reacting: Option<usize>,
+    reacted: u32,
 }
 
 /// The way it goes on foot.
@@ -247,6 +258,8 @@ struct Playing {
     creep_seconds: f32,
     climb_seconds: f32,
     leaps: u32,
+    /// The last event that a clip was played for.
+    reacted: u32,
     /// The other animations and how long each lasts.
     others: Vec<(AnimationNodeIndex, f32)>,
 }
@@ -346,6 +359,11 @@ impl Roamer {
             refused: None,
             penned: (Vec3::ZERO, 0),
             climbed: None,
+            senses: Senses::default(),
+            limp: false,
+            faced: facing * Vec3::Z,
+            reacting: None,
+            reacted: 0,
             mind: Mind { hungry: after, spots: vec![None; roam.habits.len()], ..default() },
         };
         let start = roamer.somewhere(around, None);
@@ -432,6 +450,14 @@ impl Roamer {
     /// Cuts its rest short, to catch up.
     pub fn hurry_along(&mut self) {
         self.rest = self.rest.min(0.001);
+    }
+
+    /// The place among the other animations of what it does because of
+    /// something, and for an event how many there were.
+    fn reaction(&self) -> Option<(usize, Option<u32>)> {
+        let i = self.reacting?;
+        let once = !matches!(self.roam.reacts.get(i)?.when, When::Is(_));
+        Some((self.roam.reaction_clip(i), once.then_some(self.reacted)))
     }
 
     /// Its place among the other animations, if it is playing one of them.
@@ -615,6 +641,7 @@ impl Roamer {
         let is_born =
             self.life().is_some_and(|life| life.born.is_some() || life.becomes.is_some() || life.dead);
         self.held = false;
+        self.limp = false;
         self.mind.forget();
         self.away = if is_born { f32::INFINITY } else { self.random.between(15.0, 40.0) };
         physics.body_mut(self.body).set_enabled(false);
@@ -678,6 +705,7 @@ impl Roamer {
         physics.bumps(self.body, false);
         physics.body_mut(self.body).enable_ccd(true);
         self.dead = Some(0.0);
+        self.limp = false;
         self.mind.forget();
         (self.errand, self.done, self.prey, self.carries) = (None, None, None, false);
         self.hunting = Hunting::default();
@@ -715,6 +743,7 @@ impl Roamer {
             && self.prey.is_none()
             && self.dash.is_none()
             && !self.held
+            && !self.limp
             && self.dead.is_none()
             // Those with wings look for their food themselves.
             && self.wings.is_none()
@@ -1166,6 +1195,9 @@ impl Roamer {
             body.set_linvel(Vec3::ZERO, true);
             return;
         }
+        if self.limp {
+            return;
+        }
         self.gets_on += (speed.xz().length() - self.gets_on) * (1.0 - (-8.0 * seconds).exp());
         let level = around.pool.level(at.x, at.z);
         let under = level.map_or(-1.0, |level| level - (at.y - self.build.radius));
@@ -1238,6 +1270,112 @@ impl Roamer {
             // Nobody stays sitting on somebody else.
             body.set_linvel(off * 0.7 + Vec3::Y * speed.y, true);
         }
+    }
+
+    /// After each step of physics: what that did to it, and what follows.
+    pub fn feel(&mut self, physics: &Physics, pool: &Pool, seconds: f32) {
+        let body = physics.body(self.body);
+        if self.away > 0.0 || self.limp || self.dead.is_some() || !(body.is_enabled() || self.held) {
+            return;
+        }
+        let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
+        let ahead_before = std::mem::replace(&mut self.faced, ahead);
+        let (at, speed) = (body.translation(), body.linvel());
+        let radius = self.build.radius;
+        let touches = self.climbing().is_some() || physics.touches_down(self.body);
+        let gap = || {
+            let below = physics.below(at, self.length + self.build.stands(), FIXED | LOOSE);
+            below.map_or(self.length, |ground| at.y - self.foot() - ground.height)
+        };
+        let under = pool.level(at.x, at.z).map_or(0.0, |level| (level - at.y + radius) / (2.0 * radius));
+        let leaps = matches!(self.doing, Doing::Flying(gone, time) if gone < time + 0.25);
+        let facts = Facts {
+            speed,
+            touches,
+            gap: if touches || under > 0.0 { 0.0 } else { gap() },
+            depth: under.clamp(0.0, 1.0),
+            up: (body.rotation() * Vec3::Y).y,
+            carried: self.held,
+            // What it does of its own will isn't falling.
+            falls: self.on_foot() && !leaps,
+            turns: ahead_before.cross(ahead).y / seconds.max(1e-4),
+            push: physics.push(self.body, self.senses.speed_before()),
+        };
+        self.senses.feel(facts, self.length, physics.gravity(), seconds);
+        self.react();
+    }
+
+    /// Does what fits to what has happened. The scene's own reactions come
+    /// first, then those that all have.
+    fn react(&mut self) {
+        let playing = self
+            .roam
+            .reacts
+            .iter()
+            .position(|reaction| reaction.animation.is_some() && reaction.answers(&self.senses));
+        match playing.map(|i| (i, self.roam.reacts[i].when)) {
+            Some((i, When::Happens(_) | When::Told(_))) => {
+                (self.reacting, self.reacted) = (Some(i), self.reacted + 1)
+            }
+            Some((i, _)) => self.reacting = Some(i),
+            // The clip of an event goes on to its end.
+            None if self.reaction().is_some_and(|(_, once)| once.is_some()) => {}
+            None => self.reacting = None,
+        }
+        let deeds = self.roam.reacts.iter().filter(|reaction| reaction.deed.is_some());
+        let own = deeds.clone().find(|reaction| reaction.answers(&self.senses));
+        // What the scene says about something takes the place of what all do.
+        let usual = triggers::USUAL
+            .iter()
+            .filter(|usual| !deeds.clone().any(|own| own.when == usual.when))
+            .find(|usual| usual.answers(&self.senses));
+        // One whose legs aren't known has nothing that could give way.
+        let can = self.on_foot() && !self.stance.is_empty() && !self.senses.is(State::InWater);
+        if can && own.or(usual).and_then(|reaction| reaction.deed) == Some(Deed::Limp) {
+            self.limp = true;
+            self.speed = 0.0;
+        }
+    }
+
+    pub fn is_limp(&self) -> bool {
+        self.limp
+    }
+
+    /// Some direction.
+    pub fn any_way(&mut self) -> Vec3 {
+        Vec3::from_array([0; 3].map(|_| self.random.between(-1.0, 1.0)))
+    }
+
+    /// Goes on by itself. With how it lies, it first gets up from there.
+    pub fn gets_up(&mut self, physics: &mut Physics, lies: Option<(Vec3, Quat)>) {
+        self.limp = false;
+        self.senses.stands_up();
+        self.speed = 0.0;
+        self.doing = Doing::Going;
+        self.aloft = 0.0;
+        self.rest = self.random.between(1.0, 2.5);
+        let radius = self.build.radius;
+        let body = physics.body(self.body);
+        let (mut at, mut ahead) = (body.translation(), self.facing * Vec3::Z);
+        if let Some((middle, turn)) = lies {
+            at = middle;
+            let along = turn * Vec3::Z;
+            // On its nose, its back says which way it falls.
+            ahead = if along.y.abs() < 0.9 { along } else { turn * Vec3::Y * -along.y.signum() };
+            if let Some(ground) = physics.below(at + Vec3::Y * 0.05, 1.0, FIXED) {
+                at.y = at.y.max(ground.height + radius * 1.15);
+            }
+        }
+        self.facing = turned_to(ahead.with_y(0.0).normalize_or(Vec3::Z));
+        self.lies = self.facing;
+        self.goal = at;
+        self.got_to = (at, 0.0);
+        self.route.to = None;
+        let body = physics.body_mut(self.body);
+        body.set_enabled(true);
+        body.set_translation(at, true);
+        body.set_rotation(self.facing, true);
+        body.set_linvel(Vec3::ZERO, true);
     }
 
     /// One moment of a flier that is held up by its own speed.
@@ -1477,6 +1615,7 @@ impl Roamer {
         if !self.held_up(at, seconds) {
             return false;
         }
+        self.senses.note(Event::Stuck, 0.0);
         self.got_to = (at, 0.0);
         self.route.to = None;
         self.route.held += 1;
@@ -2262,7 +2401,7 @@ impl Roamer {
 
     /// Whether its feet carry it now.
     pub fn stands(&self) -> bool {
-        self.on_foot() && self.lies() && self.aloft < 0.15 && self.dead.is_none()
+        self.on_foot() && !self.limp && self.lies() && self.aloft < 0.15 && self.dead.is_none()
     }
 
     /// What its feet can stand on.
@@ -2343,7 +2482,10 @@ impl Roamer {
 
     /// Whether there is nothing under it although it isn't leaping.
     pub fn hangs(&self) -> bool {
-        self.on_foot() && self.aloft > 0.15 && !matches!(self.doing, Doing::Flying(..) | Doing::Paddling)
+        self.on_foot()
+            && !self.limp
+            && self.aloft > 0.15
+            && !matches!(self.doing, Doing::Flying(..) | Doing::Paddling)
     }
 
     /// Whether it holds on to something steep.
@@ -2587,6 +2729,7 @@ pub fn connect(
                     creep_seconds,
                     climb_seconds,
                     leaps: 0,
+                    reacted: 0,
                     others: nodes[9..].iter().copied().zip(long.iter().copied()).collect(),
                 },
             ));
@@ -2641,6 +2784,23 @@ fn animate(
         if let Some((roamer, wings)) = roamer.and_then(|roamer| Some((roamer, roamer.wings.as_ref()?))) {
             flap(roamer, wings, entity, &mut player, &mut transitions, &mut playing);
             continue;
+        }
+        if let Some((i, once)) = roamer.and_then(Roamer::reaction).filter(|_| !resting) {
+            let Some(&(node, _)) = playing.others.get(i) else { continue };
+            // What happens is played once, and a state as long as it lasts.
+            if once.map_or(playing.now != Some(node), |times| times != playing.reacted) {
+                playing.reacted = once.unwrap_or(playing.reacted);
+                playing.now = Some(node);
+                let clip = transitions.play(&mut player, node, Duration::from_millis(200));
+                clip.set_speed(1.0).seek_to(0.0);
+                if once.is_none() {
+                    clip.repeat();
+                }
+            }
+            let goes_on = || player.animation(node).is_some_and(|clip| !clip.is_finished());
+            if once.is_none() || playing.now == Some(node) && goes_on() {
+                continue;
+            }
         }
         let other = roamer.and_then(Roamer::other_clip).and_then(|i| playing.others.get(i).copied());
         let wanted = match roamer {
@@ -2935,6 +3095,93 @@ pub(crate) mod tests {
         }
         eprintln!("{trips} trips, {lost} to where it can't get, held up {held} times");
         assert!(held < 12 && lost * 10 < trips, "{trips} trips, {lost} without a way, held up {held} times");
+    }
+
+    /// Lets it live for a while, and counts how often something happened to it.
+    fn lives(animal: &mut Roamer, around: &mut Around, seconds: f32, events: &[Event]) -> Vec<u32> {
+        let mut found = vec![0; events.len()];
+        for _ in 0..(seconds * 60.0) as u32 {
+            animal.senses.forget();
+            animal.act(around, 1.0 / 60.0);
+            around.physics.step(1.0 / 60.0);
+            animal.feel(around.physics, around.pool, 1.0 / 60.0);
+            for (found, &event) in found.iter_mut().zip(events) {
+                *found += u32::from(animal.senses.has(event).is_some());
+            }
+        }
+        found
+    }
+
+    /// One that stays where it is put, on the flat ground of the course.
+    fn rests_at(around: &mut Around, high: f32) -> Roamer {
+        let roam = Roam { walk: true, ..area(Vec3::new(-3.8, 0.0, -1.8), Vec3::new(3.8, 1.5, 1.8)) };
+        let mut animal = Roamer::new(&roam, Vec3::new(0.15, 0.12, 0.3), around, 4);
+        animal.stance = vec![[Vec3::ZERO; 2]; 4];
+        let place =
+            |high: f32| Vec3::new(-3.0, around.soil.map_or(0.0, |soil| soil.height(-3.0, 0.0)) + high, 0.0);
+        let at = place(animal.build.radius * 1.02);
+        around.physics.body_mut(animal.body).set_translation(at, true);
+        animal.rest = 1e6;
+        lives(&mut animal, around, 1.5, &[]);
+        assert!(animal.senses.is(State::Standing) && animal.senses.is(State::AtRest));
+        if high > 0.0 {
+            around.physics.body_mut(animal.body).set_translation(at + Vec3::Y * high, true);
+        }
+        animal
+    }
+
+    #[test]
+    fn a_short_drop_is_a_landing_and_a_long_one_a_fall() {
+        for (high, falls) in [(0.12, false), (1.2, true)] {
+            let (mut physics, soil, mut pool) = course();
+            let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+            let mut animal = rests_at(&mut around, high);
+            let found =
+                lives(&mut animal, &mut around, 2.0, &[Event::Landed, Event::Hit, Event::KnockedOver]);
+            assert_eq!(animal.is_limp(), falls, "from {high}: {found:?}");
+            assert_eq!(found, [u32::from(!falls), 0, 0], "from {high}");
+        }
+    }
+
+    #[test]
+    fn a_stone_touches_or_knocks_it_down() {
+        for (speed, falls) in [(1.0, false), (9.0, true)] {
+            let (mut physics, soil, mut pool) = course();
+            let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+            let mut animal = rests_at(&mut around, 0.0);
+            let at = around.physics.body(animal.body).translation();
+            let corners: Vec<_> = (0..8)
+                .map(|i| Vec3::new((i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32) * 0.1 - 0.05)
+                .collect();
+            // Slow, it doesn't come far over the ground.
+            let beside = at + Vec3::X * (animal.build.radius + 0.058);
+            let beside = Transform::from_translation(beside);
+            let stone = around.physics.add_loose(&corners, beside, 2.5).unwrap();
+            around.physics.body_mut(stone).set_linvel(Vec3::X * -speed, true);
+            let found = lives(&mut animal, &mut around, 1.0, &[Event::Touched, Event::Hit]);
+            assert_eq!(animal.is_limp(), falls, "at {speed}: {found:?}");
+            assert_eq!(found[1], u32::from(falls), "at {speed}: {found:?}");
+            assert!(falls || found[0] > 0, "at {speed}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn it_feels_the_water_come_and_go() {
+        let (mut physics, soil, mut pool) = world();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let roam = Roam { walk: true, ..area(Vec3::new(-2.8, 0.31, -1.3), Vec3::new(2.8, 3.0, 1.3)) };
+        let mut animal = Roamer::new(&roam, Vec3::new(0.15, 0.12, 0.3), &mut around, 4);
+        let events = [Event::IntoWater, Event::FromWater];
+        lives(&mut animal, &mut around, 0.5, &events);
+        let level = around.pool.level(1.5, 0.0).expect("water");
+        around.physics.body_mut(animal.body).set_translation(Vec3::new(1.5, level + 0.3, 0.0), true);
+        let found = lives(&mut animal, &mut around, 1.0, &events);
+        assert_eq!(found, [1, 0]);
+        assert!(animal.senses.is(State::InWater) && !animal.is_limp());
+        // Then the water is gone from one moment to the next.
+        *around.pool = Pool::default();
+        assert_eq!(lives(&mut animal, &mut around, 1.0, &events), [0, 1]);
+        assert!(animal.senses.is(State::OutOfWater));
     }
 
     #[test]

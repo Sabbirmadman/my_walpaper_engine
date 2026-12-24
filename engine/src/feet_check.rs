@@ -18,7 +18,7 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use crate::{legs::Legs, physics::Physics, roam::Roamer, soil::Soil};
+use crate::{legs::Legs, physics::Physics, roam::Roamer, soil::Soil, triggers::Event};
 
 pub fn wanted() -> bool {
     static WANTED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TERRARIUM_FEET").is_some());
@@ -118,6 +118,10 @@ struct Found {
     slips: f32,
     /// How often a foot was pulled along.
     pulled: u32,
+    /// Seconds in which it lay limp, and how often it went limp.
+    limp: f32,
+    falls: u32,
+    lies: bool,
 }
 
 /// The furthest away and the deepest, and the sum of how far off they were.
@@ -314,6 +318,21 @@ fn measure(
                 legs.tell()
             ));
         }
+        let limp = roamer.is_limp();
+        found.falls += u32::from(limp && !found.lies);
+        found.limp += if limp { seconds } else { 0.0 };
+        // Touching each other is all too common to be told.
+        for (event, hard) in roamer.senses.events().filter(|(event, _)| *event != Event::Touched) {
+            bad.push_str(&format!(
+                "event {i} {} {:.2} s {at:.2} {event:?} {hard:.2}\n",
+                roamer.name, found.seconds
+            ));
+        }
+        if limp != found.lies {
+            found.lies = limp;
+            let what = if limp { "goes limp" } else { "gets up" };
+            bad.push_str(&format!("limp {i} {} {:.2} s {at:.2} {what}\n", roamer.name, found.seconds));
+        }
         if roamer.paddles() {
             (found.swims, found.wet) = (found.swims + seconds, found.wet + seconds);
             if found.swims > found.swum.0 {
@@ -473,7 +492,7 @@ fn measure(
             text += &format!(
                 "{i} {} {:.0} s, still {:.0} s | worst foot {} | toe {} | deepest body {:.1} mm, {:.1} s, limb \
                  {:.1} mm, {:.1} s | hangs {:.1} s | knees up {:.1} s | gets nowhere {:.1} s | climbs {:.0} s, up to {:.1} | {} points, {} feet carry | \
-                 stays {:.0} s at {:.1} | swims {:.0} s, at most {:.0} s at {:.1} | walks {:.0} s, leaps {:.0} s, {} times | slides {:.1} % of {:.1}, {:.2} standing, pulled {} times | {}\n",
+                 stays {:.0} s at {:.1} | swims {:.0} s, at most {:.0} s at {:.1} | walks {:.0} s, leaps {:.0} s, {} times | slides {:.1} % of {:.1}, {:.2} standing, pulled {} times | limp {} times, {:.1} s | {}\n",
                 roamer.moves(),
                 found.seconds,
                 found.still,
@@ -502,6 +521,8 @@ fn measure(
                 found.went,
                 found.slips,
                 found.pulled,
+                found.falls,
+                found.limp,
                 roamer.name,
             );
         }
@@ -582,7 +603,7 @@ mod tests {
     #[test]
     #[ignore = "takes a minute, and only tells how well they do"]
     fn animals_fit() {
-        let scene = std::env::var("SCENE").unwrap_or_else(|_| "scenes/feet.json".into());
+        let scene = std::env::var("SCENE").unwrap_or_else(|_| "scenes/tests/feet.json".into());
         let seconds =
             std::env::var("SECONDS_LIVE").ok().and_then(|text| text.parse().ok()).unwrap_or(60.0_f32);
         let mut app = living(&scene);

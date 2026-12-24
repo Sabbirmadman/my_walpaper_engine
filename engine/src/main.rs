@@ -30,6 +30,7 @@ mod legs;
 mod library;
 mod lie;
 mod life;
+mod limp;
 mod materials;
 mod mips;
 mod nature;
@@ -58,6 +59,7 @@ mod times;
 mod touch;
 #[cfg(windows)]
 mod tray;
+mod triggers;
 mod upscale;
 mod usage;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -255,6 +257,7 @@ fn main() -> AppExit {
         graphics::GraphicsPlugin,
         habits::HabitPlugin,
         life::LifePlugin,
+        limp::LimpPlugin,
         player::PlayerPlugin,
         touch::TouchPlugin,
         upscale::UpscalePlugin,

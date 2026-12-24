@@ -169,6 +169,9 @@ pub fn live(
     let mut player = player;
     let steps = (seconds * 60.0).round().clamp(1.0, 6.0);
     let part = seconds / steps;
+    for (_, mut roamer) in &mut roamers {
+        roamer.senses.forget();
+    }
     for _ in 0..steps as u32 {
         let mut around = Around { physics, soil, pool: &mut pool };
         times::part("animals", || {
@@ -186,7 +189,9 @@ pub fn live(
         if let Some(player) = &mut player {
             player.stay_above(physics, soil);
         }
-        for (_, roamer) in roamers.iter().filter(|(_, roamer)| !roamer.is_away()) {
+        for (_, mut roamer) in roamers.iter_mut().filter(|(_, roamer)| !roamer.is_away()) {
+            // Only this changes on it, which nothing else watches.
+            roamer.bypass_change_detection().feel(physics, &pool, part);
             physics.keep_in(roamer.body, roamer.half());
             if let Some(soil) = soil {
                 roamer.stay_put(physics, soil);

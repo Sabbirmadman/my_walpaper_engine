@@ -164,6 +164,25 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   early when one comes too near. In the model, the origin is the middle of the body in the flying clips and the ground
   under it in those for the ground.
 
+### What happens to it
+
+Physics says how each animal is and what has just happened to it, and `reacts` inside `roam` says what it then does:
+
+- A frog that swims while it is in water, and is only knocked out by a hard blow:
+  `"reacts": [{"when": "in water", "animation": "swim"}, {"when": "hit", "harder than": 2, "do": "go limp"}]`
+- A T. rex that roars when something bumps into it, and stays on its feet:
+  `"reacts": [{"when": "hit", "animation": "roar"}, {"when": "hit", "do": "nothing"}]`
+
+- How it is, for as long as it lasts: `standing`, `in the air`, `falling`, `in water`, `under water`, `out of water`, `on its side`,
+  `at rest`, `carried`, `going`, `turning left`, `turning right`. `animation` then repeats until that ends.
+- What happens, once: `touched`, `hit`, `landed`, `went into water`, `came out of water`, `knocked over`, `stuck`, `came to rest`,
+  `set off`. `animation` then plays once. `harder than` compares with a fall as far as the animal is long, which is 1. So the same
+  number suits an ant and a T. rex. A push of less than 0.3 is a `touched`, a harder one a `hit`.
+- `"do": "go limp"` leaves its body and legs to physics until it lies still, and then it gets up. All that walk or leap do that when they
+  fall or are hit harder than 0.5. `"do": "nothing"` stops that. It needs legs whose `feet` are known.
+- Not sent yet, and refused until they are: `reached food`, `reached water`, `reached nest`, `prey in reach`, `startled`, `attacked`,
+  `step`.
+
 ### Things that live
 
 An object with `food` is somewhere to eat, and an animal with a `life` goes there, grows old, dies and is followed by others. So a tank

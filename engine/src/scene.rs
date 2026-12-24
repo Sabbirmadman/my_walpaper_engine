@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::Path};
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, de::Error};
 
-use crate::library;
+use crate::{library, triggers::Reaction};
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -507,6 +507,9 @@ pub struct Roam {
     /// For fliers: held up by their own speed, as birds and pterosaurs are.
     #[serde(default)]
     pub flight: Option<Flight>,
+    /// What it does when something happens to it, before what all do anyway.
+    #[serde(default)]
+    pub reacts: Vec<Reaction>,
 }
 
 /// Flying by one's own speed: banking to turn, flapping to climb, gliding. With
@@ -592,7 +595,13 @@ impl Roam {
         if let Some(flight) = &self.flight {
             clips.extend([flight.walk.clone(), flight.stand.clone(), flight.takeoff.clone()]);
         }
+        clips.extend(self.reacts.iter().map(|reaction| reaction.animation.clone()));
         clips
+    }
+
+    /// Which of those belongs to one of its reactions.
+    pub fn reaction_clip(&self, reaction: usize) -> usize {
+        self.habits.len() + if self.flight.is_some() { 6 } else { 3 } + reaction
     }
 }
 
@@ -1391,7 +1400,10 @@ mod tests {
     #[test]
     fn every_scene_in_the_folder_is_valid() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
-        let files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()).collect();
+        let files: Vec<_> = [folder.clone(), folder.join("tests")]
+            .iter()
+            .flat_map(|folder| std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()))
+            .collect();
         assert!(files.len() >= 2);
         // Beside them lies what was put into the sandbox.
         for file in files.iter().filter(|file| file.extension().is_some_and(|kind| kind == "json")) {

@@ -1,6 +1,8 @@
 //! What everything weighs, touches and rests on. The work is done by Rapier, an
 //! open-source physics engine; this decides what goes into it.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use bevy::prelude::*;
 use rapier3d::parry::query::RayCast;
 use rapier3d::{
@@ -36,6 +38,8 @@ pub struct Footing {
 #[derive(Resource)]
 pub struct Physics {
     pub world: PhysicsWorld,
+    /// Tells it from the one of any scene before.
+    pub mark: u32,
     /// The room between the panes, which nothing ever leaves.
     pub inside: Option<Inside>,
     pub leaves: Leaves,
@@ -111,8 +115,10 @@ impl Physics {
         let mut world = PhysicsWorld { gravity: Vec3::NEG_Y * gravity, ..PhysicsWorld::default() };
         // The things here are about this large, which sets how exact it has to be.
         world.integration_parameters.length_unit = 0.1;
+        static MADE: AtomicU32 = AtomicU32::new(0);
         Self {
             world,
+            mark: MADE.fetch_add(1, Ordering::Relaxed),
             inside: None,
             leaves: Leaves::default(),
             ground: None,
@@ -504,6 +510,27 @@ impl Physics {
         )?;
         let other = self.world.colliders.get(hit)?;
         Some((other.position().translation, self.body(other.parent()?).linvel()))
+    }
+
+    /// How much speed other animals and loose things that touch it have just
+    /// given it. `was` is its own speed before: landing on a stone is no push.
+    pub fn push(&self, handle: RigidBodyHandle, was: Vec3) -> Option<f32> {
+        let body = &self.world.bodies[handle];
+        let pushes = body.colliders().iter().flat_map(|&own| {
+            self.world.contact_pairs_with(own).filter_map(move |pair| {
+                let is_first = pair.collider1 == own;
+                let other = if is_first { pair.collider2 } else { pair.collider1 };
+                let others = self.world.colliders.get(other)?.collision_groups().memberships;
+                if !(LOOSE | ANIMAL).contains(others) || !pair.has_any_active_contact() {
+                    return None;
+                }
+                // The way it points is from the first to the second.
+                let push = pair.total_impulse() / body.mass().max(1e-9);
+                let push = if is_first { -push } else { push };
+                Some((push.length() - (-was).dot(push.normalize_or_zero()).max(0.0)).max(0.0))
+            })
+        });
+        pushes.reduce(f32::max)
     }
 
     /// The way off another animal that this one is standing on.
