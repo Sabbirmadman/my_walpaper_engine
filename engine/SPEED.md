@@ -242,7 +242,11 @@ of the pictures, and draw at 3840x2160, where shaders weigh more.
 
 ## What is hidden
 
-- Things outside the picture are skipped.
+- Things outside the picture are skipped. A lamp still draws the shadows of all it
+  shines on. With the whole forest in view, all of them can reach the picture. Close
+  up, only about half do (600,000 to 860,000 of 1,300,000 to 1,500,000 triangles for
+  each lamp). Leaving the others out saved 0.3 to 0.8 ms of 10, and nothing in the
+  usual view, so it is not built.
 - A first quick pass notes only how far away everything is. After it, a point
   that is hidden behind another, like a trunk's foot inside a rock, is not
   coloured, and colouring is the dear part.
