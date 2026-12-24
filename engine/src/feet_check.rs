@@ -4,9 +4,12 @@
 //! in the air. It uses every animal's real skin in its real pose, and the real
 //! surfaces, so what it finds is what can be seen.
 
-use std::sync::{
-    LazyLock,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use bevy::{
@@ -29,7 +32,11 @@ pub struct CheckPlugin;
 
 impl Plugin for CheckPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, (forget, find, measure).chain().after(TransformSystems::Propagate));
+        app.init_resource::<Jumps>();
+        app.add_systems(
+            PostUpdate,
+            (forget, find, jumps, measure).chain().after(TransformSystems::Propagate),
+        );
         // More of its life in the same time.
         if let Some(speed) = std::env::var("TERRARIUM_SPEED").ok().and_then(|text| text.parse::<f32>().ok()) {
             app.add_systems(Startup, move |mut time: ResMut<Time<Virtual>>| {
@@ -240,6 +247,48 @@ fn forget(mut commands: Commands, animals: Query<(Entity, &Skin)>, skins: Query<
     }
 }
 
+/// Animals that were suddenly somewhere else. Nothing moves like that by itself,
+/// so there should be none.
+#[derive(Resource, Default)]
+struct Jumps {
+    /// Where each was and how fast, and how often it had been put there anew.
+    seen: HashMap<Entity, (Vec3, f32, u32)>,
+    found: Vec<String>,
+    seconds: f32,
+}
+
+/// Whether something can't have got that far by itself, going at most so fast.
+fn is_jump(far: f32, fastest: f32, seconds: f32, length: f32) -> bool {
+    far > fastest * seconds * 1.5 + length * 0.05 + 0.01
+}
+
+fn jumps(
+    animals: Query<(Entity, &Roamer)>,
+    physics: Option<Res<Physics>>,
+    time: Res<Time>,
+    mut jumps: ResMut<Jumps>,
+) {
+    let Some(physics) = physics else { return };
+    let (seconds, jumps) = (time.delta_secs(), &mut *jumps);
+    jumps.seconds += seconds;
+    for (entity, roamer) in &animals {
+        if roamer.is_away() || roamer.is_held() {
+            jumps.seen.remove(&entity);
+            continue;
+        }
+        let body = physics.body(roamer.body);
+        let now = (body.translation(), body.linvel().length(), roamer.comes());
+        // Being born, or put in when the scene opens, is no jump.
+        if let Some((at, speed, _)) = jumps.seen.insert(entity, now).filter(|last| last.2 == now.2)
+            // A leap or a fall is faster than it walks.
+            && is_jump(at.distance(now.0), roamer.top_speed().max(speed).max(now.1), seconds, roamer.length())
+        {
+            let (when, to, far) = (jumps.seconds, now.0, at.distance(now.0));
+            jumps.found.push(format!("{} at {when:.1} s from {at:.2} to {to:.2}, {far:.2} far", roamer.name));
+        }
+    }
+}
+
 fn measure(
     mut animals: Query<(&Roamer, &Legs, &mut Skin)>,
     skins: Query<&SkinnedMesh>,
@@ -247,7 +296,7 @@ fn measure(
     poses: Res<Assets<SkinnedMeshInverseBindposes>>,
     physics: Option<Res<Physics>>,
     soil: Option<Res<Soil>>,
-    time: Res<Time>,
+    (time, jumps): (Res<Time>, Res<Jumps>),
     mut turn: Local<usize>,
     mut every: Local<Option<usize>>,
     mut told: Local<f32>,
@@ -505,6 +554,10 @@ fn measure(
                 roamer.name,
             );
         }
+        text += &format!("jumps {} in {:.0} s, of all that move\n", jumps.found.len(), jumps.seconds);
+        for jump in jumps.found.iter().take(20) {
+            text += &format!("  jump: {jump}\n");
+        }
         // Goes into a file, or into the messages if none is named.
         let file = std::env::var("TERRARIUM_FEET").unwrap_or_default();
         let _ = std::fs::write(format!("{file}.bad"), &*bad);
@@ -535,6 +588,14 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_jump_is_farther_than_it_can_go() {
+        let picture = 1.0 / 24.0;
+        // Even running, and pushed a little, it is no jump.
+        assert!(!is_jump(0.6 * picture + 0.02, 0.6, picture, 0.5));
+        assert!(is_jump(0.2, 0.6, picture, 0.5) && is_jump(6.0, 1.2, picture, 4.0));
+    }
 
     /// A whole scene that lives without being drawn, always in the same way.
     fn living(scene: &str) -> App {

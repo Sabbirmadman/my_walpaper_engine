@@ -12,7 +12,7 @@ use crate::{
     habits::{self, Mind, Task},
     hunt::{Hunting, Tongue},
     legs::{Legs, plane},
-    physics::{ANIMAL, Build, FIXED, Group, LOOSE, Physics, WALL},
+    physics::{ANIMAL, Build, EASE, FIXED, Group, LOOSE, Physics, WALL},
     scene::{Hop, Hunt, Life, Roam},
     shapes::Random,
     soil::Soil,
@@ -68,6 +68,8 @@ pub struct Roamer {
     lies: Quat,
     /// Looks for its first place again, now that it knows how it stands.
     unplaced: bool,
+    /// How often it was put somewhere because it is new there.
+    comes: u32,
     /// The object it is a copy of.
     pub name: String,
     pub hunting: Hunting,
@@ -321,6 +323,7 @@ impl Roamer {
             uneasy: 0.0,
             lies: facing,
             unplaced: false,
+            comes: 0,
             name: String::new(),
             hunting: Hunting::default(),
             prey: None,
@@ -635,6 +638,7 @@ impl Roamer {
         body.set_linvel(Vec3::ZERO, true);
         body.enable_ccd(false);
         physics.bumps(self.body, true);
+        self.comes += 1;
         (self.away, self.dead, self.errand, self.dash) = (0.0, None, None, None);
         (self.landed, self.landing, self.doing) = (false, false, Doing::Going);
         self.rest = self.random.between(1.0, 3.0);
@@ -874,9 +878,56 @@ impl Roamer {
         let top = soil.height(at.x, at.z);
         if at.y < top + radius * 0.6 {
             let speed = body.linvel();
-            body.set_translation(at.with_y(top + radius), true);
-            body.set_linvel(speed.with_y(speed.y.max(0.0)), true);
+            let up = ((top + radius - at.y) * EASE).min(1.0);
+            body.set_linvel(speed.with_y(speed.y.max(up)), true);
         }
+    }
+
+    /// Where to put it, if it has got to where it can't come back from by itself:
+    /// into the ground, out of the glass, or below everything. That is the
+    /// nearest place that will do. One that is only far from its area isn't lost,
+    /// its next way leads home.
+    fn freed(&mut self, around: &Around, at: Vec3) -> Option<Vec3> {
+        let inside = around.physics.inside;
+        let [low, high] = self.roam.within;
+        let top = inside.map_or(high.y, |inside| inside.high.y.max(high.y)) + 6.0;
+        if !at.is_finite() || at.y < low.y.min(0.0) - 3.0 || at.y > top {
+            return Some(self.somewhere(around, None));
+        }
+        let half = self.half();
+        let back = inside.filter(|inside| at.xz() != at.xz().clamp(inside.low.xz(), inside.high.xz()));
+        let back = back.map(|inside| at + inside.push_in(at - half, at + half).0);
+        let deep = |soil: &&Soil| soil.distance(at) < -self.build.radius.min(soil.knows() * 0.9);
+        match (back, around.soil) {
+            (Some(back), Some(soil)) => {
+                let least = soil.height(back.x, back.z) + self.build.radius * 1.1;
+                Some(back.with_y(back.y.max(least)))
+            }
+            (Some(back), None) => Some(back),
+            (None, soil) => soil
+                .filter(deep)
+                .map(|soil| at.with_y(soil.height(at.x, at.z) + self.build.radius * 1.1))
+                .filter(|place| place.y > at.y),
+        }
+    }
+
+    /// Whether something else carries it, so that it isn't where its body is.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// How often it was put somewhere because it is new there, for the check.
+    pub fn comes(&self) -> u32 {
+        self.comes
+    }
+
+    /// The fastest that it goes by itself.
+    pub fn top_speed(&self) -> f32 {
+        let runs = [
+            self.roam.chase.as_ref().map(|chase| chase.speed),
+            self.roam.flee.as_ref().map(|flee| flee.speed),
+        ];
+        runs.into_iter().flatten().fold(self.roam.speed * 1.6, f32::max)
     }
 
     /// Whether it lives on the ground.
@@ -918,7 +969,10 @@ impl Roamer {
         let [mut low, mut high] = self.roam.wanders.unwrap_or(self.roam.within);
         // One that follows another keeps to where that one is.
         // On foot most trips are short ones.
-        let near_here = from.filter(|_| self.on_foot() && self.random.unit() < 0.75);
+        let is_home = |from: &Vec3| from.xz().clamp(low.xz(), high.xz()).distance(from.xz()) < 0.1;
+        // From outside of its area it goes back into the middle of that, and not
+        // along its edge.
+        let near_here = from.filter(is_home).filter(|_| self.on_foot() && self.random.unit() < 0.75);
         let around_it = near_here.map(|from| (from, (self.length * 8.0).max(1.0)));
         if let Some((middle, near)) = self.mind.leader.or(around_it) {
             let [from_x, to_x] = [middle.x - near, middle.x + near].map(|x| x.clamp(low.x, high.x));
@@ -1133,6 +1187,7 @@ impl Roamer {
                 body.set_translation(start, true);
                 body.set_linvel(Vec3::ZERO, true);
                 around.physics.bumps(self.body, true);
+                self.comes += 1;
                 self.dead = None;
                 self.next_goal(around, start);
             }
@@ -1154,15 +1209,15 @@ impl Roamer {
         }
         let body = around.physics.body(self.body);
         let (at, speed) = (body.translation(), body.linvel());
-        let [low, high] = self.roam.within;
-        // One with wings comes down from its sky to eat, also beside it.
-        let (floor, margin) = if self.wings.is_some() { (-1.0, 4.0) } else { (low.y - 3.0, 1.0) };
-        let lost =
-            std::mem::take(&mut self.unplaced) || !at.is_finite() || at.y < floor || at.y > high.y + 6.0;
-        if lost || (at.xz() - at.xz().clamp(low.xz() - margin, high.xz() + margin)).length() > 0.5 {
-            let start = self.somewhere(around, None);
+        let place = if std::mem::take(&mut self.unplaced) {
+            self.comes += 1;
+            Some(self.somewhere(around, None))
+        } else {
+            self.freed(around, at)
+        };
+        if let Some(place) = place {
             let body = around.physics.body_mut(self.body);
-            body.set_translation(start, true);
+            body.set_translation(place, true);
             body.set_linvel(Vec3::ZERO, true);
             return;
         }
@@ -2275,7 +2330,8 @@ impl Roamer {
     pub fn knows_its_legs(&mut self, stance: Vec<[Vec3; 2]>, leg: f32) {
         self.stance = stance;
         self.leg = leg;
-        self.unplaced = self.on_foot() && !self.put;
+        // A model that comes anew finds it where it has got to.
+        self.unplaced = self.on_foot() && !self.put && self.comes == 0;
     }
 
     /// The length of its shortest leg at the size it has now.
@@ -2821,6 +2877,63 @@ pub(crate) mod tests {
         }
         for (i, far) in travelled.iter().enumerate() {
             assert!(*far > 6.0, "animal {i} only went {far} of {travelled:.1?}");
+        }
+    }
+
+    /// One that lives at one end of the course, and stands there.
+    fn at_home(around: &mut Around) -> Roamer {
+        let roam = Roam { walk: true, ..area(Vec3::new(2.6, 0.0, -1.6), Vec3::new(3.7, 1.5, 1.6)) };
+        let mut animal = Roamer::new(&roam, Vec3::new(0.15, 0.12, 0.3), around, 3);
+        around.physics.step(1.0 / 60.0);
+        animal.rest = 0.5;
+        animal
+    }
+
+    #[test]
+    fn one_that_was_led_away_walks_home() {
+        let (mut physics, soil, mut pool) = course();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animal = at_home(&mut around);
+        let away = Vec3::new(-3.3, soil.height(-3.3, 0.5) + animal.build.radius, 0.5);
+        let home = animal.roam.within.map(|corner| corner.xz());
+        let from_home = |at: Vec3| at.xz().distance(at.xz().clamp(home[0], home[1]));
+        animal.mind.task = Task::Fleeing { to: away, from: Vec3::ZERO, left: 90.0 };
+        let (mut farthest, mut last) = (0.0f32, around.physics.body(animal.body).translation());
+        let mut is_back = false;
+        // What it is pushed by others or falls is not much more than it walks.
+        let most = animal.top_speed() / 60.0 * 1.5 + 0.005;
+        for _ in 0..60 * 150 {
+            animal.act(&mut around, 1.0 / 60.0);
+            around.physics.step(1.0 / 60.0);
+            let at = around.physics.body(animal.body).translation();
+            assert!(at.distance(last) < most, "it jumped from {last} to {at}");
+            (farthest, last) = (farthest.max(from_home(at)), at);
+            if farthest > 4.0 && from_home(at) == 0.0 {
+                is_back = true;
+                break;
+            }
+        }
+        assert!(farthest > 4.0, "it only got {farthest} away from home");
+        assert!(is_back, "it didn't come back from {farthest} away, but is at {last}");
+    }
+
+    #[test]
+    fn only_what_is_really_lost_is_put_back_and_not_far() {
+        let (mut physics, soil, mut pool) = course();
+        physics.inside =
+            Some(crate::solids::Inside { low: Vec3::new(-4.0, 0.0, -2.0), high: Vec3::new(4.0, 3.0, 2.0) });
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let mut animal = at_home(&mut around);
+        let on_ground = |x: f32, z: f32| Vec3::new(x, soil.height(x, z) + 0.1, z);
+        assert_eq!(animal.freed(&around, on_ground(-3.3, 0.5)), None, "far from home isn't lost");
+        let under = on_ground(-3.3, 0.5) - Vec3::Y * 0.3;
+        let place = animal.freed(&around, under).expect("it is in the ground");
+        assert!(place.xz() == under.xz() && place.y > soil.height(-3.3, 0.5) && place.distance(under) < 0.5);
+        let place = animal.freed(&around, on_ground(4.3, 0.5)).expect("it is out of the tank");
+        assert!(place.x < 4.0 && place.x > 3.5 && place.z == 0.5, "it was put at {place}");
+        for lost in [Vec3::NAN, Vec3::Y * -20.0] {
+            let place = animal.freed(&around, lost).expect("it is lost");
+            assert!(place.x > 2.5 && place.y > 0.0, "it was put at {place}");
         }
     }
 
