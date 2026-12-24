@@ -1,0 +1,8 @@
+Title:    PBR Pachycephalasaurus (Animated)
+Author:   Ferocious Industries
+Source:   https://sketchfab.com/3d-models/pbr-pachycephalasaurus-animated-6eea5cee4afa4730bf75c6329a43e56d
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "PBR Pachycephalasaurus (Animated)" (https://sketchfab.com/3d-models/pbr-pachycephalasaurus-animated-6eea5cee4afa4730bf75c6329a43e56d) by Ferocious Industries is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     pachy.glb, downloaded 24 December 2026, unchanged. Too large for git: download it from the source and
+          put it in this folder to build the animal again.

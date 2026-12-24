@@ -1,0 +1,8 @@
+Title:    Tyrannosaurus Rex (Animated)
+Author:   Animal Animator (animalanimator.com)
+Source:   https://sketchfab.com/3d-models/tyrannosaurus-rex-animated-3f39bdd3b5ee4e9494700c6addf51c23
+Licence:  CC-BY 4.0 Attribution (https://creativecommons.org/licenses/by/4.0/)
+Credit:   required, also in a published app. Say if the model was changed. Text to use:
+          "Tyrannosaurus Rex (Animated)" (https://sketchfab.com/3d-models/tyrannosaurus-rex-animated-3f39bdd3b5ee4e9494700c6addf51c23) by Animal Animator (animalanimator.com) is licensed under Creative Commons Attribution 4.0 (http://creativecommons.org/licenses/by/4.0/).
+File:     trex.glb, downloaded 24 December 2026, unchanged. Too large for git: download it from the source and
+          put it in this folder to build the animal again.
