@@ -146,7 +146,7 @@ fn tell(store: Res<DiagnosticsStore>, time: Res<Time<Real>>, mut last: Local<Dur
 /// Leaves out what the graphics card alone holds, such as water and bubbles.
 fn count(
     drawn: Query<(&Mesh3d, &GlobalTransform, &ViewVisibility, Option<&VisibilityRange>)>,
-    camera: Single<&GlobalTransform, With<Camera3d>>,
+    camera: Single<&GlobalTransform, With<crate::camera::Eye>>,
     meshes: Res<Assets<Mesh>>,
     time: Res<Time<Real>>,
     mut last: Local<Duration>,

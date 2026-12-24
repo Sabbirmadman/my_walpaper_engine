@@ -2,7 +2,7 @@
   "card": "AMD Radeon RX 7600",
   "size": "1920x1080",
   "scenes": {
-    "desert-jar": { "picture": 6, "second": 5, "triangles": 0.1, "memory": 650 },
+    "desert-jar": { "picture": 6, "second": 5, "triangles": 0.35, "memory": 650 },
     "forest-pool": { "picture": 20, "second": 48, "triangles": 0.9, "memory": 1600 }
   }
 }

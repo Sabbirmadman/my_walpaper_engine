@@ -131,6 +131,13 @@ details li small { font-size: 13px; color: var(--mist); font-variant-numeric: ta
 details li > :last-child { margin-left: auto; }
 details li.off { color: var(--mist); }
 
+#tool-list { list-style: none; margin: 10px 0; border-radius: 14px; background: var(--raised); }
+#tool-list li { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 14px; font-weight: 500; }
+#tool-list li + li { border-top: 1px solid var(--line); }
+#checked { margin-top: 14px; font-weight: 500; }
+#problems { margin: 8px 0 0; padding-left: 24px; color: var(--mist); font-variant-numeric: tabular-nums; user-select: text; -webkit-user-select: text; }
+#problems:empty { display: none; }
+
 /* A switch is a small lamp: lit when the thing is in the picture. */
 .switch { width: 38px; min-height: 22px; height: 22px; padding: 2px; justify-content: flex-start; border-radius: 11px; background: #434a48; transition: background 0.25s; }
 .switch:hover { background: #525a58; }

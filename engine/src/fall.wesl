@@ -47,6 +47,8 @@ struct Kept {
     next_air: f32,
     lip: f32,
     steady: vec2<f32>,
+    foam: f32,
+    next_foam: f32,
 }
 
 struct Drawn {

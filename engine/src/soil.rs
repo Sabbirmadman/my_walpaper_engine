@@ -17,7 +17,7 @@ const CHUNK: usize = 24;
 /// Distances beyond this many cells don't matter.
 const FAR: f32 = 3.0;
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Soil {
     pub name: String,
     /// The first sample, in the world.

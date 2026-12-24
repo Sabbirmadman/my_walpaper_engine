@@ -127,7 +127,7 @@ fn speck(cell: vec2<f32>) -> f32 {
     return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
 
-// Bubbles where water runs fast.
+// Uneven patches, from 0 to 1.
 fn foam_pattern(at: vec2<f32>) -> f32 {
     var total = 0.0;
     var strength = 0.55;
@@ -272,6 +272,15 @@ fn from_inside(at: vec3<f32>, sight: vec3<f32>, slope: vec2<f32>, top: bool) -> 
     return mix(behind_it(at + out * 0.5), mirror, 0.02 + 0.98 * pow(1.0 - steep, 5.0));
 }
 
+// The pattern, moving along with the water. It starts anew every so many
+// seconds, before the current pulls it out of shape.
+fn carried_foam(at: vec2<f32>, flow: vec2<f32>, seconds: f32) -> f32 {
+    let first = fract(globals.time / seconds);
+    let one = foam_pattern(at - flow * first * seconds);
+    let two = foam_pattern(at - flow * fract(first + 0.5) * seconds + 3.7);
+    return mix(one, two, abs(1.0 - 2.0 * first));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var input = pbr_input_from_standard_material(in, is_front);
@@ -357,19 +366,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if top {
         let falling = smoothstep(0.8, 0.45, normalize(in.world_normal).y);
         var air = 0.0;
+        var lying = 0.0;
 @if(VERTEX_UVS_B) {
         air = in.uv_b.x;
+        lying = clamp(in.uv_b.y - 1.0, 0.0, 1.0);
 }
-        if air > 0.02 || falling > 0.0 {
-            let time = globals.time;
-            let first = fract(time * 0.8);
-            let at = in.world_position.xz;
-            let one = foam_pattern(at - flow * first * 1.25);
-            let two = foam_pattern(at - flow * fract(first + 0.5) * 1.25 + 3.7);
-            let bubbles = mix(one, two, abs(1.0 - 2.0 * first));
-            foam = smoothstep(0.78, 0.98, bubbles + air * 0.62) * 0.85;
-            foam *= 1.0 - falling;
+        if air > 0.02 {
+            foam = smoothstep(0.78, 0.98, carried_foam(in.world_position.xz, flow, 1.25) + air * 0.62) * 0.85;
         }
+        if lying > 0.02 {
+            // Old foam tears into threads around open water, and then into crumbs.
+            let patches = carried_foam(in.world_position.xz * 0.8, flow * 0.8, 5.0);
+            let threads = 1.0 - clamp(abs(patches - 0.51) * 5.5, 0.0, 1.0);
+            let least = 0.9 - 0.7 * lying;
+            foam = max(foam, smoothstep(least, least + 0.25, threads) * (0.25 + 0.4 * lying));
+        }
+        foam *= 1.0 - falling;
         input.material.base_color = vec4<f32>(vec3<f32>(0.6, 0.66, 0.67) * foam, 1.0);
         input.material.perceptual_roughness = mix(input.material.perceptual_roughness, 0.75, foam);
     }

@@ -60,7 +60,12 @@ export function createApp({ root, port = 0 }) {
   const viewers = new Set();
   const listeners = new Set();
   // `opening` lasts until the first picture of the wallpaper that was picked.
-  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true };
+  let state = { status: "starting", detail: "", problem: "", usage: null, opening: true, build: null, check: null };
+  // What helps with making a scene. All of it is drawn into the picture, so
+  // only Edit mode has it.
+  let tools = { grid: false, outline: false, steps: true };
+  let editing = false;
+  let told = "";
   let late = 0;
   let lastPicture = null;
 
@@ -73,14 +78,27 @@ export function createApp({ root, port = 0 }) {
 
   // --- What the page is told ---
 
-  const news = () => `data: ${JSON.stringify({ ...state, work: describer.state(), wallpaper: about() })}\n\n`;
+  const news = () => `data: ${JSON.stringify({ ...state, tools, work: describer.state(), wallpaper: about() })}\n\n`;
   const tell = () => {
+    useTools();
     const message = news();
     for (const listener of listeners) listener.write(message);
   };
   function report(status, detail = "") {
     state = { ...state, status, detail };
     tell();
+  }
+  /** Tells the engine which tools to show, if that has changed. */
+  function useTools(again = false) {
+    const lines = [
+      `grid ${editing && tools.grid ? "on" : "off"}`,
+      `outline ${editing && tools.outline ? "all" : "off"}`,
+      // Things get their place one after the other only while a scene is made.
+      `build ${editing && tools.steps && describer.state().busy ? "on" : "off"}`,
+    ].join("\n");
+    if (lines === told && !again) return;
+    told = lines;
+    engine.command(lines);
   }
   function about() {
     const row = file && wallpapers.one(file);
@@ -103,6 +121,7 @@ export function createApp({ root, port = 0 }) {
     // In one go, so that it never reads half a file.
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
+    state = { ...state, build: null, check: null };
   }
 
   function open(name) {
@@ -137,7 +156,20 @@ export function createApp({ root, port = 0 }) {
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
-    report,
+    report(status, detail) {
+      if (status === "running") useTools(true); // It may be a new engine.
+      report(status, detail);
+    },
+    build(step) {
+      // A replay leaves this on.
+      if (step.done) useTools(true);
+      state = { ...state, build: step.done ? null : step };
+      tell();
+    },
+    check({ count, things, problems }) {
+      state = { ...state, check: { count, things, problems: problems.slice(0, 40) } };
+      tell();
+    },
     note(kind, text) {
       state = { ...state, problem: kind === "problem" ? text : "" };
       late = LATE;
@@ -213,9 +245,16 @@ export function createApp({ root, port = 0 }) {
     "/connect": () => describer.connect(),
     "/stop": () => describer.stop(),
     "/undo": () => describer.undo(),
+    "/tools": (wanted) => {
+      if (typeof wanted.editing === "boolean") editing = wanted.editing;
+      for (const name of Object.keys(tools)) if (typeof wanted[name] === "boolean") tools = { ...tools, [name]: wanted[name] };
+      if (!editing) command("pick");
+    },
+    "/check": () => command("check json"),
+    "/replay": () => command("build again"),
     "/input": ({ lines }) => {
       if (!Array.isArray(lines)) throw new Error("Nothing to do.");
-      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
+      for (const line of lines.slice(0, 8)) if (/^(drag|pan|zoom|reset|pick)( -?[\d.e+-]+){0,2}$/.test(line)) command(line);
     },
   };
 

@@ -35,8 +35,10 @@ impl Inside {
         })
     }
 
+    /// Whether something is in the tank. What the tank stands on is not.
     pub fn holds(&self, at: Vec3) -> bool {
-        at.cmpge(self.low - 0.3).all() && at.cmple(self.high + Vec3::new(0.3, 0.0, 0.3)).all()
+        at.cmpge(self.low - Vec3::new(0.3, 0.1, 0.3)).all()
+            && at.cmple(self.high + Vec3::new(0.3, 0.0, 0.3)).all()
     }
 
     /// How far something has to move sideways to be clear of the glass, and how
@@ -130,21 +132,6 @@ impl Solids {
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
-
-    /// Which part of some points is inside anything solid.
-    pub fn covers(&self, points: &[Vec3]) -> f32 {
-        let inside = |at: &&Vec3| {
-            self.0.iter().any(|body| {
-                body.bounds.contains_local_point(**at) && body.shape.contains_point(&body.pose, **at)
-            })
-        };
-        points.iter().filter(inside).count() as f32 / points.len().max(1) as f32
-    }
-}
-
-/// A few of many points, spread evenly through the list.
-pub fn some_of(points: &[Vec3], count: usize) -> impl Iterator<Item = Vec3> + '_ {
-    points.iter().step_by((points.len() / count).max(1)).copied()
 }
 
 #[cfg(test)]
@@ -167,7 +154,13 @@ mod tests {
         assert!((deep - 0.2).abs() < 0.01 && way.x > 0.99 && name == "cube", "{deep} {way}");
         other.shift(way * deep * 1.01);
         assert!(solids.overlap(&other).is_none());
-        assert_eq!(solids.covers(&[Vec3::ZERO, Vec3::splat(2.0)]), 0.5);
+    }
+
+    #[test]
+    fn what_a_tank_stands_on_is_not_in_it() {
+        let inside = Inside { low: Vec3::new(-1.0, 0.0, -1.0), high: Vec3::ONE };
+        assert!(inside.holds(Vec3::Y * -0.05));
+        assert!(!inside.holds(Vec3::Y * -0.3));
     }
 
     #[test]

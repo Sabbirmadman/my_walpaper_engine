@@ -8,10 +8,11 @@ import { createInterface } from "node:readline";
 /**
  * `options()` gives the program's options each time it starts. It calls
  * `report(status, detail)`, `note(kind, text)` with what it says of the scene,
- * `usage(numbers)`, and `picture(jpeg, frame)`, where the frame has the length
- * in front.
+ * `usage(numbers)`, `build(step)` while things get their place, `check(result)`
+ * with what clips or floats, and `picture(jpeg, frame)`, where the frame has the
+ * length in front.
  */
-export function createEngine({ root, options, report, note, usage, picture }) {
+export function createEngine({ root, options, report, note, usage, build, check, picture }) {
   let shown = null;
   let binary = "";
   let started = 0;
@@ -31,12 +32,19 @@ export function createEngine({ root, options, report, note, usage, picture }) {
     next.on("error", (error) => (errors += error.message));
     createInterface({ input: next.stderr }).on("line", (line) => {
       // Lines with an @ are for us. Everything else is the engine's own log.
-      const [, kind, text] = line.match(/^@(scene|problem|usage) (.*)/) ?? [];
+      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check) (.*)/) ?? [];
       if (kind === "usage") {
         if (shown !== next) return;
         usage({ ...JSON.parse(text), fps: Math.round((frames * 1000) / (Date.now() - since)) });
         frames = 0;
         since = Date.now();
+      } else if (kind === "build" || kind === "check") {
+        if (shown !== next) return;
+        try {
+          (kind === "build" ? build : check)(JSON.parse(text));
+        } catch {
+          // Meant for a person.
+        }
       } else if (!kind) {
         errors = `${errors}${line}\n`.slice(-4000);
         if (/ERROR/.test(line) && !/vulkan::instance/.test(line)) console.log(line);

@@ -53,6 +53,8 @@ impl Plugin for NaturePlugin {
 pub struct Afloat {
     home: Transform,
     reach: f32,
+    /// How far it can drift before it touches something.
+    room: f32,
     /// How far it has drifted from above its root, and how fast it goes.
     off: Vec2,
     speed: Vec2,
@@ -60,8 +62,8 @@ pub struct Afloat {
 }
 
 impl Afloat {
-    pub fn new(home: Transform, reach: f32) -> Self {
-        Self { home, reach, off: Vec2::ZERO, speed: Vec2::ZERO, up: Vec3::Y }
+    pub fn new(home: Transform, reach: f32, room: f32) -> Self {
+        Self { home, reach, room, off: Vec2::ZERO, speed: Vec2::ZERO, up: Vec3::Y }
     }
 }
 
@@ -93,7 +95,7 @@ fn ride(time: Res<Time>, pool: Res<Pool>, mut all: Query<(&mut Transform, &mut A
         own.up = own.up.lerp(slope.normalize(), part).normalize();
         let pull = (pool.flow(at.x, at.y) - own.speed) * 2.0 - own.off * 5.0;
         own.speed += pull * seconds;
-        own.off = (own.off + own.speed * seconds).clamp_length_max(0.3);
+        own.off = (own.off + own.speed * seconds).clamp_length_max(own.room);
         // As high as the water under all of it, not only under its middle.
         let height = (middle * 2.0 + level(east) + level(west) + level(south) + level(north)) / 6.0;
         place.translation.x = home.x + own.off.x;
@@ -188,7 +190,8 @@ pub fn live(
     });
     for (mut place, stone) in &mut loose {
         let body = physics.body(stone.body);
-        if !body.is_sleeping() {
+        // Those that came to rest before anything was drawn have moved as well.
+        if !body.is_sleeping() || place.translation != body.translation() {
             place.translation = body.translation();
             place.rotation = *body.rotation();
         }

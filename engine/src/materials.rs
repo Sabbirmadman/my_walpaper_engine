@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use bevy::{
     asset::{AssetId, embedded_asset},
     gltf::GltfMaterial,
+    light::NotShadowCaster,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
@@ -18,6 +19,7 @@ use bevy::{
 use crate::{soil::Soil, water::Pool};
 
 pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Surface>;
+pub type FinMaterial = ExtendedMaterial<StandardMaterial, Fin>;
 pub type GlassMaterial = ExtendedMaterial<StandardMaterial, Glass>;
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Water>;
 
@@ -62,6 +64,20 @@ pub struct SurfaceSettings {
 impl MaterialExtension for Surface {
     fn fragment_shader() -> ShaderRef {
         "embedded://terrarium_engine/surface.wesl".into()
+    }
+}
+
+/// Skin that can be seen through, such as fins and wings.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
+pub struct Fin {}
+
+impl MaterialExtension for Fin {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://terrarium_engine/fin.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://terrarium_engine/fin.wesl".into()
     }
 }
 
@@ -177,17 +193,29 @@ pub fn dress(
     children: Query<&Children>,
     plain: Query<&MeshMaterial3d<StandardMaterial>>,
     materials: Res<Assets<StandardMaterial>>,
-    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
+    (mut surfaces, mut fins): (ResMut<Assets<SurfaceMaterial>>, ResMut<Assets<FinMaterial>>),
     look: Res<SceneLook>,
 ) {
+    let mut own_fins: HashMap<AssetId<StandardMaterial>, Handle<FinMaterial>> = HashMap::new();
     let mut own: HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>> = HashMap::new();
     for part in children.iter_descendants(ready.entity) {
         let Ok(old) = plain.get(part) else { continue };
         let Some(base) = materials.get(&old.0) else { continue };
+        if matches!(base.alpha_mode, AlphaMode::Blend) {
+            // Bevy draws see-through things after the water, which would hide them.
+            let fin = own_fins.entry(old.0.id()).or_insert_with(|| {
+                let base = StandardMaterial { alpha_mode: AlphaMode::Mask(0.0), ..base.clone() };
+                fins.add(FinMaterial { base, extension: Fin {} })
+            });
+            commands
+                .entity(part)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert((MeshMaterial3d(fin.clone()), NotShadowCaster));
+            continue;
+        }
         let surface = own.entry(old.0.id()).or_insert_with(|| {
             let mut settings = look.settings();
-            let clear = matches!(base.alpha_mode, AlphaMode::Blend);
-            settings.state = Vec4::new(0.0, 1.0, if clear { 1.0 } else { 0.0 }, 0.0);
+            settings.state = Vec4::new(0.0, 1.0, 0.0, 0.0);
             surfaces.add(SurfaceMaterial { base: base.clone(), extension: Surface { settings, ..default() } })
         });
         commands
@@ -228,10 +256,12 @@ pub struct MaterialsPlugin;
 
 impl Plugin for MaterialsPlugin {
     fn build(&self, app: &mut App) {
+        embedded_asset!(app, "fin.wesl");
         embedded_asset!(app, "surface.wesl");
         embedded_asset!(app, "glass.wesl");
         embedded_asset!(app, "water.wesl");
         app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
+            .add_plugins(MaterialPlugin::<FinMaterial>::default())
             .add_plugins(MaterialPlugin::<GlassMaterial>::default())
             .add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .init_resource::<SceneLook>()

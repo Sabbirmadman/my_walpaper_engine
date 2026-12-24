@@ -122,7 +122,7 @@ impl Tide {
         // Room for so many numbers in each column, all of them zero.
         let mut add = |values: Vec<f32>| buffers.all.add(ShaderBuffer::from(values));
         let [ground, change, next, speeds, kept, drawn] =
-            [2, 1, 1, 2, 6, 8].map(|numbers| add(vec![0.0; count * numbers]));
+            [2, 1, 1, 2, 8, 8].map(|numbers| add(vec![0.0; count * numbers]));
         let depth = add(depth);
         let told = add(vec![0.0; count * 3 + HEADER]);
         let air = fall::room(count).map(|numbers| add(vec![0.0; numbers]));
@@ -156,7 +156,7 @@ fn tell(
     soil: Option<Res<Soil>>,
     air: Option<ResMut<Air>>,
     time: Res<Time>,
-    camera: Option<Single<&Transform, With<Camera3d>>>,
+    camera: Option<Single<&Transform, With<crate::camera::Eye>>>,
     mut said: Local<f32>,
 ) {
     let Some(mut tide) = tide else { return };

@@ -1,0 +1,29 @@
+# Living terrarium wallpapers
+
+A light, realistic 3D engine in Rust and Bevy that builds any tank from a
+description, for Windows, Mac and Linux. Nothing about a tank is built in: Claude
+or ChatGPT writes a scene file, and the engine makes it. It becomes a wallpaper
+later, so it has to stay light.
+
+## Read first
+
+- `engine/SPEED.md`: how the engine stays light, what was already done or tried,
+  and what comes next. **Update it whenever you change something for speed**, also
+  when it didn't help.
+- `engine/SCENES.md`: how a scene file is written.
+- The first lines of each file in `engine/src` say what it does.
+
+## Working here
+
+- See it live: `node tools/live.mjs`, then http://localhost:4173. It builds
+  again when a file in `engine/src` changes.
+- Test: `cargo test` in `engine/`. Measure: `node tools/speed.mjs`.
+- Shaders (`*.wesl`) are only checked when they run, so look for `ERROR` in the
+  output after changing one, and look at a picture.
+- Commit each finished, tested step on its own.
+- Real simulation instead of fakes, and nothing may stick through anything else.
+  Then make it light without making it uglier.
+- Several sessions may work at once. Look at `git status` first, and leave
+  changes you didn't make alone.
+- Models made by others need their licence in
+  `art/creatures/found/ready/CREDITS.txt`.

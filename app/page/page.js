@@ -120,8 +120,9 @@ function showPoster() {
 let taking = null;
 let takingFor = "";
 function takePicture() {
-  const { wallpaper, opening, status, problem, work } = state;
-  const wanted = wallpaper?.needsPicture && !opening && !problem && !turned && !work.busy && status === "running" && stream;
+  const { wallpaper, opening, status, problem, work, tools, build } = state;
+  const clean = !picked && !build && !(mode === "edit" && (tools.grid || tools.outline));
+  const wanted = wallpaper?.needsPicture && clean && !opening && !problem && !turned && !work.busy && status === "running" && stream;
   const which = wanted ? `${wallpaper.file} ${wallpaper.changed} ${wallpaper.hidden}` : "";
   if (which === takingFor) return;
   takingFor = which;
@@ -162,13 +163,25 @@ async function send() {
   sending = false;
 }
 
-canvas.onpointerdown = (event) => canvas.setPointerCapture(event.pointerId);
+let far = 0; // How far this press has moved, to tell a click from a drag.
+let picked = false;
+canvas.onpointerdown = (event) => {
+  far = 0;
+  canvas.setPointerCapture(event.pointerId);
+};
+canvas.onpointerup = (event) => {
+  if (mode !== "edit" || event.button !== 0 || far > 5) return;
+  const box = canvas.getBoundingClientRect();
+  picked = true;
+  tell("/input", { lines: [`pick ${(event.clientX - box.left) / box.width} ${(event.clientY - box.top) / box.height}`] });
+};
 // The browser would scroll by itself with the middle button, and open a menu
 // with the right one.
 canvas.onmousedown = (event) => event.button === 1 && event.preventDefault();
 canvas.onauxclick = canvas.oncontextmenu = (event) => event.preventDefault();
 canvas.onpointermove = (event) => {
   if (!event.buttons) return;
+  far += Math.abs(event.movementX) + Math.abs(event.movementY);
   const { height } = canvas.getBoundingClientRect();
   // Left turns. Middle, right, or left with Shift slides the view.
   const way = event.buttons & 6 || event.shiftKey ? slid : moved;
@@ -194,6 +207,8 @@ function setMode(next) {
   document.body.classList.replace(next === "edit" ? "view" : "edit", next);
   byId("panel").inert = next === "view";
   byId("dock").inert = next === "edit";
+  if (next === "view") picked = false;
+  tell("/tools", { editing: next === "edit" });
   if (state.work) showState();
   stir();
 }
@@ -336,6 +351,40 @@ function showThings() {
   }));
   if (focused) byId("groups").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
+
+const TOOLS = { grid: "Grid and problems", outline: "Outline everything", steps: "Show things being placed" };
+const TROUBLE = {
+  inside: "is inside", floats: "floats", hangs: "hangs over the ground", buried: "is buried", dry: "is out of the water",
+  underground: "is partly in the ground", outside: "sticks out of the glass",
+};
+let drawnTools = "";
+
+function showTools() {
+  const { tools, check, build } = state;
+  byId("hint").textContent = build
+    ? `Placing ${build.step} of ${build.of}: ${build.name}`
+    : "Drag to look around. Scroll to come closer. Click a thing to choose it.";
+  const now = JSON.stringify([tools, check]);
+  if (now === drawnTools) return;
+  drawnTools = now;
+  const focused = document.activeElement?.dataset?.key;
+  byId("tool-list").replaceChildren(...Object.entries(TOOLS).map(([name, label]) => {
+    const button = lightSwitch([], tools[name], label);
+    button.onclick = () => tell("/tools", { [name]: !tools[name] });
+    return make("li", {}, label, button);
+  }));
+  if (focused) byId("tool-list").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+  byId("checked").hidden = !check;
+  byId("problems").replaceChildren();
+  if (!check) return;
+  byId("checked").textContent = check.count
+    ? `${check.count} ${check.count === 1 ? "problem" : "problems"} in ${check.things} things`
+    : `Everything sits right (${check.things} things).`;
+  byId("problems").append(...check.problems.map(({ name, copy, what, other, mm }) =>
+    make("li", {}, `${capital(name)} ${copy} ${TROUBLE[what] ?? what}${other ? ` ${other}` : ""}, ${Math.round(mm)} mm`)));
+}
+byId("check").onclick = () => tell("/check");
+byId("replay").onclick = () => tell("/replay");
 
 // --- Gallery ---
 
@@ -530,6 +579,7 @@ function showState() {
   byId("origin").textContent = originOf(wallpaper) || wallpaper.description;
   byId("favourite").setAttribute("aria-pressed", wallpaper.favourite);
   showThings();
+  showTools();
 }
 
 let lost = false;
@@ -549,5 +599,6 @@ events.onerror = () => {
   notice("Terrarium has stopped", "Open it again to go on.");
 };
 document.addEventListener("visibilitychange", watch);
+tell("/tools", { editing: false }); // This page always starts in View mode.
 watch();
 stir();

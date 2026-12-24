@@ -1,7 +1,6 @@
 //! The camera. It turns around the scene, following the mouse or the live view.
 
 use bevy::{
-    anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, taa::TemporalAntiAliasing},
     camera::{Exposure, Hdr, ShadowLodOrigin},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -15,7 +14,9 @@ use bevy::{
     render::view::{ColorGrading, ColorGradingGlobal},
 };
 
-use crate::{materials::WaterMaterial, nature::Drawn, pace::Pace, scene, times::without, water::Pool};
+use crate::{
+    materials::WaterMaterial, nature::Drawn, pace::Pace, scene, times::without, upscale::Upscale, water::Pool,
+};
 
 /// Where the camera should be. It glides there rather than jumping.
 #[derive(Resource)]
@@ -103,6 +104,10 @@ impl Orbit {
     }
 }
 
+/// The camera that sees the scene. The editor adds others over it.
+#[derive(Component)]
+pub struct Eye;
+
 pub struct CameraPlugin;
 
 impl Plugin for CameraPlugin {
@@ -120,18 +125,19 @@ impl Plugin for CameraPlugin {
     }
 }
 
+/// Draws two thirds of each side, as FSR does for quality.
+const SMALLER: f32 = 1.5;
+
 fn spawn(mut commands: Commands) {
     let mut camera = commands.spawn((
-        Camera3d::default(),
+        (Eye, Camera3d::default()),
         Hdr,
         ShadowLodOrigin,
         Msaa::Off,
-        TemporalAntiAliasing::default(),
         // Lets water show what is behind it.
         ScreenSpaceTransmission::default(),
         Tonemapping::AcesFitted,
-        // Without it, soft gradients show as steps.
-        DebandDither::Enabled,
+        DebandDither::Disabled,
         Bloom { intensity: 0.06, ..Bloom::NATURAL },
         ScreenSpaceAmbientOcclusion {
             quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
@@ -143,9 +149,9 @@ fn spawn(mut commands: Commands) {
         // Only does something inside the water. Adding it there would stop the
         // picture while everything is prepared again.
         in_water(Vec3::ONE, 1.0),
-        // Smoothing over time softens fine detail a little; this brings it back.
-        ContrastAdaptiveSharpening { sharpening_strength: 0.45, ..default() },
     ));
+    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { SMALLER }, 0.5);
+    camera.insert((upscale.finer(), upscale));
     if without("ssao") {
         camera.remove::<ScreenSpaceAmbientOcclusion>();
     }
@@ -154,9 +160,6 @@ fn spawn(mut commands: Commands) {
     }
     if without("bloom") {
         camera.remove::<Bloom>();
-    }
-    if without("smoothing") {
-        camera.remove::<TemporalAntiAliasing>();
     }
 }
 
@@ -174,7 +177,7 @@ fn in_water(tint: Vec3, clear: f32) -> DistanceFog {
 
 /// Fills the view with water when the camera is in it.
 fn dive(
-    camera: Single<(&Transform, &mut DistanceFog), With<Camera3d>>,
+    camera: Single<(&Transform, &mut DistanceFog), With<Eye>>,
     pool: Res<Pool>,
     drawn: Res<Drawn>,
     waters: Res<Assets<WaterMaterial>>,
@@ -231,7 +234,7 @@ struct Now {
 fn glide(
     mut orbit: ResMut<Orbit>,
     mut pace: ResMut<Pace>,
-    camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Camera3d>>,
+    camera: Single<(&mut Transform, &mut Projection, &mut Exposure, &mut ColorGrading), With<Eye>>,
     time: Res<Time>,
     mut now: Local<Now>,
 ) {

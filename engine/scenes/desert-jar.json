@@ -25,12 +25,12 @@
     "cork": { "color": "#b98f62", "roughness": 0.95, "detail": { "color": "#7d5a38", "size": 0.09, "amount": 0.9, "bump": 0.5 } }
   },
   "objects": [
-    { "name": "table", "shape": { "type": "box", "size": [17.6, 0.5, 8.4] }, "position": [0, -0.32, -0.2], "material": "table" },
-    { "name": "table", "shape": { "type": "box", "size": [16.4, 1.5, 0.25] }, "position": [0, -1.32, 3.4], "material": "table" },
-    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.07, 3.4], "material": "table" },
-    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.07, -3.8], "material": "table" },
-    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.07, 3.4], "material": "table" },
-    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.07, -3.8], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [17.6, 0.5, 8.4] }, "position": [0, -0.52, -0.2], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [16.4, 1.5, 0.25] }, "position": [0, -1.52, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.27, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.27, -3.8], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.27, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.27, -3.8], "material": "table" },
     { "name": "plinth", "shape": { "type": "cylinder", "radius": 2.75, "height": 0.2 }, "position": [0, -0.17, 0], "material": "plinth" },
     { "name": "jar", "material": "glass",
       "shape": { "type": "lathe", "outline": [[0.0, -0.06], [2.2, -0.05], [2.42, 0.2], [2.45, 1.4], [2.4, 2.7], [1.95, 3.45], [1.4, 3.75], [1.38, 4.05]] } },

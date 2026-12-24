@@ -38,7 +38,7 @@
       <div id="notice" role="status" hidden><strong></strong><pre></pre></div>
     </div>
     <div class="under">
-      <p>Drag to look around. Scroll to come closer.</p>
+      <p id="hint">Drag to look around. Scroll to come closer. Click a thing to choose it.</p>
       <button type="button" id="reset" class="plain">Reset the view</button>
       <dl id="usage" aria-label="What the wallpaper uses of this computer"></dl>
     </div>
@@ -78,6 +78,17 @@
         <button type="button" id="show-all" class="plain" hidden>Show everything</button>
       </div>
       <div id="groups"></div>
+    </section>
+
+    <section id="tools">
+      <h2>Look closer</h2>
+      <ul id="tool-list"></ul>
+      <div class="buttons">
+        <button type="button" id="check">Check for problems</button>
+        <button type="button" id="replay">Replay the building</button>
+      </div>
+      <p id="checked" role="status" hidden></p>
+      <ol id="problems"></ol>
     </section>
   </aside>
 </div>
