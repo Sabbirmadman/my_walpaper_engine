@@ -10,7 +10,8 @@ with the fine parts painted on and cut out. Don't model leaflets one by one, and
 asks for them. This needs Blender on the computer. Without it, use the plants that are there (`find_assets`).
 
 Look first whether the plant is there already. In `scripts/plants.py`: tree fern, araucaria (monkey puzzle), feather palm, cycad, horsetails,
-low ferns and mossy dead logs. `scripts/nests.py` makes dinosaur nests.
+low ferns and mossy dead logs. In `scripts/tank_plants.py`: big tree fern with a thick, shaggy
+trunk, tall horsetails, fiddleheads, driftwood and a red fern. `scripts/nests.py` makes dinosaur nests.
 
 ## Making one
 
@@ -24,7 +25,7 @@ low ferns and mossy dead logs. `scripts/nests.py` makes dinosaur nests.
 | Script | What it is |
 |---|---|
 | `make_grove.py` | run this one |
-| `plants.py` | one function for each plant, returning its picture and its parts a, b, c |
+| `plants.py`, `tank_plants.py` | one function for each plant, returning its picture and its parts a, b, c |
 | `grove_kit.py` | shared tools: `Picture` (painting), `Part` (`tube`, `strip`, `build`), `save` |
 | `pond_kit.py` | noise, curves and colour helpers that they all need |
 
