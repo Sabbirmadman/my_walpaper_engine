@@ -111,7 +111,7 @@ struct Found {
     leapt: u32,
     /// Where each foot stood and the body was a moment ago, how far feet slid
     /// that carried it while it went that far, and how far while it stood.
-    trod: Vec<Option<Vec3>>,
+    trod: Vec<Option<[Vec3; 2]>>,
     was: Vec3,
     slid: f32,
     went: f32,
@@ -297,17 +297,18 @@ fn measure(
         {
             bad.push_str(&format!("trace {i} {:.0} s {at:.2} {}\n", found.seconds, roamer.plans()));
         }
-        if std::env::var("FEET_STEPS").is_ok_and(|one| one == i.to_string() || one == roamer.name)
+        if std::env::var("FEET_STEPS")
+            .is_ok_and(|one| one == "all" || one == i.to_string() || one == roamer.name)
             && roamer.gets_on() > 0.05
         {
             let feet: Vec<_> = legs
                 .planted()
                 .map(|(foot, pulled)| {
-                    foot.map_or("up".into(), |foot| format!("{:.3} {:.3} {pulled}", foot.x, foot.z))
+                    foot.map_or("up".into(), |[foot, _]| format!("{:.3} {:.3} {pulled}", foot.x, foot.z))
                 })
                 .collect();
             bad.push_str(&format!(
-                "step {:.2} s {at:.3} {} {feet:?} {}\n",
+                "step {i} {:.2} s {at:.3} {} {feet:?} {}\n",
                 found.seconds,
                 roamer.plans(),
                 legs.tell()
@@ -327,7 +328,7 @@ fn measure(
         let planted: Vec<_> = legs.planted().collect();
         for (now, before) in planted.iter().zip(&found.trod) {
             let (Some(now), Some(before)) = (now.0, before) else { continue };
-            let slid = (now - before).xz().length();
+            let slid = (now[0] - before[0]).reject_from_normalized(now[1]).length();
             if walks && roamer.gets_on() > 0.02 {
                 (found.slid, found.went) = (found.slid + slid, found.went + went);
             } else {
