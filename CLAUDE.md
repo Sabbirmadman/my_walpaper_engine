@@ -33,6 +33,17 @@ later, so it has to stay light.
 - Commit each finished, tested step on its own.
 - Real simulation instead of fakes, and nothing may stick through anything else.
   Then make it light without making it uglier.
+- Physics decides, the rest reacts. This is the standard for everything that
+  moves:
+  - Weight, forces, water and contact decide where a thing is and how it moves,
+    and how long that takes. No timers and no set paths. A position is only set
+    when something is first put in, or to free what is stuck.
+  - What is not rooted, built in or half buried is loose, with its real weight.
+  - What physics finds (landed, hit, fell over, in or out of water, at rest)
+    triggers the fitting animation, ragdoll, splash or sound. All of it goes
+    through one trigger system, not through checks of its own. Until that system
+    is in `engine/src`, don't add new ways to start animations.
+  - Plants keep their own system for bending. No simulated muscles.
 - Several sessions may work at once. Look at `git status` first, and leave
   changes you didn't make alone.
 - Models made by others need their licence in
