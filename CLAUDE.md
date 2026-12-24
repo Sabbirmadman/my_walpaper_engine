@@ -33,6 +33,9 @@ later, so it has to stay light.
 - Commit each finished, tested step on its own.
 - Real simulation instead of fakes, and nothing may stick through anything else.
   Then make it light without making it uglier.
+- Water is the exception: it may be drawn instead of simulated, to save
+  computing. It still drains, fills from its fountain and carries what floats.
+  Animals, stones and wood stay physics-based.
 - Physics decides, the rest reacts. This is the standard for everything that
   moves:
   - Weight, forces, water and contact decide where a thing is and how it moves,
