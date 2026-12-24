@@ -20,7 +20,8 @@
 //! `enter` puts someone small into the tank and shows what they see, and `leave`
 //! takes them out. `keys w a s d shift space c` names all keys that are held at
 //! the moment (none lets go of all), and `turn RIGHT DOWN` turns the head, in
-//! radians. `@inside true` and `@inside false` say when they are in or out.
+//! radians. `@inside true` and `@inside false` say when they are in or out, and
+//! `@inside nowhere` that no place is dry and open enough.
 //!
 //! Notes about the scene file go to standard error as `@scene NAME` or
 //! `@problem WHAT`, and what the app uses as `@usage {...}`.

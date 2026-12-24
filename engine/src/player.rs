@@ -20,7 +20,6 @@ use crate::{
     pace::Pace,
     physics::{ANIMAL, FIXED, LOOSE, Physics, WALL, filter, groups},
     soil::Soil,
-    sway,
     water::Pool,
 };
 
@@ -75,6 +74,10 @@ const LEGS: f32 = 5.0;
 const DRAG: f32 = 0.6;
 /// People weigh about as much as water, and with air in their lungs a bit less.
 const LIFT: f32 = 1.03;
+/// So many places are compared before someone is put in.
+const CHOICE: usize = 24;
+/// In so many directions they look around for the best view.
+const TURNS: usize = 16;
 
 /// How fast something this tall moves by nature.
 fn pace_of(tall: f32, gravity: f32) -> f32 {
@@ -161,8 +164,8 @@ impl Player {
         Quat::from_rotation_y(self.turn)
     }
 
-    /// Looks for a place to stand: dry, open, on the ground, and as near to
-    /// `near` as there is one.
+    /// Looks for a place to stand: dry, open, on the ground, and not far from
+    /// `near`. Also says which way to look there.
     fn find_place(
         &self,
         physics: &Physics,
@@ -170,10 +173,13 @@ impl Player {
         pool: &Pool,
         near: Vec3,
         middle: Vec3,
-    ) -> Option<Vec3> {
+    ) -> Option<(Vec3, f32)> {
         let (low, high) = match (physics.inside, soil) {
             (Some(inside), _) => (inside.low, inside.high),
-            (None, Some(soil)) => (soil.room().0, soil.room().1 + Vec3::Y * self.tall * 4.0),
+            (None, Some(soil)) => {
+                let (middle, size, _) = soil.room();
+                (middle - size / 2.0, middle + size / 2.0 + Vec3::Y * self.tall * 4.0)
+            }
             (None, None) => (middle - 5.0, middle + 5.0),
         };
         let edge = Vec3::new(1.0, 0.0, 1.0) * self.tall * 0.5;
@@ -186,20 +192,64 @@ impl Player {
             .collect();
         places.push(near);
         places.sort_by(|a, b| a.xz().distance(near.xz()).total_cmp(&b.xz().distance(near.xz())));
-        // First with an open view ahead, and otherwise anywhere.
-        [true, false].into_iter().find_map(|open| {
-            places.iter().find_map(|&place| {
-                let feet = self.stands_at(physics, soil, pool, place, high.y)?;
-                let eyes = feet + Vec3::Y * EYES * self.tall;
-                let ahead = (middle - feet).with_y(0.0).normalize_or(Vec3::NEG_Z);
-                let clear = physics.free_way(eyes, eyes + ahead * self.tall * 2.0, HALF * self.tall);
-                let leaves = (0..4).any(|i| {
-                    let ahead = ahead * self.tall * 0.6 * i as f32;
-                    sway::is_in(&physics.leaves, eyes + ahead, HALF * self.tall)
-                });
-                (!open || clear > 0.99 && !leaves).then_some(feet)
+        // Outside a round jar is the table that it stands on.
+        let round = soil.map(Soil::room).filter(|room| room.2);
+        let within = |at: Vec3| {
+            let low = at.cmpge(low.with_y(f32::MIN)).all() && at.cmple(high.with_y(f32::MAX)).all();
+            low && round.is_none_or(|(middle, size, _)| {
+                at.xz().distance(middle.xz()) < size.x.min(size.z) / 2.0 - edge.x
             })
-        })
+        };
+        // A few near ones that are apart from each other, and of these the one
+        // with the best view, even if it is a bit further away.
+        let mut found: Vec<Vec3> = Vec::new();
+        for place in places {
+            let apart = |feet: &Vec3| feet.xz().distance(place.xz()) > self.tall;
+            if within(place) && found.iter().all(apart) {
+                found.extend(self.stands_at(physics, soil, pool, place, high.y));
+            }
+            if found.len() == CHOICE {
+                break;
+            }
+        }
+        let rated = found.into_iter().map(|feet| {
+            let (turn, view) = self.best_view(physics, feet, middle, &within);
+            (feet, turn, view - feet.xz().distance(near.xz()) / (12.0 * self.tall))
+        });
+        rated.max_by(|a, b| a.2.total_cmp(&b.2)).map(|(feet, turn, _)| (feet, turn))
+    }
+
+    /// Which way to look from there, and how much there is to see, from 0 to about 1.
+    fn best_view(
+        &self,
+        physics: &Physics,
+        feet: Vec3,
+        middle: Vec3,
+        within: &impl Fn(Vec3) -> bool,
+    ) -> (f32, f32) {
+        let eyes = feet + Vec3::Y * EYES * self.tall;
+        let far = self.tall * 6.0;
+        let seen = |turn: f32, up: f32| {
+            let way = Quat::from_euler(EulerRot::YXZ, turn, up, 0.0) * Vec3::NEG_Z * far;
+            let free = physics.free_way(eyes, eyes + way, 0.02 * self.tall);
+            // Leaves are nothing solid, but they are in the way of the eyes.
+            let leaf = (1..=20).map(|i| i as f32 / 20.0).find(|&part| physics.leaves.any(eyes + way * part));
+            let free = free.min(leaf.unwrap_or(1.0));
+            // Beyond the glass is only the room.
+            if within(eyes + way * free) { free } else { 0.2 }
+        };
+        let turn = |i: usize| i as f32 / TURNS as f32 * std::f32::consts::TAU;
+        let all: [f32; TURNS] = std::array::from_fn(|i| {
+            [0.05, -0.15, -0.4].map(|up| seen(turn(i), up)).iter().sum::<f32>() / 3.0
+        });
+        let to_middle = (middle - feet).with_y(0.0).normalize_or(Vec3::NEG_Z);
+        let views = (0..TURNS).map(|i| {
+            let (left, right) = (all[(i + 1) % TURNS], all[(i + TURNS - 1) % TURNS]);
+            let ahead = Quat::from_rotation_y(turn(i)) * Vec3::NEG_Z;
+            let view = 0.5 * all[i] + 0.25 * (left + right);
+            (turn(i), view + 0.15 * ahead.dot(to_middle))
+        });
+        views.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default()
     }
 
     /// Where the feet are if they can stand at this place.
@@ -432,6 +482,20 @@ impl Player {
     pub fn stay_above(&mut self, physics: &mut Physics, soil: Option<&Soil>) {
         let Some(own) = self.body else { return };
         physics.keep_in(own.handle, Vec3::new(HALF, 0.0, HALF) * self.tall);
+        // Only straight panes are known there. A round jar and a tank without
+        // glass end where their ground does.
+        if let (None, Some(soil)) = (physics.inside, soil) {
+            let (middle, size, round) = soil.room();
+            let edge = size / 2.0 - Vec3::new(1.0, 0.0, 1.0) * HALF * self.tall;
+            let body = physics.body_mut(own.handle);
+            let off = (body.translation() - middle).with_y(0.0);
+            let kept = if round { off.clamp_length_max(edge.x.min(edge.z)) } else { off.clamp(-edge, edge) };
+            if let Some(back) = (kept - off).try_normalize() {
+                body.set_translation(body.translation() + kept - off, true);
+                let speed = body.linvel();
+                body.set_linvel(speed - back * speed.dot(back).min(0.0), true);
+            }
+        }
         let at = physics.body(own.handle).translation();
         let (middle, _) = self.sizes(own.up);
         let floor = soil
@@ -473,14 +537,13 @@ fn see(
     if player.body.is_none() {
         let (camera, middle) = orbit.stands();
         let near = player.last.unwrap_or(camera);
-        let Some(feet) = player.find_place(&physics, soil.as_deref(), &pool, near, middle) else {
-            eprintln!("@problem There is no dry, open place in this tank to stand on.");
+        let Some((feet, view)) = player.find_place(&physics, soil.as_deref(), &pool, near, middle) else {
+            eprintln!("@inside nowhere");
             player.leave();
             return;
         };
         if player.last.is_none() {
-            let ahead = middle - feet;
-            (player.turn, player.tilt) = ((-ahead.x).atan2(-ahead.z), 0.0);
+            (player.turn, player.tilt) = (view, -0.08);
         }
         player.put_in(&mut physics, feet);
         eprintln!("@inside true");
@@ -536,9 +599,13 @@ mod tests {
 
     /// Flat ground, and someone who stands on it.
     fn flat() -> (Physics, Soil, Player) {
+        ground([12.0, 8.0], false)
+    }
+
+    fn ground(size: [f32; 2], round: bool) -> (Physics, Soil, Player) {
         let terrain = Terrain {
-            size: [12.0, 8.0],
-            round: false,
+            size,
+            round,
             height: 0.5,
             hills: vec![],
             streams: vec![],
@@ -578,6 +645,26 @@ mod tests {
         let feet = wait(&mut player, &mut physics, &soil, 3.0);
         assert!(feet.xz().length() < 0.01, "{feet}");
         assert!((feet.y - soil.height(0.0, 0.0)).abs() < 0.03, "{feet}");
+    }
+
+    #[test]
+    fn they_start_inside_a_round_jar() {
+        let (physics, soil, player) = ground([8.0, 8.0], true);
+        let outside = Vec3::new(3.9, 3.0, 3.9);
+        let found = player.find_place(&physics, Some(&soil), &Pool::default(), outside, Vec3::ZERO);
+        let (feet, _) = found.unwrap();
+        assert!(feet.xz().length() < 4.0, "{feet}");
+        assert!((feet.y - soil.height(feet.x, feet.z)).abs() < 0.05, "{feet}");
+    }
+
+    #[test]
+    fn they_stay_inside_a_round_jar() {
+        let (mut physics, soil, mut player) = ground([8.0, 8.0], true);
+        player.look(0.7, 0.0);
+        player.wish = Wish::of("w shift");
+        let feet = wait(&mut player, &mut physics, &soil, 6.0);
+        assert!((3.5..4.0).contains(&feet.xz().length()), "{feet}");
+        assert!((feet.y - soil.height(feet.x, feet.z)).abs() < 0.05, "{feet}");
     }
 
     #[test]

@@ -282,7 +282,12 @@ What to do first:
 While someone walks in the tank, there are at least 60 pictures a second (`pace.rs`),
 whatever was chosen for watching, because the view has to follow the hand. In the
 forest it kept 59. From turning the head to the picture that shows it, about 70 ms
-pass before the page gets it.
+pass before the page gets it. On the page itself it is about 105 ms (86 to 130), which is
+more than a hand forgives; the engine's own window would save the way there.
+
+Going in looks for the place with the best view. Looking 96 ways from each of the
+60 nearest places held the picture up for 0.2 to 0.9 s. Now 24 places that are
+apart from each other are compared, 48 ways each, and it takes about 0.1 s.
 
 ### What the live view costs on top
 
