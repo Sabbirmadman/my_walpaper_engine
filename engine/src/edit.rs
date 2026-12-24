@@ -35,7 +35,7 @@ use bevy::{
 
 use crate::{
     camera::Eye,
-    check::{Checks, Drawn, Kind, Known, Tag},
+    check::{Checks, Drawn, Kind, Known, Tag, Trouble},
     hud::{self, Paint},
     library::Part,
     materials::SurfaceMaterial,
@@ -362,7 +362,7 @@ fn choose(
         .filter(|(_, tag)| tag.kind != Kind::Glass)
         .filter_map(|(entity, tag)| {
             let far = drawn.hit(entity, ray.origin, *ray.direction, &mut known)?;
-            (far < ground).then_some((far, (tag.object, tag.copy)))
+            (far < ground).then_some((far, tag.key()))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
     editor.chosen = nearest.map(|(_, thing)| thing).filter(|&thing| editor.chosen != Some(thing));
@@ -395,7 +395,7 @@ fn line(
     mut made: Local<HashMap<(u32, usize, AssetId<Image>), Handle<Stencil>>>,
 ) {
     let wrong: BTreeSet<_> = if checks.grid && editor.steps.is_empty() {
-        checks.wrong().map(|(tag, _)| (tag.object, tag.copy)).collect()
+        checks.wrong().map(|(tag, _)| tag.key()).collect()
     } else {
         BTreeSet::new()
     };
@@ -404,7 +404,7 @@ fn line(
         made.clear();
     }
     for (entity, tag, lined) in &mut tags {
-        let thing = (tag.object, tag.copy);
+        let thing = tag.key();
         let placing = editor.steps.front().is_some_and(|step| step.object == tag.object);
         let color = if !open || editor.is_waiting(tag) {
             None
@@ -632,13 +632,13 @@ fn write(
             } else {
                 step.name.clone()
             };
-            let lines = [(name, TEXT), (place_of(at), QUIET)];
-            draw_label(paint, &sight, top, &lines, CHOSEN, &mut taken, unit);
+            let lines = vec![(name, TEXT), (place_of(at), QUIET)];
+            draw_label(paint, sight.spot(top), lines, &mut taken, unit);
         }
         return;
     }
 
-    let chosen = tags.iter().find(|(_, tag, _)| editor.chosen == Some((tag.object, tag.copy)));
+    let chosen = tags.iter().find(|(_, tag, _)| editor.chosen == Some(tag.key()));
     if let Some((entity, tag, place)) = chosen {
         let at = place.translation();
         let (low, high) = bounds(entity).unwrap_or((at, at));
@@ -648,26 +648,44 @@ fn write(
         lines.push((format!("{:.0} x {:.0} x {:.0} mm", mm.x, mm.y, mm.z), QUIET));
         let troubles: Vec<_> = checks
             .wrong()
-            .filter(|(wrong, _)| (wrong.object, wrong.copy) == (tag.object, tag.copy))
+            .filter(|(wrong, _)| wrong.key() == tag.key() && checks.knows(tag.kind))
             .map(|(_, trouble)| (trouble.short(), BAD))
             .collect();
-        if troubles.is_empty() && checks.is_ready() {
+        if troubles.is_empty() && checks.knows(tag.kind) {
             lines.push(("nothing wrong with it".into(), DONE));
         }
         lines.extend(troubles);
-        draw_label(paint, &sight, ((low + high) / 2.0).with_y(high.y), &lines, CHOSEN, &mut taken, unit);
+        draw_label(paint, sight.spot(((low + high) / 2.0).with_y(high.y)), lines, &mut taken, unit);
     }
     if !checks.grid {
         return;
     }
     draw_problems(paint, &checks, unit);
-    for (_, trouble) in checks.wrong().take(LISTED) {
-        let lines = [(format!("{} {}", trouble.name, trouble.copy), TEXT), (trouble.short(), BAD)];
-        draw_label(paint, &sight, trouble.at.into(), &lines, BAD, &mut taken, unit);
+    let mut listed: Vec<(&Tag, Vec<&Trouble>)> = Vec::new();
+    for (tag, trouble) in checks.wrong() {
+        if let Some((_, all)) = listed.iter_mut().find(|(other, _)| other.key() == tag.key()) {
+            all.push(trouble);
+        } else if listed.len() < LISTED {
+            listed.push((tag, vec![trouble]));
+        }
     }
+    let labels: Vec<_> = listed
+        .iter()
+        .filter_map(|(wrong, troubles)| {
+            // Animals have gone on since they were looked at.
+            let place = tags.iter().find(|(_, tag, _)| tag.key() == wrong.key());
+            let at = place.map_or(troubles[0].at.into(), |(_, _, place)| troubles[0].place(place));
+            let mut lines = vec![(format!("{} {}", wrong.name, wrong.copy), TEXT)];
+            lines.extend(troubles.iter().map(|trouble| (trouble.short(), BAD)));
+            Label::new(paint, sight.spot(at)?, lines, BAD, &mut taken, unit)
+        })
+        .collect();
+    // No line goes over the letters of another one.
+    labels.iter().for_each(|label| label.point(paint, unit));
+    labels.iter().for_each(|label| label.write(paint, unit));
 }
 
-/// How many of the worst problems have their name beside them.
+/// How many of the worst things have their name beside them.
 const LISTED: usize = 8;
 
 fn place_of(at: Vec3) -> String {
@@ -777,50 +795,86 @@ fn sweep(paint: &mut Paint, sight: &Sight, soil: &Soil, part: f32, unit: f32) {
 }
 
 /// A name beside a thing, moved up where another one is in the way.
+struct Label {
+    /// What it belongs to, in the picture.
+    spot: Vec2,
+    low: Vec2,
+    size: Vec2,
+    lines: Vec<(String, Color)>,
+    color: Color,
+}
+
+impl Label {
+    /// `None` if there is nothing to say.
+    fn new(
+        paint: &Paint,
+        spot: Vec2,
+        lines: Vec<(String, Color)>,
+        color: Color,
+        taken: &mut Vec<Rect>,
+        unit: f32,
+    ) -> Option<Self> {
+        let widest = lines.iter().map(|(text, _)| paint.width(text, LETTER * unit)).reduce(f32::max)?;
+        let size = Vec2::new(widest + 26.0 * unit, (ROW * lines.len() as f32 + 12.0) * unit);
+        // The lists have the right side of the picture.
+        let last = Vec2::new(paint.size.x - LIST * unit, paint.size.y) - size - 8.0 * unit;
+        let mut low =
+            (spot + Vec2::new(26.0, -30.0) * unit - Vec2::Y * size.y).clamp(Vec2::splat(8.0 * unit), last);
+        for _ in 0..12 {
+            let mine = Rect::from_corners(low, low + size);
+            let Some(other) = taken.iter().find(|other| !other.intersect(mine).is_empty()) else { break };
+            low.y = other.min.y - size.y - 6.0 * unit;
+            if low.y < 8.0 * unit {
+                low = Vec2::new((other.max.x + 8.0 * unit).min(last.x), spot.y.min(last.y));
+            }
+        }
+        taken.push(Rect::from_corners(low, low + size));
+        Some(Self { spot, low, size, lines, color })
+    }
+
+    /// Draws the line from the thing.
+    fn point(&self, paint: &mut Paint, unit: f32) {
+        let near = self.spot.clamp(self.low, self.low + self.size);
+        paint.line(self.spot, near, 2.0 * unit, self.color);
+        paint.dot(self.spot, 4.5 * unit, self.color);
+    }
+
+    fn write(&self, paint: &mut Paint, unit: f32) {
+        let Self { low, size, .. } = *self;
+        paint.panel(low, size, PANEL);
+        paint.shape(
+            &[
+                low + Vec2::new(0.0, 7.0) * unit,
+                low + Vec2::new(4.0, 7.0) * unit,
+                low + Vec2::new(4.0 * unit, size.y - 7.0 * unit),
+                low + Vec2::new(0.0, size.y - 7.0 * unit),
+            ],
+            self.color,
+        );
+        for (i, (text, color)) in self.lines.iter().enumerate() {
+            let at = low + Vec2::new(14.0, 6.0 + ROW * (i as f32 + 0.5)) * unit;
+            paint.text(at, text, LETTER * unit, *color);
+        }
+    }
+}
+
+/// The name of what is chosen or being placed.
 fn draw_label(
     paint: &mut Paint,
-    sight: &Sight,
-    at: Vec3,
-    lines: &[(String, Color)],
-    color: Color,
+    spot: Option<Vec2>,
+    lines: Vec<(String, Color)>,
     taken: &mut Vec<Rect>,
     unit: f32,
 ) {
-    let Some(spot) = sight.spot(at) else { return };
-    let (letter, row) = (18.0 * unit, 24.0 * unit);
-    let wide = lines.iter().map(|(text, _)| paint.width(text, letter)).fold(0.0, f32::max) + 26.0 * unit;
-    let size = Vec2::new(wide, row * lines.len() as f32 + 12.0 * unit);
-    // The lists have the right side of the picture.
-    let last = Vec2::new(paint.size.x - LIST * unit, paint.size.y) - size - 8.0 * unit;
-    let mut low =
-        (spot + Vec2::new(26.0, -30.0) * unit - Vec2::Y * size.y).clamp(Vec2::splat(8.0 * unit), last);
-    for _ in 0..12 {
-        let mine = Rect::from_corners(low, low + size);
-        let Some(other) = taken.iter().find(|other| !other.intersect(mine).is_empty()) else { break };
-        low.y = other.min.y - size.y - 6.0 * unit;
-        if low.y < 8.0 * unit {
-            low = Vec2::new((other.max.x + 8.0 * unit).min(last.x), spot.y.min(last.y));
-        }
-    }
-    taken.push(Rect::from_corners(low, low + size));
-    let near = spot.clamp(low, low + size);
-    paint.line(spot, near, 2.0 * unit, color);
-    paint.dot(spot, 4.5 * unit, color);
-    paint.panel(low, size, PANEL);
-    paint.shape(
-        &[
-            low + Vec2::new(0.0, 7.0) * unit,
-            low + Vec2::new(4.0, 7.0) * unit,
-            low + Vec2::new(4.0 * unit, size.y - 7.0 * unit),
-            low + Vec2::new(0.0, size.y - 7.0 * unit),
-        ],
-        color,
-    );
-    for (i, (text, color)) in lines.iter().enumerate() {
-        let at = low + Vec2::new(14.0 * unit, 6.0 * unit + row * (i as f32 + 0.5));
-        paint.text(at, text, letter, *color);
+    if let Some(label) = spot.and_then(|spot| Label::new(paint, spot, lines, CHOSEN, taken, unit)) {
+        label.point(paint, unit);
+        label.write(paint, unit);
     }
 }
+
+/// Size of the letters of names, and how high each of their lines is.
+const LETTER: f32 = 18.0;
+const ROW: f32 = 24.0;
 
 /// How wide the lists at the right are, with their margin.
 const LIST: f32 = 400.0;
