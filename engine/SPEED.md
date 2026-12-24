@@ -139,6 +139,28 @@ difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
 it and without the ants, and that much from one run to the next. All animals
 together think for 0.1 ms.
 
+What life, ways and following cost together, on the M5 at 1920x1080, against
+af2f51a, which had none of them. Times are the processor's, in ms for a picture
+while someone only looks:
+
+| | Forest, before | Forest, now | Valley, before | Valley, now |
+|---|---|---|---|---|
+| Pictures a second | 24 | 24 | 20 to 21 | 19 to 22 |
+| Of one core | 78 % | 77 % | 119 % | 117 % |
+| Animals, with the ways they look for | 0.10 | 0.19 | 0.03 | 0.14 |
+| Life | none | under 0.005 | none | nothing lives there yet |
+| Following an animal in the open | none | 0.04 | none | 0.02 |
+| Following an ant among stones | none | 0.27 | none | not measured |
+
+- The search for a way itself is 0.5 to 1.2 ms of work a second in the forest.
+- Following cost 0.72 ms with an ant while something hid it: the camera tried up
+  to 36 directions in every picture. Now it does that four times a second.
+- **The valley doesn't reach 24 pictures a second on the M5,** with or without
+  these three. There, `Relief::measure` keeps the main thread busy for three
+  quarters of the time. Flowing water pushes sea pebbles and a sea stone along by
+  a few millimetres a second without end, and each one that has moved 1.2 cm has
+  the ground around it measured again. Not solved yet.
+
 ### How long a change takes
 
 In the forest, in seconds, with other tanks open. Before all this, each of them

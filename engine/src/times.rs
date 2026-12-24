@@ -43,6 +43,19 @@ pub fn part<T>(name: &'static str, work: impl FnOnce() -> T) -> T {
     made
 }
 
+/// Measures the rest of a system that has many ways out, if someone asked for
+/// times: until what this gives is dropped.
+pub fn rest_of(name: &'static str) -> Option<impl Drop> {
+    struct Rest(&'static str, Instant);
+    impl Drop for Rest {
+        fn drop(&mut self) {
+            *PARTS.lock().unwrap_or_else(PoisonError::into_inner).entry(self.0).or_default() +=
+                self.1.elapsed().as_secs_f32() * 1000.0;
+        }
+    }
+    wanted().then(|| Rest(name, Instant::now()))
+}
+
 /// Adds the time since the last stage ended to the one that ends here.
 fn stage_ends(name: &'static str) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -105,7 +118,7 @@ fn stop(started: Res<Started>, mut sum: Local<(f32, u32)>, time: Res<Time<Real>>
         *last = time.elapsed();
         let parts = std::mem::take(&mut *PARTS.lock().unwrap_or_else(PoisonError::into_inner));
         let parts: Vec<_> =
-            parts.iter().map(|(name, all)| format!("{name} {:.1}", all / sum.1 as f32)).collect();
+            parts.iter().map(|(name, all)| format!("{name} {:.2}", all / sum.1 as f32)).collect();
         eprintln!("@time own part {:.1} ms: {}", sum.0 / sum.1 as f32, parts.join(", "));
         *sum = (0.0, 0);
     }

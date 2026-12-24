@@ -50,6 +50,8 @@ const FILLS: f32 = 0.34;
 pub const SLACK: f32 = 0.03;
 /// The view is free if this part of the way to the camera is.
 const FREE: f32 = 0.98;
+/// Seconds between two searches for a better view, which take many questions.
+const LOOKS: f32 = 0.25;
 /// Half as wide as the free way the camera needs.
 const CAMERA: f32 = 0.07;
 
@@ -121,7 +123,9 @@ fn along(
     animals: Animals,
     time: Res<Time>,
     mut before: Local<Option<(usize, usize)>>,
+    mut waited: Local<f32>,
 ) {
+    let _timed = crate::times::rest_of("following");
     let found = follow.thing.and_then(|thing| Some((thing, animals.find(thing)?)));
     let Some((thing, (at, long))) = found else {
         // Let go, eaten, or in another scene.
@@ -133,6 +137,7 @@ fn along(
     };
     if *before != Some(thing) {
         *before = Some(thing);
+        *waited = LOOKS;
         let high = 2.0 * (orbit.fov().to_radians() / 2.0).tan();
         orbit.approach((long / (FILLS * high)).clamp(0.6, 5.0));
     } else if !orbit.is_along() {
@@ -147,8 +152,12 @@ fn along(
     let far = orbit.distance();
     let room = |off: Vec2| physics.free_way(at, at + orbit.way(off) * far, CAMERA);
     let mut best = (Vec2::ZERO, room(Vec2::ZERO));
-    if best.1 < FREE {
-        let kept = orbit.off();
+    let kept = orbit.off();
+    *waited += time.delta_secs();
+    if best.1 < FREE && *waited < LOOKS {
+        best = (kept, room(kept));
+    } else if best.1 < FREE {
+        *waited = 0.0;
         let steps =
             (0..4).flat_map(|up| (-4..=4).map(move |side| Vec2::new(side as f32 * 0.35, up as f32 * 0.3)));
         let mut others: Vec<_> = steps.collect();
