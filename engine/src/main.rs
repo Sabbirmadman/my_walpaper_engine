@@ -38,6 +38,7 @@ mod soil;
 mod solids;
 mod tide;
 mod times;
+mod touch;
 mod upscale;
 mod usage;
 mod water;
@@ -152,7 +153,7 @@ fn main() -> AppExit {
     if !inspect {
         app.add_plugins((mips::MipsPlugin, edit::EditPlugin));
     }
-    app.add_plugins(upscale::UpscalePlugin);
+    app.add_plugins((touch::TouchPlugin, upscale::UpscalePlugin));
     if preview {
         app.add_plugins(preview::PreviewPlugin { measure });
     }

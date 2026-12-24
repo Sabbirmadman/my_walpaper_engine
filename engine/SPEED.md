@@ -47,6 +47,11 @@ card named in the file; on another one, compare before and after instead.
   adding a model, try scaling, turning or sinking one that is there.
 - **Use no more detail than can be seen.** `library.rs` picks the simplest
   version of a model that looks the same at its distance.
+- **Choose one lamp by chance instead of asking all.** `touch.rs` looks for
+  contact shadows for one lamp at each point, stronger ones more often, and the
+  pictures put together by `upscale.rs` add up to all of them. So more lamps don't
+  cost more there. It changes Bevy's own shader, so look at it again after a new
+  version of Bevy: it says `ERROR` when it no longer fits.
 - **Move heavy work to the graphics card,** and keep the processor for the
   animals and the physics.
 
@@ -73,9 +78,33 @@ Compare only within a row, because other tanks were open too.
 |---|---|---|
 | Smaller shadow maps, lamps taking turns, simpler models | 20.3 | 17.2 |
 | Two thirds of each side, scaled up | 29.4 | 21.4 |
+| Contact shadows for one lamp instead of three | 11.9 | 11.6 |
+| The same at 3840x2160, only drawing solid things | 14.4 | 12.5 |
 
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
+
+### Tried, and no help
+
+All in the forest on the Radeon, so a Mac may still answer differently.
+
+- **Reading the depth less often** in each step of the contact shadows, once
+  instead of five times: no difference. The number of steps is what costs.
+- **8 steps instead of 16** now saves only 0.4 ms at 3840x2160, so it stays 16.
+- **Letting neighbouring points look for different lamps inside Bevy's loops:** no
+  difference. The card works on points in groups, and does every lamp that any
+  of them needs. That is why the search comes after the loops.
+- **Leaving out shadow lookups for lamps behind a surface,** also for the back of
+  leaves: no difference.
+- **A ground that leaves out what moss covers,** and patterns that hardly show: no
+  difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+
+### Measuring something small
+
+Other open tanks disturb a time by more than most changes save. What worked: put
+both ways into one program, switch every two seconds while it runs, compare each
+time only with the ones right before and after it, count only the fastest quarter
+of the pictures, and draw at 3840x2160, where shaders weigh more.
 
 ## What is hidden
 
@@ -102,16 +131,13 @@ runs.
 
 Measured parts say what is worth doing, so measure before starting one.
 
-1. Make the contact shadows and the ground shader cheaper. Drawing solid things
-   is the largest part of the forest, and contact shadows are the largest part
-   on a Mac.
-2. Take work off the processor: physics, and the number of drawing steps.
-3. Join models into new ones, such as two or three rocks into one boulder. A
+1. Take work off the processor: physics, and the number of drawing steps.
+2. Join models into new ones, such as two or three rocks into one boulder. A
    scene can already put them into each other; joining them once when the scene
    loads, without the faces hidden inside, would save those faces.
-4. Bake what never changes: the light of fixed lamps on fixed things. It saves
+3. Bake what never changes: the light of fixed lamps on fixed things. It saves
    part of the shadow work and of the lamps in the shaders. Animals, moving
    plants and water would still need live light, and a scene would take longer to
    load, or need more memory.
-5. Make pictures in between (frame generation), once 24 a second is not the limit
+4. Make pictures in between (frame generation), once 24 a second is not the limit
    any more.
