@@ -34,13 +34,33 @@ card named in the file; on another one, compare before and after instead.
   few as the scene needs.
 - **Leave alone what did not change.** When only animals of the scene file did,
   `world/animals.rs` takes those out or puts them in, and the tank stays. In the
-  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s. The sky
+  forest, no picture came for 12 s before, and now for 0.1 to 0.3 s. Water
+  that is switched off or on runs out or in (`world/filling.rs`), and nothing else
+  is touched: 0.2 to 0.6 s without a picture at most. The sky
   stays as well when the next scene has the same one. It took 4 s, and is
   painted by all cores now.
 - **Never let the picture wait.** `world.rs` works out a changed scene in a thread
   of its own, while the old one goes on, and puts it up in one go. In the forest
-  no picture comes for about 1 s, instead of 12, mostly until the new things have
+  no picture comes for about 0.5 s, instead of 12, mostly until the new things have
   reached the card. Both are in memory for that time.
+- **Make a thing once and use it again.** `world/shelf.rs` keeps model files,
+  materials and worked-out shapes over a change of the scene, so the card has
+  them already. A model file that was written to is read again, and what two
+  scenes in a row don't use is let go. All animals of a kind share their
+  materials; how wet each one is goes along as a number of its own (`MeshTag`), so
+  they are still drawn together. The forest went from 722 to 125 kinds of mesh and
+  material, and from 115 to 38 materials, with the same 728,000 triangles.
+- **Keep what took long on disk.** `stages.rs` puts the painted sky, the ground,
+  where stones came to rest, where plants stand and the distances for the card
+  into the folder `cache`. Each is found by what it was made from, so a plant
+  moves no stone, and a lamp works out nothing. When the code behind a stage
+  changes, it is made again by itself. The folder stays under 2 GB, oldest first.
+- **Give memory back.** `spare.rs` takes blocks of 64 KB and more straight from the
+  system, and `main.rs` asks the card's driver for small blocks (`MemoryUsage`).
+  Before, each changed plant in the forest left 65 to 100 MB behind on Windows. It
+  was no leak, what the program holds stays at about 340 MB. What was freed was
+  kept, in gaps too small to use again. Now 25 changes end at 1,180 MB, and the
+  last ones add 2 to 5 MB each. Before, 7 changes ended at 1,410.
 - **Do nothing for what is not there.** A dry tank has no water to work out.
 - **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
   each side, so less than half of the points, and puts several pictures together
@@ -105,6 +125,12 @@ Light and normal took turns every four seconds in one run. Next to its neighbour
 in time, light took 21 to 29 % less in all, and 28 to 36 % less for solid things.
 Shadows, water and animals cost the same in both.
 
+Light also lets simpler models take over at half the distance (`UNSEEN_IN_LIGHT`
+in `library.rs`), as it draws only a quarter of the points. The forest went from
+728,000 to 519,000 triangles and the dinosaur valley from 781,000 to 571,000. In the
+forest that was worth about 1.1 ms of 9 on its own (0.2 to 1.6), and it changes
+while running, with nothing loaded again. Up close it can hardly be seen.
+
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
 
@@ -112,6 +138,23 @@ Life in the forest (`life.rs`, with 10 ants and 2 snails more) showed no
 difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
 it and without the ants, and that much from one run to the next. All animals
 together think for 0.1 ms.
+
+### How long a change takes
+
+In the forest, in seconds, with other tanks open. Before all this, each of them
+took about 12 s, and the picture stood still for as long.
+
+| Change | There after | Longest without a picture |
+|---|---|---|
+| Animals more, fewer, none | at once | 0.2 |
+| Water off or on | at once, then it runs | 0.6 |
+| A lamp | 1.2 | not measured |
+| Plants as they were before | 1.0 | 0.5 to 0.7 |
+| Plants in new places | 3 | 0.5 |
+| Stones in new places | 7.4 | not measured |
+
+The first picture of the forest comes after 11 to 12 s the first time, and after 5
+to 6 s every other time. The desert jar takes 4.4 and 2.0 s.
 
 ### Tried, and no help
 
@@ -127,6 +170,10 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   leaves: no difference.
 - **A ground that leaves out what moss covers,** and patterns that hardly show: no
   difference. All that `surface.wesl` adds is 0.9 of 14 ms at 3840x2160.
+- **Leaving out the finest level of the surface pictures** in light quality: it
+  would free 89 of 130 MB in the forest, but the card's memory went from 802 to
+  797 MB and the time stayed the same. The pictures would also have to be read
+  again at each change.
 
 ### Smooth edges on what moves
 
@@ -186,10 +233,10 @@ runs.
 
 Measured parts say what is worth doing, so measure before starting one.
 
-1. Open a scene sooner. For the forest it takes 7 to 12 s before a changed one is
-   there, though the old one goes on meanwhile: settling 2.7, plants 2.7, hard
-   things 1.5, the rest 1.2. Without the settling, or with only what is near the
-   change, it would be much less.
+1. Work out only what is near a change. New places for stones still settle all of
+   them again, about 7 s in the forest, though the old tank goes on meanwhile.
+   Of the 1.0 s for what is known already, 0.8 go into making the bodies of the
+   hard things.
 2. Take work off the processor: physics, and the number of drawing steps.
 3. Join models into new ones, such as two or three rocks into one boulder. A
    scene can already put them into each other; joining them once when the scene

@@ -1,9 +1,12 @@
 //! Builds the 3D world from a scene file, and again whenever the file changes. If
-//! only its animals did, the rest of the tank stays as it is (`world/animals.rs`).
+//! only its animals or how much water there is did, the rest of the tank stays as
+//! it is (`world/animals.rs` and `world/filling.rs`).
 //! Otherwise a new one is worked out in a thread of its own, while the old one
 //! goes on, and takes its place in one go.
 
 mod animals;
+mod filling;
+pub mod shelf;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -18,7 +21,6 @@ use std::{
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::visibility::NoFrustumCulling,
     ecs::system::SystemState,
     image::ImageLoaderSettings,
     light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
@@ -32,6 +34,8 @@ use bevy::{
 };
 use half::f16;
 use rapier3d::prelude::RigidBodyHandle;
+
+use shelf::{Models, Shelf};
 
 use crate::{
     air::Air,
@@ -56,6 +60,7 @@ use crate::{
     shell::{Sheet, Shell, Spot},
     soil::Soil,
     solids::{self, Inside, Solids},
+    stages::{self, Key, Stage},
     tide::{Buffers, Tide},
     water::{Basin, Pool},
 };
@@ -124,7 +129,8 @@ impl Plugin for WorldPlugin {
             .insert_resource(GlobalAmbientLight::NONE)
             // Before everything else in a frame. A system that ran beside it would
             // still see the old scene, and add to what is just being removed.
-            .add_systems(PreUpdate, reload);
+            .add_systems(PreUpdate, reload)
+            .add_systems(PostUpdate, filling::follow);
     }
 }
 
@@ -163,13 +169,13 @@ fn reload(
     mut told: Told,
     old: Query<(), With<PartOfScene>>,
     opened: Option<Res<Opened>>,
-    pace: Option<ResMut<Pace>>,
+    (pace, models): (Option<ResMut<Pace>>, Option<Res<Models>>),
     time: Res<Time<Real>>,
     mut next_look: Local<f32>,
 ) {
     if time.elapsed_secs() >= *next_look || file.new {
         *next_look = time.elapsed_secs() + 0.2;
-        look(&mut commands, &mut file, &mut told);
+        look(&mut commands, &mut file, &mut told, models.as_deref());
     }
     let Some(making) = &file.making else { return };
     // The first has nothing to wait beside.
@@ -188,7 +194,7 @@ fn reload(
     if let Some(sky) = sky {
         file.sky = sky;
     }
-    commands.queue(move |world: &mut World| put_up(world, built));
+    commands.queue(move |world: &mut World| put_up(world, built, new));
     if let Some(opened) = opened {
         opened.0.store(true, Ordering::Relaxed);
     }
@@ -197,7 +203,7 @@ fn reload(
 }
 
 /// Looks whether the file has changed, and starts to work out what it says now.
-fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told) {
+fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told, models: Option<&Models>) {
     let changed = std::fs::metadata(&file.path).and_then(|data| data.modified()).ok();
     if changed.is_some() && changed == file.changed {
         return;
@@ -217,8 +223,13 @@ fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told) {
     // Whatever was being worked out is out of date.
     let new = new || file.making.take().is_some_and(|making| making.new);
     if let Some(before) = file.shown.take_if(|before| animals::only(before, &scene)) {
-        let after = scene.clone();
-        commands.queue(move |world: &mut World| animals::change(world, &before, &after));
+        let after = solids::fitted(&scene);
+        commands.queue(move |world: &mut World| {
+            if filling::differs(&solids::fitted(&before), &after) {
+                filling::change(world, &after);
+            }
+            animals::change(world, &before, &after);
+        });
         told.tell(&scene, new);
         file.shown = Some(scene);
         return;
@@ -226,8 +237,9 @@ fn look(commands: &mut Commands, file: &mut SceneFile, told: &mut Told) {
     // It takes longer than anything else.
     let sky = Some(format!("{:?}", scene.sky)).filter(|sky| *sky != file.sky);
     let stop = Arc::new(AtomicBool::new(false));
+    let models = models.cloned().unwrap_or_default();
     let (whole, with_sky, stopped) = (solids::fitted(&scene), sky.is_some(), stop.clone());
-    let thread = Some(std::thread::spawn(move || work_out(whole, with_sky, &stopped)));
+    let thread = Some(std::thread::spawn(move || work_out(whole, with_sky, models, &stopped)));
     file.making = Some(Making { scene, sky, new, stop, thread });
 }
 
@@ -247,39 +259,49 @@ struct Builder<'a> {
     pool: Pool,
     /// What there is to put into the open scene.
     steps: Vec<Step>,
+    /// How far each floating plant can drift, in the order in which they are put
+    /// in, and those that are still known from the last time.
+    drifts: Vec<f32>,
+    known_drifts: std::vec::IntoIter<f32>,
 }
 
-/// What is known about the model files that were read.
-#[derive(Resource, Default)]
-struct Models {
-    /// The pieces in each file.
-    pieces: BTreeMap<String, BTreeMap<String, Piece>>,
-    /// The shape of each piece in each file.
-    contours: BTreeMap<String, BTreeMap<String, Arc<Contour>>>,
+/// Where all copies of some objects are, as it is kept: which piece of a model
+/// or which version each is, and the bits of its place.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Settled {
+    places: Vec<Vec<(Option<String>, Option<u32>, [u32; 10])>>,
+    /// Where the loose ones came to rest.
+    rest: Vec<[u32; 7]>,
+    drifts: Vec<u32>,
 }
 
 /// Puts something into the open scene, which only the engine's own thread can.
 type Step = Box<dyn FnOnce(&mut Commands, &mut Store, &mut Looks) + Send + Sync>;
 
-/// The materials of a scene, each made once.
+/// The materials of a scene.
 struct Looks<'a> {
     scene: &'a Scene,
     look: SceneLook,
-    /// By name, and whether the picture follows the shape's grain.
-    solids: HashMap<(String, bool), Handle<SurfaceMaterial>>,
-    clears: HashMap<String, Handle<GlassMaterial>>,
+    shelf: Shelf,
     drawn: Drawn,
 }
 
+fn look_of(scene: &Scene) -> SceneLook {
+    let tank = Inside::of(scene).map(|Inside { low, high }| ((low + high) / 2.0, (high - low) / 2.0));
+    let mut look = SceneLook::new(first_water(scene));
+    look.tank = tank;
+    look
+}
+
 impl<'a> Looks<'a> {
-    fn new(scene: &'a Scene) -> Self {
-        Self {
-            scene,
-            look: SceneLook::new(first_water(scene)),
-            solids: HashMap::new(),
-            clears: HashMap::new(),
-            drawn: Drawn::default(),
+    /// Whatever there was is used again. The shelf has to be put back.
+    fn new(scene: &'a Scene, world: &mut World) -> Self {
+        let mut look = look_of(scene);
+        if let Some(before) = world.remove_resource::<SceneLook>() {
+            look.go_on_from(before);
         }
+        let shelf = world.remove_resource::<Shelf>().unwrap_or_default();
+        Self { scene, look, shelf, drawn: Drawn::default() }
     }
 }
 
@@ -329,21 +351,48 @@ fn paint_sky(sky: &Sky) -> [Image; 2] {
     [sky_image(&backdrop, around.as_ref(), fine, true), sky_image(sky, around.as_ref(), 256, false)]
 }
 
+/// The same, from the last time if it was painted before.
+fn kept_sky(sky: &Sky) -> [Image; 2] {
+    // How bright it is, only the lamps have to know.
+    let key = Key::default().with(Sky { brightness: 1.0, ..sky.clone() });
+    let key = sky.picture.iter().fold(key, |key, picture| key.file(picture));
+    // What lights the scene is always as fine as this, and comes last.
+    const LIGHT: usize = 256 * 256 * 6 * 8;
+    if let Some(mut backdrop) = stages::find(Stage::Sky, &key).filter(|data| data.len() > LIGHT) {
+        let light = backdrop.split_off(backdrop.len() - LIGHT);
+        let side = ((backdrop.len() / 24) as f64).sqrt() as u32;
+        if side as usize * side as usize * 24 == backdrop.len() {
+            return [cube(side, backdrop, true), cube(256, light, false)];
+        }
+    }
+    let made = paint_sky(sky);
+    let all = made.iter().filter_map(|image| image.data.as_deref()).collect::<Vec<_>>().concat();
+    stages::keep(Stage::Sky, &key, all);
+    made
+}
+
 /// Does everything that takes long. It is given up when `stop` is set.
-fn work_out(scene: Scene, with_sky: bool, stop: &AtomicBool) -> Option<Built> {
+fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> Option<Built> {
     let go_on = || (!stop.load(Ordering::Relaxed)).then_some(());
     let mut lap = laps();
-    let sky = with_sky.then(|| paint_sky(&scene.sky));
+    let sky = with_sky.then(|| kept_sky(&scene.sky));
     lap("sky");
     go_on()?;
     let mut builder = Builder::new(&scene, Physics::new(scene.gravity.max(0.1)));
+    builder.models = models;
     let mut air = Air::new(scene.sky.brightness * SKY);
     for object in &scene.objects {
         if let Shape::Terrain(terrain) = &object.shape
             && builder.soil.is_none()
             && object.scatter.is_none()
         {
-            let soil = Soil::new(&object.name, terrain, object.position);
+            let key = Key::default().with((terrain, object.position));
+            let kept = stages::find(Stage::Ground, &key).map(|bytes| stages::from_bytes(&bytes));
+            let is_new = kept.is_none();
+            let soil = Soil::with(&object.name, terrain, object.position, kept);
+            if is_new {
+                stages::keep(Stage::Ground, &key, stages::to_bytes(&soil.numbers()));
+            }
             builder.physics.follow(&soil);
             builder.soil = Some(soil);
         }
@@ -355,13 +404,37 @@ fn work_out(scene: Scene, with_sky: bool, stop: &AtomicBool) -> Option<Built> {
         object.position + Vec3::Y * builder.height(object, object.position.x, object.position.z)
     });
     let mut solids = Solids::default();
-    for (object, places) in builder.arrange(&mut solids, true) {
+    let keys = builder.keys();
+    let read = |stage, key| -> Option<Settled> { serde_json::from_slice(&stages::find(stage, key)?).ok() };
+    let known = read(Stage::Hard, &keys[0]);
+    let plants = known.is_some().then(|| read(Stage::Plants, &keys[1])).flatten();
+    // Only plants that look for a place have to know the shape of everything.
+    let known = known.and_then(|known| Some((builder.settled(&known, true, plants.is_none())?, known)));
+    let (hard, rest) = match known {
+        Some((mut places, known)) => {
+            let waters = scene.objects.iter().filter(|object| matches!(object.shape, Shape::Water(_)));
+            places.extend(waters.map(|water| (water, builder.places(water, &mut solids))));
+            let count = known.rest.len();
+            builder.physics.lay(known.rest);
+            (places, Some(count))
+        }
+        None => (builder.arrange(&mut solids, true), None),
+    };
+    let mut settled = Settled { places: noted(&hard), ..default() };
+    for (object, places) in hard {
         go_on()?;
         builder.spawn(object, places);
     }
     lap("hard things");
+    let is_known = rest.is_some_and(|count| builder.physics.calm(count));
     // Loose things come to rest before anyone sees them.
-    let settling = if builder.physics.world.bodies.is_empty() { 1 } else { 240 };
+    let settling = if is_known {
+        0
+    } else if builder.physics.world.bodies.is_empty() {
+        1
+    } else {
+        240
+    };
     for step in 0..settling {
         go_on()?;
         builder.physics.step(1.0 / 60.0);
@@ -369,7 +442,7 @@ fn work_out(scene: Scene, with_sky: bool, stop: &AtomicBool) -> Option<Built> {
             break;
         }
     }
-    for _ in 0..3 {
+    for _ in 0..if is_known { 0 } else { 3 } {
         if !builder.dig_out() {
             break;
         }
@@ -380,27 +453,52 @@ fn work_out(scene: Scene, with_sky: bool, stop: &AtomicBool) -> Option<Built> {
     builder.physics.inside = builder.inside;
     lap("settling");
     go_on()?;
-    // Plants grow around what lies there now.
-    builder.look_again();
-    for (object, places) in builder.arrange(&mut solids, false) {
+    if !is_known {
+        settled.rest = builder.rest();
+        stages::keep(Stage::Hard, &keys[0], serde_json::to_vec(&settled).unwrap_or_default());
+    }
+    // Plants grow around what lies there now. Animals come last, when there is
+    // something to stand on or swim in.
+    let known =
+        plants.and_then(|known| Some((builder.settled(&known, false, false)?, known.drifts)));
+    let is_known = known.is_some();
+    let soft = if let Some((places, drifts)) = known {
+        builder.known_drifts = drifts.into_iter().map(f32::from_bits).collect::<Vec<_>>().into_iter();
+        places
+    } else {
+        builder.look_again();
+        builder.arrange(&mut solids, false)
+    };
+    let mut settled = Settled { places: noted(&soft), ..default() };
+    for (object, places) in soft {
         go_on()?;
-        // Animals come last, when there is something to stand on or swim in.
-        if object.roam.is_none() {
-            builder.spawn(object, places);
-        }
+        builder.spawn(object, places);
+    }
+    if !is_known {
+        settled.drifts = builder.drifts.iter().map(|drift| drift.to_bits()).collect();
+        stages::keep(Stage::Plants, &keys[1], serde_json::to_vec(&settled).unwrap_or_default());
     }
     lap("plants");
     builder.fill(&scene);
     lap("water");
-    let relief =
-        builder.pool.is_there().then(|| Relief::new(&builder.pool, &builder.physics, builder.soil.as_ref()));
+    let relief = builder.pool.is_there().then(|| {
+        let key = keys[0].clone().with((builder.pool.reach(), builder.pool.cell()));
+        let kept = stages::find(Stage::Solids, &key);
+        let is_new = kept.is_none();
+        let (relief, values) = Relief::with(&builder.pool, &builder.physics, builder.soil.as_ref(), kept);
+        let image = relief.image(&values);
+        if is_new {
+            stages::keep(Stage::Solids, &key, values);
+        }
+        (relief, image)
+    });
     lap("solid things for the card");
     let Builder { steps, physics, soil, pool, models, .. } = builder;
     Some(Built { sky, air, steps, physics, soil, pool, relief, models, scene })
 }
 
 /// Puts a scene that was worked out in the place of the open one.
-fn put_up(world: &mut World, built: Built) {
+fn put_up(world: &mut World, built: Built, new: bool) {
     let mut lap = laps();
     let Built { scene, sky, air, steps, physics, soil, mut pool, relief, models } = built;
     let old: Vec<_> = world.query_filtered::<Entity, With<PartOfScene>>().iter(world).collect();
@@ -410,6 +508,14 @@ fn put_up(world: &mut World, built: Built) {
             entity.despawn();
         }
     }
+    if let Some(before) = world.get_resource::<Pool>() {
+        pool.go_on_from(before);
+    }
+    let mut looks = Looks::new(&scene, world);
+    if new {
+        looks.shelf.next_scene();
+    }
+    looks.shelf.next_round();
     let mut state = SystemState::<(Commands, Store, Single<Entity, With<Eye>>)>::new(world);
     if let Ok((mut commands, mut store, camera)) = state.get_mut(world) {
         if let Some([backdrop, light]) = sky {
@@ -426,40 +532,23 @@ fn put_up(world: &mut World, built: Built) {
         for light in &scene.lights {
             spawn_light(&mut commands, light);
         }
-        let mut looks = Looks::new(&scene);
         for step in steps {
             step(&mut commands, &mut store, &mut looks);
         }
         if let Some((relief, solids)) = relief {
-            let solids = store.images.add(solids);
-            commands.insert_resource(relief);
-            let tide = Tide::new(
-                &mut pool,
-                solids,
-                &mut store.buffers,
-                &mut store.meshes,
-                &mut commands,
-                PartOfScene,
-            );
-            if let Some(surface) = &looks.drawn.surface {
-                let _ = store.meshes.insert(surface, pool.mesh());
-                if let Some(mut water) = store.waters.get_mut(&looks.drawn.water) {
-                    water.extension.drawn = tide.drawn();
-                    water.extension.settings.columns = pool.columns().extend(0.0);
-                }
-            }
-            commands.insert_resource(tide);
+            filling::show(&mut commands, &mut store, &looks.drawn, &mut pool, relief, solids);
         } else {
             commands.remove_resource::<Relief>();
             commands.remove_resource::<Tide>();
         }
-        commands.insert_resource(looks.drawn);
-        commands.insert_resource(looks.look);
     }
     state.apply(world);
     let speed = std::env::var("TERRARIUM_LIFE").ok().and_then(|speed| speed.parse().ok()).unwrap_or(1.0);
     world.insert_resource(Clock { day: scene.day, speed, ..default() });
     world.insert_resource(Census::default());
+    world.insert_resource(looks.drawn);
+    world.insert_resource(looks.look);
+    world.insert_resource(looks.shelf);
     world.insert_resource(air);
     world.insert_resource(physics);
     world.insert_resource(pool);
@@ -474,6 +563,16 @@ fn put_up(world: &mut World, built: Built) {
     let all: Vec<_> =
         scene.objects.iter().filter(|object| object.roam.is_some()).map(|one| (one, 0)).collect();
     animals::put_in(world, &scene, all);
+    if let Some(mut shelf) = world.remove_resource::<Shelf>() {
+        shelf.tidy();
+        if let Some(mut models) = world.get_resource_mut::<Models>() {
+            models.tidy(&shelf);
+        }
+        world.insert_resource(shelf);
+    }
+    world.resource_scope(|world, mut look: Mut<SceneLook>| {
+        look.tidy(world.resource::<Assets<bevy::gltf::GltfMaterial>>(), world.resource::<Assets<StandardMaterial>>());
+    });
     lap("animals");
 }
 
@@ -545,7 +644,19 @@ struct Place {
     form: Option<Arc<Form>>,
 }
 
+/// What is kept of places.
+fn noted(all: &[(&Object, Vec<Place>)]) -> Vec<Vec<(Option<String>, Option<u32>, [u32; 10])>> {
+    let note = |place: &Place| {
+        let Transform { translation: at, rotation: turn, scale: size } = place.at;
+        let bits = [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w, size.x, size.y, size.z];
+        (place.part.clone(), place.form.as_ref().map(|form| form.version), bits.map(f32::to_bits))
+    };
+    let is_kept = |(object, _): &&(&Object, Vec<Place>)| !matches!(object.shape, Shape::Water(_));
+    all.iter().filter(is_kept).map(|(_, places)| places.iter().map(note).collect()).collect()
+}
+
 /// The real shape of a piece, before it is moved to its place.
+#[derive(Default)]
 struct Form {
     version: u32,
     shape: Arc<Contour>,
@@ -602,6 +713,28 @@ fn turned(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
 }
 
+/// The place that a scene's water stands in.
+fn basin_of<'a>(object: &Object, water: &'a scene::Water, gravity: f32) -> Basin<'a> {
+    Basin {
+        middle: object.position,
+        size: water.size,
+        round: water.round,
+        springs: &water.springs,
+        pump: water.pump,
+        gravity: gravity.max(0.1),
+    }
+}
+
+/// Finds the top of a stone that stands at a place on the ground.
+fn stones(physics: &Physics) -> impl Fn(Vec3) -> Option<f32> {
+    |ground| {
+        let top = physics.below(ground + Vec3::Y * 1.2, 1.15, FIXED)?;
+        // Nothing can pass where something solid reaches down to the ground.
+        let near = physics.below(ground + Vec3::Y * 0.03, 0.02, FIXED)?;
+        (near.height > ground.y + 0.02).then_some(top.height)
+    }
+}
+
 /// The middle of the first water's surface, and half its size.
 fn first_water(scene: &Scene) -> Option<(Vec3, Vec3)> {
     scene.objects.iter().find_map(|object| match &object.shape {
@@ -619,7 +752,7 @@ impl<'a> Builder<'a> {
         Self {
             scene,
             grounds: scene.objects.iter().filter_map(ground).collect(),
-            look: SceneLook::new(first_water(scene)),
+            look: look_of(scene),
             models: Models::default(),
             inside: Inside::of(scene),
             shells: Vec::new(),
@@ -628,6 +761,8 @@ impl<'a> Builder<'a> {
             soil: None,
             pool: Pool::default(),
             steps: Vec::new(),
+            drifts: Vec::new(),
+            known_drifts: Vec::new().into_iter(),
         }
     }
 
@@ -639,7 +774,7 @@ impl<'a> Builder<'a> {
             .filter_map(
                 |object| if let Shape::Model { file, .. } = &object.shape { Some(&**file) } else { None },
             )
-            .filter(|file| !self.models.pieces.contains_key(*file))
+            .filter(|file| !self.models.knows(file))
             .collect();
         std::thread::scope(|scope| {
             let read = |file: &'a str| {
@@ -659,14 +794,13 @@ impl<'a> Builder<'a> {
             };
             let reading: Vec<_> = files.into_iter().map(|file| scope.spawn(move || read(file))).collect();
             for (file, pieces, contours) in reading.into_iter().filter_map(|one| one.join().ok()) {
-                self.models.pieces.insert(file.to_string(), pieces);
-                self.models.contours.insert(file.to_string(), contours);
+                self.models.learn(file, pieces, contours);
             }
         });
     }
 
     fn contour(&self, file: &str, part: Option<&str>) -> Option<&Arc<Contour>> {
-        self.models.contours.get(file)?.get(part.unwrap_or_default())
+        self.models.contours(file)?.get(part.unwrap_or_default())
     }
 
     fn spawn(&mut self, object: &Object, places: Vec<Place>) {
@@ -723,7 +857,7 @@ impl<'a> Builder<'a> {
                 None => [animation.clone(), None, None, None, None, None, None, None],
             };
             let size = |copy: &Placed| {
-                let pieces = self.models.pieces.get(file.as_str());
+                let pieces = self.models.pieces(file);
                 let piece = copy.part.as_ref().and_then(|name| pieces?.get(name));
                 piece.map_or(1.0, |piece| piece.high.distance(piece.low))
             };
@@ -731,11 +865,12 @@ impl<'a> Builder<'a> {
             let (file, material) = (file.clone(), object.material.clone());
             self.steps.push(Box::new(move |commands, store, looks| {
                 let material = material.map(|name| looks.solid(store, &name, false));
+                let kept = looks.shelf.file(&store.server, &file);
                 let scene = store.server.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
                 for (copy, size) in copies_there {
                     if let Some(name) = &copy.part {
                         let part = Part {
-                            file: store.server.load(file.clone()),
+                            file: kept.clone(),
                             name: name.clone(),
                             material: material.clone(),
                             size: size * copy.place.scale.max_element(),
@@ -744,7 +879,7 @@ impl<'a> Builder<'a> {
                         copy.place(&mut commands.spawn((part, Visibility::default())));
                         continue;
                     }
-                    let clips = Clips::new(store.server.load(file.clone()), names.clone(), others.clone());
+                    let clips = Clips::new(kept.clone(), names.clone(), others.clone());
                     copy.place(&mut commands.spawn((WorldAssetRoot(scene.clone()), clips)))
                         .observe(roam::connect)
                         .observe(library::layer)
@@ -796,11 +931,14 @@ impl<'a> Builder<'a> {
                     let name = object.material.clone().unwrap_or_default();
                     self.steps.push(Box::new(move |_, store, looks| {
                         let made = looks.solid(store, &name, false);
-                        if let Some(mut own) = store.solids.get(&made).cloned() {
+                        let from = looks.about(&name);
+                        let make = || {
+                            let mut own = store.solids.get(&made).cloned().unwrap_or_default();
                             // Its points say how deep they lie, which other things' don't.
                             own.extension.settings.scan.w = 1.0;
-                            looks.drawn.soil = store.solids.add(own);
-                        }
+                            store.solids.add(own)
+                        };
+                        looks.drawn.soil = looks.shelf.solid((format!("ground of {name}"), false), from, make);
                     }));
                     continue;
                 }
@@ -811,26 +949,18 @@ impl<'a> Builder<'a> {
                     .map(|(copy, _)| copy.clone())
                     .collect();
                 let (at, alone) = (object.position, object.scatter.is_none());
+                let print = shelf::print_of(&mesh);
                 self.steps.push(Box::new(move |commands, store, looks| {
-                    let mesh = Mesh3d(store.meshes.add(mesh));
+                    let mesh = Mesh3d(looks.shelf.mesh(&mut store.meshes, print, mesh));
                     match look {
                         Look::Water(water) => {
+                            if looks.drawn.surface.is_none() && alone {
+                                filling::spawn_surface(commands, store, &mut looks.drawn, &water, at);
+                                return;
+                            }
                             let still = store.buffers.none();
                             let material =
                                 MeshMaterial3d(store.waters.add(water_material(&water, at, still)));
-                            if looks.drawn.surface.is_none() && alone {
-                                // This one runs. It gets its shape when it is filled.
-                                looks.drawn.surface = Some(mesh.0.clone());
-                                looks.drawn.water = material.0.clone();
-                                commands.spawn((
-                                    PartOfScene,
-                                    mesh,
-                                    material,
-                                    NotShadowCaster,
-                                    NoFrustumCulling,
-                                ));
-                                return;
-                            }
                             for copy in copies {
                                 let parts = (mesh.clone(), material.clone(), NotShadowCaster);
                                 copy.place(&mut commands.spawn(parts));
@@ -963,10 +1093,7 @@ impl<'a> Builder<'a> {
         let mut copies = Vec::new();
         for (i, Place { at, part, .. }) in places.into_iter().enumerate().skip(there) {
             let size = match &object.shape {
-                Shape::Model { file, .. } => self
-                    .models
-                    .contours
-                    .get(file.as_str())
+                Shape::Model { file, .. } => self.models.contours(file)
                     .and_then(|pieces| pieces.get(part.as_deref().unwrap_or_default()))
                     .map_or(Vec3::splat(0.2), |shape| shape.size),
                 _ => Vec3::splat(0.2),
@@ -977,10 +1104,7 @@ impl<'a> Builder<'a> {
                 let still = |other: &&Object| other.name == name && other.roam.is_none();
                 let other = self.scene.objects.iter().find(still)?;
                 let wide = match &other.shape {
-                    Shape::Model { file, parts, .. } => self
-                        .models
-                        .contours
-                        .get(file.as_str())
+                    Shape::Model { file, parts, .. } => self.models.contours(file)
                         .and_then(|pieces| pieces.get(parts.first().map_or("", String::as_str)))
                         .map_or(0.0, |shape| shape.size.x.min(shape.size.z)),
                     _ => 0.0,
@@ -1023,7 +1147,7 @@ impl<'a> Builder<'a> {
     /// Finds the places on each copy where animals can eat.
     fn lay_tables(&mut self, object: &Object, copies: &mut [Placed]) {
         let (Some(food), Shape::Model { file, .. }) = (&object.food, &object.shape) else { return };
-        let Some(contours) = self.models.contours.get(file.as_str()) else { return };
+        let Some(contours) = self.models.contours(file) else { return };
         let flowers = if food.kind == "nectar" {
             let sheets = contours.iter().map(|(name, one)| (name.clone(), one.sheets.clone())).collect();
             library::flowers(file, &sheets)
@@ -1046,11 +1170,14 @@ impl<'a> Builder<'a> {
         let Shape::Model { file, .. } = &object.shape else { return };
         for copy in copies.iter_mut().filter(|copy| copy.carrier.is_none()) {
             let name = copy.part.as_deref().unwrap_or_default();
-            let piece = self.models.pieces.get(file.as_str()).and_then(|pieces| pieces.get(name));
+            let piece = self.models.pieces(file).and_then(|pieces| pieces.get(name));
             let Some(shape) = self.contour(file, Some(name)).cloned() else { continue };
             if object.floats {
                 let reach = shape.size.xz().max_element() * copy.place.scale.x / 2.0;
-                let room = copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place));
+                let room = self.known_drifts.next().unwrap_or_else(|| {
+                    copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place))
+                });
+                self.drifts.push(room);
                 copy.afloat = Some([reach, room]);
                 continue;
             }
@@ -1125,23 +1252,14 @@ impl<'a> Builder<'a> {
 
     /// Fills the first water of the scene, around everything that is in it.
     fn fill(&mut self, scene: &Scene) {
-        let found = scene.objects.iter().find_map(|object| match &object.shape {
-            Shape::Water(water) if object.scatter.is_none() => Some((object, water)),
-            _ => None,
-        });
+        let found = filling::running(scene);
         // In a dry tank there is nothing to work out.
         if found.is_none() && !scene.objects.iter().any(|object| matches!(object.shape, Shape::Mister(_))) {
             return;
         }
         let gravity = scene.gravity.max(0.1);
         let basin = match found {
-            Some((object, water)) => Basin {
-                middle: object.position,
-                size: water.size,
-                round: water.round,
-                springs: &water.springs,
-                gravity,
-            },
+            Some((_, object, water)) => basin_of(object, water, scene.gravity),
             // Without any water there is still a place for fog.
             None => {
                 let (middle, size, round) = match (&self.soil, &self.inside) {
@@ -1152,16 +1270,10 @@ impl<'a> Builder<'a> {
                     (None, None) => (Vec3::ZERO, Vec3::splat(12.0), false),
                 };
                 let middle = middle.with_y(self.inside.map_or(0.0, |inside| inside.low.y));
-                Basin { middle, size: size.with_y(0.0), round, springs: &[], gravity }
+                Basin { middle, size: size.with_y(0.0), round, springs: &[], pump: None, gravity }
             }
         };
-        let physics = &self.physics;
-        self.pool = Pool::new(&basin, self.soil.as_ref(), |ground| {
-            let top = physics.below(ground + Vec3::Y * 1.2, 1.15, FIXED)?;
-            // Nothing can pass where something solid reaches down to the ground.
-            let near = physics.below(ground + Vec3::Y * 0.03, 0.02, FIXED)?;
-            (near.height > ground.y + 0.02).then_some(top.height)
-        });
+        self.pool = Pool::new(&basin, self.soil.as_ref(), stones(&self.physics));
     }
 
     /// Finds a place for everything `hard`: first what stands exactly somewhere,
@@ -1178,13 +1290,89 @@ impl<'a> Builder<'a> {
                     None => 1,
                     Some(_) => 2,
                 };
-                if turn == pass && soft != hard {
+                if turn == pass && soft != hard && object.roam.is_none() {
                     places.push((i, self.places(object, solids)));
                 }
             }
         }
         places.sort_by_key(|(i, _)| *i);
         places.into_iter().map(|(i, places)| (&scene.objects[i], places)).collect()
+    }
+
+    /// What there is of hard things or of plants, in the order of the scene.
+    /// Nothing lies differently because of the water, so that is left out.
+    fn parts(&self, hard: bool) -> Vec<&'a Object> {
+        let is_soft = |object: &Object| matches!(self.kind(object), Kind::Plant | Kind::Floating);
+        let is_there = |object: &&Object| object.roam.is_none() && !matches!(object.shape, Shape::Water(_));
+        self.scene.objects.iter().filter(is_there).filter(|object| is_soft(object) != hard).collect()
+    }
+
+    /// What the places of all hard things follow from, and those of plants.
+    fn keys(&self) -> [Key; 2] {
+        let add = |mut key: Key, hard: bool| {
+            for object in self.parts(hard) {
+                key = key.with(object);
+                if let Shape::Model { file, .. } = &object.shape {
+                    key = key.file(file);
+                }
+            }
+            key
+        };
+        // Of a material it only matters whether it is glass.
+        let is_clear = |(_, look): &(&String, &scene::Material)| look.opacity < 1.0;
+        let clear: BTreeSet<_> =
+            self.scene.materials.iter().filter(is_clear).map(|(name, _)| name).collect();
+        let hard = add(Key::default().with((self.scene.gravity, clear)), true);
+        [hard.clone(), add(hard, false)]
+    }
+
+    /// The places that are known from the last time, unless they are of
+    /// something else after all. `whole` is for shapes that others have to mind.
+    fn settled(&self, known: &Settled, hard: bool, whole: bool) -> Option<Vec<(&'a Object, Vec<Place>)>> {
+        let parts = self.parts(hard);
+        if parts.len() != known.places.len() {
+            return None;
+        }
+        let mut found = Vec::with_capacity(parts.len());
+        for (object, places) in parts.into_iter().zip(&known.places) {
+            let mut forms: HashMap<(Option<&str>, u32), Arc<Form>> = HashMap::new();
+            let places = places.iter().map(|(part, version, bits)| {
+                let [a, b, c, x, y, z, w, d, e, f] = bits.map(f32::from_bits);
+                let at = Transform {
+                    translation: Vec3::new(a, b, c),
+                    rotation: Quat::from_xyzw(x, y, z, w),
+                    scale: Vec3::new(d, e, f),
+                };
+                let form = version.map(|version| {
+                    let make = || {
+                        Arc::new(if whole {
+                            self.form(object, part.as_deref(), version)
+                        } else {
+                            Form { version, ..default() }
+                        })
+                    };
+                    forms.entry((part.as_deref(), version)).or_insert_with(make).clone()
+                });
+                Place { at, part: part.clone(), form }
+            });
+            found.push((object, places.collect()));
+        }
+        Some(found)
+    }
+
+    /// The bodies of all loose things, in the order in which they were put in.
+    fn loose(&self) -> Vec<RigidBodyHandle> {
+        self.hard.iter().filter_map(|(_, _, body)| *body).collect()
+    }
+
+    /// Where all loose things are now.
+    fn rest(&self) -> Vec<[u32; 7]> {
+        let where_is = |body| {
+            let body = self.physics.body(body);
+            let (at, turn) = (body.translation(), body.rotation());
+            [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].map(f32::to_bits)
+        };
+        self.loose().into_iter().map(where_is).collect()
     }
 
     /// What the checker should take it for.
@@ -1202,7 +1390,7 @@ impl<'a> Builder<'a> {
             Shape::Tree(_) => Kind::Tree,
             Shape::Plant(_) => Kind::Plant,
             Shape::Model { file, .. } => {
-                let pieces = self.models.pieces.get(file.as_str());
+                let pieces = self.models.pieces(file);
                 let any =
                     |body: Body| pieces.is_some_and(|pieces| pieces.values().any(|piece| piece.body == body));
                 match () {
@@ -1227,10 +1415,7 @@ impl<'a> Builder<'a> {
                 let radius = outline.iter().map(|point| point[0]).fold(0.0, f32::max);
                 outline.last().is_none_or(|end| end[0] <= radius * 0.1)
             }
-            Shape::Model { file, .. } => self
-                .models
-                .pieces
-                .get(file.as_str())
+            Shape::Model { file, .. } => self.models.pieces(file)
                 .is_some_and(|pieces| pieces.values().any(|piece| piece.body != Body::Soft)),
             Shape::Box { .. }
             | Shape::Sphere { .. }
@@ -1547,10 +1732,7 @@ impl<'a> Builder<'a> {
     ) -> Vec<solids::Body> {
         let is_tree = match &object.shape {
             Shape::Tree(_) => true,
-            Shape::Model { file, .. } => self
-                .models
-                .pieces
-                .get(file.as_str())
+            Shape::Model { file, .. } => self.models.pieces(file)
                 .and_then(|pieces| pieces.get(part.unwrap_or_default()))
                 .is_some_and(|piece| piece.body == Body::Trunk),
             _ => false,
@@ -1695,9 +1877,7 @@ impl<'a> Builder<'a> {
             names.clone_from(parts);
             if names.is_empty() {
                 names.extend(
-                    self.models
-                        .pieces
-                        .get(file.as_str())
+                    self.models.pieces(file)
                         .into_iter()
                         .flat_map(|pieces| pieces.keys().cloned()),
                 );
@@ -1756,7 +1936,7 @@ impl<'a> Builder<'a> {
             let ground = object.on.as_deref().and_then(|name| self.grounds.get(name));
             let is_plant = match &object.shape {
                 Shape::Model { file, .. } => {
-                    let pieces = self.models.pieces.get(file.as_str());
+                    let pieces = self.models.pieces(file);
                     pieces.is_some_and(|pieces| pieces.values().any(|piece| piece.body == Body::Soft))
                 }
                 shape => matches!(shape, Shape::Plant(_) | Shape::Tree(_)),
@@ -1834,12 +2014,25 @@ impl<'a> Builder<'a> {
 impl Looks<'_> {
     /// `along` makes a scanned surface follow a branch, as bark does.
     fn solid(&mut self, store: &mut Store, name: &str, along: bool) -> Handle<SurfaceMaterial> {
-        let key = (name.to_string(), along);
-        if let Some(made) = self.solids.get(&key) {
-            return made.clone();
-        }
-        let material = self.scene.materials.get(name).cloned().unwrap_or_default();
-        let mut settings = self.look.settings();
+        let (key, from) = ((name.to_string(), along), self.about(name));
+        let (scene, look) = (self.scene, &self.look);
+        self.shelf.solid(key, from, || Self::make_solid(scene, look, store, name, along))
+    }
+
+    /// Everything that a material is made from.
+    fn about(&self, name: &str) -> String {
+        format!("{:?} {:?}", self.scene.materials.get(name), self.look.water)
+    }
+
+    fn make_solid(
+        scene: &Scene,
+        look: &SceneLook,
+        store: &mut Store,
+        name: &str,
+        along: bool,
+    ) -> Handle<SurfaceMaterial> {
+        let material = scene.materials.get(name).cloned().unwrap_or_default();
+        let mut settings = look.settings();
         if let Some(detail) = &material.detail {
             settings.vary = detail.color.0.to_vec4().truncate().extend(detail.amount);
             settings.pattern =
@@ -1891,16 +2084,16 @@ impl Looks<'_> {
             cull_mode: (!thin).then_some(Face::Back),
             ..default()
         };
-        let made = store.solids.add(SurfaceMaterial { base, extension: surface });
-        self.solids.insert(key, made.clone());
-        made
+        store.solids.add(SurfaceMaterial { base, extension: surface })
     }
 
     fn clear(&mut self, store: &mut Store, name: &str) -> Handle<GlassMaterial> {
-        if let Some(made) = self.clears.get(name) {
-            return made.clone();
-        }
-        let material = &self.scene.materials[name];
+        let (scene, from) = (self.scene, self.about(name));
+        self.shelf.clear(name, from, || Self::make_clear(scene, store, name))
+    }
+
+    fn make_clear(scene: &Scene, store: &mut Store, name: &str) -> Handle<GlassMaterial> {
+        let material = &scene.materials[name];
         let color = material.color.unwrap_or_default().0;
         let base = StandardMaterial {
             // This way of blending adds reflections in full, however clear the
@@ -1911,9 +2104,7 @@ impl Looks<'_> {
             metallic: material.metallic,
             ..default()
         };
-        let made = store.clears.add(GlassMaterial { base, extension: Glass {} });
-        self.clears.insert(name.into(), made.clone());
-        made
+        store.clears.add(GlassMaterial { base, extension: Glass {} })
     }
 }
 
@@ -2231,7 +2422,11 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32, small: bool) -
         data
     };
     let rows = (0..side * 6).step_by(32).map(|row| row..(row + 32).min(side * 6)).collect();
-    let data = check::all_at_once(rows, paint).concat();
+    cube(side, check::all_at_once(rows, paint).concat(), small)
+}
+
+/// A picture of all six sides around.
+fn cube(side: u32, data: Vec<u8>, small: bool) -> Image {
     let size = Extent3d { width: side, height: side, depth_or_array_layers: 6 };
     let mut image = Image::new(
         size,

@@ -18,8 +18,14 @@ struct Orders {
     pumped: f32,
     // What every wet column gets back of what has dried up.
     missing: f32,
-    // Column of each spring, and what each column near it gets in a step.
+    // What sinks into the ground in a step while the pool is emptied.
+    seep: f32,
+    // Column of each spring, what each column near it gets in a step, and how
+    // many columns away that is.
     spring: array<vec4<f32>, 8>,
+    // Column of the hole that the water leaves through, how many columns it
+    // reaches, and how hard it draws. Nothing where it is closed.
+    hole: vec4<f32>,
 }
 
 struct Kept {
@@ -211,11 +217,15 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     // Pumped round from where it is deep to where it comes out.
     height -= max(depth[i] - 0.08, 0.0) * orders.pumped;
     for (var s = 0u; s < orders.springs; s++) {
-        if distance(vec2<f32>(id.xy), orders.spring[s].xy) <= 2.51 {
+        if distance(vec2<f32>(id.xy), orders.spring[s].xy) <= orders.spring[s].w {
             height += orders.spring[s].z;
         }
     }
-    next[i] = max(height, 0.0);
+    // Out through the hole, as fast as the water above it presses.
+    if distance(vec2<f32>(id.xy), orders.hole.xy) <= orders.hole.z {
+        height -= orders.hole.w * sqrt(max(height, 0.0));
+    }
+    next[i] = max(height - orders.seep, 0.0);
 }
 
 fn top_at(at: vec2<f32>, otherwise: f32) -> f32 {

@@ -70,7 +70,7 @@ fn water_falls_off_a_ledge_and_none_is_lost() {
         return;
     }
     assert!(!said.contains("ERROR") && !said.contains("panicked"), "{said}");
-    let Some([drops, _, bubbles, puffs, drift]) = counts.get(4).map(Vec::as_slice) else {
+    let Some([drops, _, bubbles, puffs, drift, ..]) = counts.get(4).map(Vec::as_slice) else {
         panic!("it said too little: {said}");
     };
     assert!(*drops > 100.0, "only {drops} drops fell");

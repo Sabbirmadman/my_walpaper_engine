@@ -14,9 +14,10 @@ use bevy::{
 use serde_json::Value;
 
 use crate::{
-    camera::Orbit,
+    camera::{Eye, Orbit, is_light},
     materials::{SceneLook, SurfaceMaterial},
     shell::{Mask, Sheet},
+    upscale::Upscale,
 };
 
 /// How much of a piece is in the way of other things.
@@ -372,12 +373,51 @@ pub struct LibraryPlugin;
 
 impl Plugin for LibraryPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, fill);
+        app.init_resource::<Unseen>().add_systems(Update, (follow_quality, fill).chain());
     }
 }
 
 /// How far a simpler version may be off, in points of the picture.
-const UNSEEN: f32 = 1.0;
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub struct Unseen(f32);
+
+const UNSEEN: Unseen = Unseen(1.0);
+/// In light quality, where a drawn point covers four of the picture's.
+const UNSEEN_IN_LIGHT: Unseen = Unseen(2.0);
+
+impl Default for Unseen {
+    fn default() -> Self {
+        UNSEEN
+    }
+}
+
+/// Moves the distances where versions take over when the quality changes.
+fn follow_quality(
+    eye: Query<&Upscale, (With<Eye>, Changed<Upscale>)>,
+    mut unseen: ResMut<Unseen>,
+    mut ranges: Query<&mut VisibilityRange>,
+) {
+    let Ok(upscale) = eye.single() else { return };
+    let wanted = if is_light(upscale) { UNSEEN_IN_LIGHT } else { UNSEEN };
+    if *unseen == wanted {
+        return;
+    }
+    let by = unseen.0 / wanted.0;
+    *unseen = wanted;
+    for mut range in &mut ranges {
+        *range = moved(&range, by);
+    }
+}
+
+/// The same version, drawn from and up to so many times the distance.
+fn moved(range: &VisibilityRange, by: f32) -> VisibilityRange {
+    let at = |at: f32| if at == f32::MAX { at } else { at * by };
+    VisibilityRange {
+        start_margin: at(range.start_margin.start)..at(range.start_margin.end),
+        end_margin: at(range.end_margin.start)..at(range.end_margin.end),
+        use_aabb: range.use_aabb,
+    }
+}
 
 /// Points of the picture for something one unit large, one unit away.
 fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
@@ -388,14 +428,14 @@ fn sharpness(orbit: &Orbit, windows: &Query<&Window>) -> f32 {
 /// How far away the versions of something take over from each other. The file
 /// says how much each has lost, so that is where it is too little to be seen.
 /// Without that, it follows from the size.
-fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32) -> Vec<f32> {
+fn borders(losses: &[Option<f32>], size: f32, scale: f32, sharpness: f32, unseen: Unseen) -> Vec<f32> {
     let mut before: f32 = 0.0;
     losses
         .iter()
         .enumerate()
         .map(|(i, loss)| {
-            let usual = SIMPLER.get(i).unwrap_or(&f32::MAX) * size;
-            let at = loss.map_or(usual, |loss| loss * scale * sharpness / UNSEEN);
+            let usual = SIMPLER.get(i).map_or(f32::MAX, |times| times * size / unseen.0);
+            let at = loss.map_or(usual, |loss| loss * scale * sharpness / unseen.0);
             // Few different distances, as each takes some room.
             let at = 1.15_f32.powf(at.max(0.001).log(1.15).round());
             before = at.max(before * 1.15);
@@ -433,7 +473,7 @@ pub fn layer(
     nodes: Query<(&Name, Option<&GltfExtras>)>,
     places: Query<&Transform>,
     (drawn, meshes): (Query<&Mesh3d>, Res<Assets<Mesh>>),
-    (orbit, windows): (Res<Orbit>, Query<&Window>),
+    (orbit, windows, unseen): (Res<Orbit>, Query<&Window>, Res<Unseen>),
 ) {
     let mut versions = Vec::new();
     let mut losses = vec![None; MOST_LEVELS];
@@ -457,7 +497,8 @@ pub fn layer(
         .filter_map(|above| places.get(above).ok())
         .map(|place| place.scale.abs().max_element())
         .product();
-    let borders = borders(&losses[..last], low.distance(high) * scale, scale, sharpness(&orbit, &windows));
+    let size = low.distance(high) * scale;
+    let borders = borders(&losses[..last], size, scale, sharpness(&orbit, &windows), *unseen);
     for (part, level) in versions {
         commands.entity(part).insert(range(&borders, level));
     }
@@ -473,7 +514,7 @@ fn fill(
     materials: Res<Assets<GltfMaterial>>,
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut look: ResMut<SceneLook>,
-    (orbit, windows): (Res<Orbit>, Query<&Window>),
+    (orbit, windows, unseen): (Res<Orbit>, Query<&Window>, Res<Unseen>),
 ) {
     for (entity, part) in &waiting {
         let Some(file) = files.get(&part.file) else { continue };
@@ -486,7 +527,7 @@ fn fill(
         let versions: Vec<_> =
             [part.name.clone()].into_iter().chain(simpler).map_while(|name| find(&name)).collect();
         let losses: Vec<_> = versions.iter().skip(1).map(|(node, _)| loss(node.extras.as_ref())).collect();
-        let borders = borders(&losses, part.size, part.scale, sharpness(&orbit, &windows));
+        let borders = borders(&losses, part.size, part.scale, sharpness(&orbit, &windows), *unseen);
         let last = versions.len().saturating_sub(1);
         for (level, (node, mesh)) in versions.into_iter().enumerate() {
             let range = range(&borders, level);
@@ -524,7 +565,7 @@ mod tests {
 
     #[test]
     fn versions_follow_each_other_without_a_gap() {
-        let borders = borders(&[Some(0.001), None, Some(0.0001)], 0.38, 1.0, 2000.0);
+        let borders = borders(&[Some(0.001), None, Some(0.0001)], 0.38, 1.0, 2000.0, UNSEEN);
         let ranges = [0, 1, 2, 3].map(|level| range(&borders, level));
         assert_eq!(ranges[0].start_margin, 0.0..0.0);
         for pair in ranges.windows(2) {
@@ -537,9 +578,24 @@ mod tests {
 
     #[test]
     fn a_simpler_version_is_shown_where_its_loss_cannot_be_seen() {
-        let at = borders(&[Some(0.002)], 0.4, 1.5, 2015.0)[0];
-        let points = 0.002 * 1.5 * 2015.0 / at;
-        assert!((points / UNSEEN - 1.0).abs() < 0.08, "{points}");
+        for unseen in [UNSEEN, UNSEEN_IN_LIGHT] {
+            let at = borders(&[Some(0.002)], 0.4, 1.5, 2015.0, unseen)[0];
+            let points = 0.002 * 1.5 * 2015.0 / at;
+            assert!((points / unseen.0 - 1.0).abs() < 0.08, "{points}");
+        }
+    }
+
+    #[test]
+    fn versions_move_together_and_back_again() {
+        let borders = borders(&[Some(0.001), Some(0.004)], 0.38, 1.0, 2000.0, UNSEEN);
+        let ranges = [0, 1, 2].map(|level| range(&borders, level));
+        let near = [0, 1, 2].map(|level| moved(&ranges[level], 0.5));
+        assert_eq!(near[0].end_margin.end, ranges[0].end_margin.end / 2.0);
+        assert_eq!(near[0].end_margin, near[1].start_margin);
+        assert_eq!(near[2].end_margin, f32::MAX..f32::MAX);
+        for (near, range) in near.iter().zip(&ranges) {
+            assert!(moved(near, 2.0) == *range);
+        }
     }
 
     #[test]

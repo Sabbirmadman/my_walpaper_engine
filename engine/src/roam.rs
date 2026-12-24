@@ -1935,7 +1935,7 @@ pub(crate) mod tests {
         }
         physics.step(1.0 / 60.0);
         let size = Vec3::new(5.98, 0.6, 2.98);
-        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], gravity: 30.0 };
+        let basin = Basin { middle: Vec3::ZERO, size, round: false, springs: &[], pump: None, gravity: 30.0 };
         let pool = Pool::new(&basin, Some(&soil), |_| None);
         (physics, soil, pool)
     }

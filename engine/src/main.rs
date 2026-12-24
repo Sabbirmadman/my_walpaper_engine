@@ -40,7 +40,8 @@ mod shell;
 mod soil;
 mod solids;
 mod sources;
-#[cfg(target_os = "macos")]
+mod stages;
+#[cfg(any(target_os = "macos", windows))]
 mod spare;
 mod tide;
 mod times;
@@ -58,7 +59,7 @@ use bevy::{
     prelude::*,
     render::{
         RenderPlugin,
-        settings::{InstanceFlags, WgpuSettings},
+        settings::{InstanceFlags, MemoryHints, WgpuSettings},
     },
     window::ExitCondition,
     winit::WinitPlugin,
@@ -127,8 +128,13 @@ fn main() -> AppExit {
         .set(RenderPlugin {
             // Checking every command to the graphics card takes most of the time
             // of a picture. `WGPU_VALIDATION=1` and `WGPU_DEBUG=1` bring it back.
-            render_creation: WgpuSettings { instance_flags: InstanceFlags::empty().with_env(), ..default() }
-                .into(),
+            render_creation: WgpuSettings {
+                instance_flags: InstanceFlags::empty().with_env(),
+                // It asks the card for smaller blocks, and leaves less of them empty.
+                memory_hints: MemoryHints::MemoryUsage,
+                ..default()
+            }
+            .into(),
             ..default()
         });
     let mut app = App::new();
