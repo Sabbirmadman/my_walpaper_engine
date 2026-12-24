@@ -234,6 +234,49 @@ order 15, 24, 30, 60, 60, 30, 24, 15, counting the pictures that really came:
 - Pictures come evenly on average, but some a little late and the next one soon
   after: at 24, one gap in twenty is about 80 ms instead of 42.
 
+### What the processor does for a picture
+
+The forest with 62 animals at 1920x1080, 24 pictures a second, on an i5-11500 with 12
+threads, in ms of one thread, all threads together. A build with Bevy's `trace`
+counted each step by the thread's own cycles, over 720 pictures. Other programs
+running make the same work up to a fifth dearer, so take these as sizes.
+
+| Step | ms |
+|---|---|
+| Feet on the real ground (`legs.rs`), with about 4500 rays | 10.7 |
+| Lists of what to draw, for the camera and each lamp's shadows | 6.1 |
+| Handing the work to the card | 5.5 |
+| Physics, without the feet's rays | 5.3 |
+| Running Bevy's steps one after another | 3.6 |
+| Playing the animations: 2967 bones | 3.1 |
+| Placing all 7482 parts | 3.0 |
+| Animals: deciding and walking | 2.2 |
+| Preparing lamps, materials and the rest | 2.0 |
+| Drawing steps: solid, glass, glow, scaling | 1.8 |
+| Finding what is in view | 1.6 |
+| Water | 0.8 |
+| Skins and the rest | 0.9 |
+| **What a wallpaper needs** | **about 47** |
+| Only for the live view: copying and packing | 25.6 |
+
+Threads that wake up and wait add some more. It was up to 17 ms in that build, but
+part of that is the counting itself.
+
+The feet were measured again in the ordinary build, as counting each ray makes
+rays look twice as dear: 7.5 to 16.8 ms, all on the main thread. Before they felt
+for the ground, animals sent about 500 rays a picture, and `stand` took 0.2 ms.
+The share of the whole computer, as in the comparison further up, swings by more
+than that between two looks, so it cannot show it.
+
+What to do first:
+
+1. Fewer rays for feet. Nobody sees where an ant's foot stands, and an animal that
+   rests needs none.
+2. Fewer lists: each lamp with shadows adds its own.
+3. Bones of small animals in every second picture only.
+4. Let piles of stones sleep (see above); up to 120 were awake under water, though
+   nothing touched them at that moment.
+
 ### What the live view costs on top
 
 The live view packs each picture as a JPEG, which a wallpaper never does. Colour
@@ -281,6 +324,15 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   would free 89 of 130 MB in the forest, but the card's memory went from 802 to
   797 MB and the time stayed the same. The pictures would also have to be read
   again at each change.
+
+- **Bevy's steps on one thread instead of six:** 40.9 and 41.7 ms a picture, in turns
+  within one run. No difference.
+- **Two threads instead of six for Bevy's steps**, as those that place parts spin
+  while they wait: 12 to 20 % less in three comparisons, but more in others, and
+  once only 20 pictures a second. Not clear, so it stays six. Try it again on a
+  computer that does nothing else.
+- **Drawing without lists made by the card** (`NoIndirectDrawing`): runs, but was not
+  measured well enough to say. Changing it in a running tank hangs.
 
 ### Models without simpler versions
 
