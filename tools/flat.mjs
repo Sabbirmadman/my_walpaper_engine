@@ -32,7 +32,7 @@ const page = `<!doctype html>
   const view = document.getElementById("view");
   const status = document.getElementById("status");
   const send = (command) => fetch("/input", { method: "POST", body: command });
-  const names = { starting: "Starting", building: "Building the latest change", running: "Live", failed: "Build problem" };
+  const names = { starting: "Starting", building: "Building the latest change", waiting: "The engine file is in use", running: "Live", failed: "Build problem" };
   view.onclick = (event) => {
     const box = view.getBoundingClientRect();
     send("click " + (event.clientX - box.left) / box.width + " " + (event.clientY - box.top) / box.height);

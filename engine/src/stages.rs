@@ -8,7 +8,10 @@ use std::{
     fmt::Write,
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::{LazyLock, atomic::{AtomicU32, Ordering}},
+    sync::{
+        LazyLock,
+        atomic::{AtomicU32, Ordering},
+    },
     time::SystemTime,
 };
 

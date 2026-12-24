@@ -13,21 +13,33 @@ const countOf = (object) => object.scatter?.count ?? 1;
 const between = (low, value, high) => Math.max(low, Math.min(high, value));
 
 /**
+ * The floor that an animal lives over, or that something is spread on, in square
+ * units. Either is written with the object, or it is that of a zone of the
+ * scene. 0 if neither is there, which the engine then says.
+ */
+function floorOf({ roam, scatter }, zones) {
+  const { within, area, zone } = roam ?? scatter;
+  const [low, high] = within ?? zones?.[zone] ?? [];
+  const floor = !roam && area ? area[0] * area[1] : (high?.[0] - low?.[0]) * (high?.[2] - low?.[2]);
+  return floor > 0 ? floor : 0;
+}
+
+/**
  * How many of an object there is room for, or 0 if it has a place of its own.
  * `sizeOf(object)` is its width and depth, and for an animal its length.
  */
-function roomFor(object, sizeOf) {
-  const { roam, scatter } = object;
-  if (!roam && !scatter) return 0;
+function roomFor(object, zones, sizeOf) {
+  if (!object.roam && !object.scatter) return 0;
+  const floor = floorOf(object, zones);
+  if (!floor) return 0;
   const { wide, deep, length } = sizeOf(object);
-  if (roam) {
-    const [low, high] = roam.within;
+  if (object.roam) {
     // Each has three times its length to itself, or it looks like a crowd.
-    const room = ((high[0] - low[0]) * (high[2] - low[2])) / (3 * length) ** 2;
+    const room = floor / (3 * length) ** 2;
     return Math.max(countOf(object), between(3, Math.round(room), 40));
   }
   // Leaves may reach over each other.
-  const room = (1.5 * scatter.area[0] * scatter.area[1]) / (wide * deep);
+  const room = (1.5 * floor) / (wide * deep);
   return Math.max(countOf(object), between(3, Math.round(room), 600));
 }
 
@@ -47,7 +59,8 @@ function group({ name = "", shape = {}, roam }) {
 
 /**
  * `[{ name, things: [{ name, count, most, shown, needed }] }]`, in a fixed order.
- * `most` is 0 for what can't be more or fewer.
+ * `most` is 0 for what can't be more or fewer. A scene can be written in any
+ * way, so this may fail.
  */
 export function thingsIn(scene, hidden = [], sizeOf = () => ({ wide: 1, deep: 1, length: 1 })) {
   const objects = Array.isArray(scene.objects) ? scene.objects : [];
@@ -57,7 +70,7 @@ export function thingsIn(scene, hidden = [], sizeOf = () => ({ wide: 1, deep: 1,
     const name = family(object);
     const things = groups.get(group(object));
     const thing = things.get(name) ?? { name, count: 0, most: 0, shown: true, needed: false, places: true };
-    const room = roomFor(object, sizeOf);
+    const room = roomFor(object, scene.zones, sizeOf);
     thing.count += countOf(object);
     thing.places &&= room > 0;
     thing.most = thing.places ? thing.most + room : 0;

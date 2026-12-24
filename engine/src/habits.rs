@@ -227,6 +227,17 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
             }
         }
     }
+    // Those in the air watch for a quiet moment at their food.
+    if animals.iter().any(|(_, roamer)| roamer.wings.is_some()) {
+        let walkers: Vec<_> = animals
+            .iter()
+            .filter(|(_, roamer)| roamer.on_foot() && !roamer.is_away())
+            .map(|(_, roamer)| around.physics.body(roamer.body).translation())
+            .collect();
+        for (_, roamer) in animals.iter_mut() {
+            roamer.notice(&walkers);
+        }
+    }
     for (prey, from) in scared {
         if let Some((_, roamer)) = animals.iter_mut().find(|(entity, _)| *entity == prey) {
             if !matches!(roamer.mind.task, Task::Fleeing { .. }) {
@@ -329,7 +340,10 @@ mod tests {
         let ids = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
         let mut animals = vec![(ids[0], Box::new(hunter)), (ids[1], Box::new(meal))];
         run(&mut animals, &mut around, 30.0, |animals, _| {
-            assert!(!matches!(animals[0].1.mind.task, Task::Chasing { .. }), "it went after what was out of reach");
+            assert!(
+                !matches!(animals[0].1.mind.task, Task::Chasing { .. }),
+                "it went after what was out of reach"
+            );
         });
     }
 

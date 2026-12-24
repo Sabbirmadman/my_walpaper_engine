@@ -431,6 +431,42 @@ pub struct Roam {
     /// Name of the walker it keeps close to, as a young one does its mother.
     #[serde(default)]
     pub follows: Option<String>,
+    /// For fliers: held up by their own speed, as birds and pterosaurs are.
+    #[serde(default)]
+    pub flight: Option<Flight>,
+}
+
+/// Flying by one's own speed: banking to turn, flapping to climb, gliding. With
+/// habits `at` things, it also comes down, walks up to them and feeds.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields, default)]
+pub struct Flight {
+    /// Names of the clips on the ground, and for leaping into the air.
+    pub walk: Option<String>,
+    pub stand: Option<String>,
+    pub takeoff: Option<String>,
+    /// Distance each second on foot, and how far one round of the walk carries
+    /// it, in body lengths.
+    pub walk_speed: Option<f32>,
+    pub stride: Option<f32>,
+    /// It stays up while a walker is this near to what it wants to eat.
+    pub wary: f32,
+    /// Seconds from one meal until it wants the next.
+    pub every: f32,
+}
+
+impl Default for Flight {
+    fn default() -> Self {
+        Self {
+            walk: None,
+            stand: None,
+            takeoff: None,
+            walk_speed: None,
+            stride: None,
+            wary: 2.0,
+            every: 40.0,
+        }
+    }
 }
 
 impl Roam {
@@ -443,6 +479,10 @@ impl Roam {
         clips.push(run.clone());
         clips.push(chase.and_then(|chase| chase.attack.clone()));
         clips.push(self.flee.as_ref().map(|flee| flee.animation.clone()).or(run));
+        // Then those of the ground for a flier: walking, standing, leaping off.
+        if let Some(flight) = &self.flight {
+            clips.extend([flight.walk.clone(), flight.stand.clone(), flight.takeoff.clone()]);
+        }
         clips
     }
 }
@@ -967,8 +1007,12 @@ impl Scene {
                 match (&roam.zone, roam.within == [Vec3::ZERO; 2]) {
                     (Some(zone), true) => roam.within = find(zone)?,
                     (None, false) => {}
-                    (Some(_), false) => return Err(format!("\"{label}\" has a zone and \"within\": give one")),
-                    (None, true) => return Err(format!("\"{label}\" roams, so it needs a zone or \"within\"")),
+                    (Some(_), false) => {
+                        return Err(format!("\"{label}\" has a zone and \"within\": give one"));
+                    }
+                    (None, true) => {
+                        return Err(format!("\"{label}\" roams, so it needs a zone or \"within\""));
+                    }
                 }
             }
             if let Some(scatter) = &mut object.scatter {
@@ -981,7 +1025,9 @@ impl Scene {
                     }
                     (None, false) => {}
                     (Some(_), false) => return Err(format!("\"{label}\" has a zone and \"area\": give one")),
-                    (None, true) => return Err(format!("\"{label}\" is scattered, so it needs a zone or \"area\"")),
+                    (None, true) => {
+                        return Err(format!("\"{label}\" is scattered, so it needs a zone or \"area\""));
+                    }
                 }
             }
         }
@@ -1078,8 +1124,22 @@ impl Scene {
                     || roam.chase.is_some()
                     || roam.flee.is_some()
                     || roam.follows.is_some();
-                if social && !roam.walk {
-                    return Err(format!("{label} has habits, but only an animal with \"walk\" can"));
+                if roam.flight.is_some() {
+                    if roam.walk || roam.hop.is_some() {
+                        return Err(format!("{label} has \"flight\", so it can't \"walk\" or \"hop\""));
+                    }
+                    if roam.chase.is_some() || roam.flee.is_some() || roam.follows.is_some() {
+                        return Err(format!("{label} flies, so it can't chase, flee or follow"));
+                    }
+                    if roam.habits.iter().any(|habit| habit.at.as_deref().is_none_or(|at| at == "water")) {
+                        return Err(format!(
+                            "{label} flies, so each habit needs \"at\" with a thing to eat at"
+                        ));
+                    }
+                } else if social && !roam.walk {
+                    return Err(format!(
+                        "{label} has habits, but only an animal with \"walk\" or \"flight\" can"
+                    ));
                 }
                 let named = |name: &str| self.objects.iter().any(|other| other.name == name);
                 let walks = |name: &str| {

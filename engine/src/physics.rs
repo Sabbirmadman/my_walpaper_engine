@@ -202,14 +202,12 @@ impl Physics {
             .friction(0.9)
             .collision_groups(groups(LOOSE, FIXED | WALL | ANIMAL | LOOSE | FLESH));
         let known = self.known.next().map(|bits| bits.map(f32::from_bits));
-        let pose = known.map_or(Pose::from_parts(place.translation, place.rotation), |[a, b, c, x, y, z, w]| {
-            Pose::from_parts(Vec3::new(a, b, c), Quat::from_xyzw(x, y, z, w))
-        });
-        let body = RigidBodyBuilder::dynamic()
-            .pose(pose)
-            .angular_damping(1.5)
-            .linear_damping(0.1)
-            .ccd_enabled(true);
+        let pose = known
+            .map_or(Pose::from_parts(place.translation, place.rotation), |[a, b, c, x, y, z, w]| {
+                Pose::from_parts(Vec3::new(a, b, c), Quat::from_xyzw(x, y, z, w))
+            });
+        let body =
+            RigidBodyBuilder::dynamic().pose(pose).angular_damping(1.5).linear_damping(0.1).ccd_enabled(true);
         let body = self.world.insert(body, collider).0;
         // What hardly moves any more comes to rest, and then costs nothing.
         let rest = self.world.bodies[body].activation_mut();

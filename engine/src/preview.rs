@@ -262,6 +262,9 @@ fn obey(
             }
             "zoom" => orbit.zoom(numbers.next().unwrap_or(0.0)),
             "reset" => orbit.reset(),
+            // The scene file has changed. A tank in which nothing moves would
+            // only see that a second later, but any command wakes it.
+            "look" => {}
             "quality" if rest == "light" || rest == "normal" => {
                 to.entity(*camera).insert(quality(rest == "light"));
             }

@@ -89,9 +89,9 @@ export function openAssets({ db, root, starters, studio, changed }) {
 
   /** The files a scene uses, as they are written in it. */
   function usedBy(scene) {
-    const used = new Set((scene.objects ?? []).map((object) => object.shape?.file).filter(Boolean));
-    if (scene.sky?.picture) used.add(`skies/${path.posix.basename(scene.sky.picture)}`);
-    for (const material of Object.values(scene.materials ?? {})) {
+    const used = new Set([scene?.objects ?? []].flat().map((object) => object?.shape?.file).filter(Boolean));
+    if (scene?.sky?.picture) used.add(`skies/${path.posix.basename(scene.sky.picture)}`);
+    for (const material of Object.values(scene?.materials ?? {})) {
       for (const layer of [material, material?.cover]) if (layer?.texture?.name) used.add(`textures/${layer.texture.name}`);
     }
     return used;

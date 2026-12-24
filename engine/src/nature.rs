@@ -13,7 +13,10 @@ use crate::{
     soil::Soil,
     times,
     water::Pool,
-    world::{PartOfScene, shelf::{self, Shelf}},
+    world::{
+        PartOfScene,
+        shelf::{self, Shelf},
+    },
 };
 
 /// The drawn pieces of the ground and the water in it.

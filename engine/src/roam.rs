@@ -8,6 +8,7 @@ use bevy::{gltf::Gltf, prelude::*, world_serialization::WorldInstanceReady};
 use rapier3d::prelude::RigidBodyHandle;
 
 use crate::{
+    flight::{self, Wings},
     habits::{self, Mind, Task},
     hunt::{Hunting, Tongue},
     legs::Legs,
@@ -76,6 +77,8 @@ pub struct Roamer {
     dead: Option<f32>,
     /// Habits, chases and who it follows.
     pub mind: Mind,
+    /// For a flier that is held up by its own speed.
+    pub wings: Option<Box<Wings>>,
     route: Route,
     /// How many goals in a row it found no way to.
     lost: u8,
@@ -221,6 +224,8 @@ impl Roamer {
         let rest = random.between(0.0, roam.rest);
         let hungry = roam.hunt.as_ref().map_or(0.0, |hunt| random.between(0.1, 0.8) * hunt.hungry);
         let body = around.physics.add_animal(build, middle);
+        let wings = roam.flight.as_ref().filter(|_| kind == Kind::Flies);
+        let wings = wings.map(|flight| Box::new(Wings::new(flight, roam.speed, &mut random)));
         let after = roam.chase.as_ref().map_or(0.0, |chase| random.between(0.1, 1.0) * chase.every);
         let mut roamer = Self {
             roam: roam.clone(),
@@ -250,6 +255,7 @@ impl Roamer {
             dash: None,
             held: false,
             away: 0.0,
+            wings,
             started: false,
             full: (build, size.z.max(0.001), size.x.min(size.z * 1.2)),
             size: 1.0,
@@ -287,6 +293,13 @@ impl Roamer {
     /// Tells it where the things are that it has habits at.
     pub fn knows(&mut self, place: impl Fn(&str) -> Option<(Vec3, f32)>) {
         self.mind.spots = self.roam.habits.iter().map(|habit| place(habit.at.as_deref()?)).collect();
+    }
+
+    /// Lets a flier see whether it is quiet at its food.
+    pub fn notice(&mut self, walkers: &[Vec3]) {
+        if let Some(wings) = &mut self.wings {
+            wings.notice(&self.mind.spots, &self.roam, walkers, &mut self.random);
+        }
     }
 
     fn set_off(&mut self, task: Task) {
@@ -608,6 +621,8 @@ impl Roamer {
             && self.dash.is_none()
             && !self.held
             && self.dead.is_none()
+            // Those with wings look for their food themselves.
+            && self.wings.is_none()
             && self.mind.task == Task::Free
             && self.doing == Doing::Going
             && !matches!(self.kind, Kind::Hops(_))
@@ -766,7 +781,8 @@ impl Roamer {
         }
     }
 
-    fn on_foot(&self) -> bool {
+    /// Whether it lives on the ground.
+    pub fn on_foot(&self) -> bool {
         matches!(self.kind, Kind::Walks | Kind::Hops(_))
     }
 
@@ -1011,8 +1027,10 @@ impl Roamer {
         let body = around.physics.body(self.body);
         let (at, speed) = (body.translation(), body.linvel());
         let [low, high] = self.roam.within;
-        let lost = !at.is_finite() || at.y < low.y - 3.0 || at.y > high.y + 6.0;
-        if lost || (at.xz() - at.xz().clamp(low.xz() - 1.0, high.xz() + 1.0)).length() > 0.5 {
+        // One with wings comes down from its sky to eat, also beside it.
+        let (floor, margin) = if self.wings.is_some() { (-1.0, 4.0) } else { (low.y - 3.0, 1.0) };
+        let lost = !at.is_finite() || at.y < floor || at.y > high.y + 6.0;
+        if lost || (at.xz() - at.xz().clamp(low.xz() - margin, high.xz() + margin)).length() > 0.5 {
             let start = self.somewhere(around, None);
             let body = around.physics.body_mut(self.body);
             body.set_translation(start, true);
@@ -1045,6 +1063,7 @@ impl Roamer {
                 }
                 (None, 1.0, 0.0)
             }
+            Kind::Flies if self.wings.is_some() => self.soar(around, at, speed, seconds),
             Kind::Swims | Kind::Flies => match self.settle(around, at, seconds) {
                 Some(speed) if self.landed => (Some(speed), 1.0, 20.0),
                 Some(speed) => (Some(speed), 0.0, 12.0),
@@ -1069,7 +1088,8 @@ impl Roamer {
         };
         let off = around.physics.standing_on_animal(self.body);
         let still = wanted.is_none_or(|wanted| wanted.length() < 0.01) && off.is_none();
-        around.physics.grip(self.body, if still && (self.on_foot() || self.landed) { 1.2 } else { 0.0 });
+        let down = self.landed || self.wings.as_ref().is_some_and(|wings| wings.on_ground());
+        around.physics.grip(self.body, if still && (self.on_foot() || down) { 1.2 } else { 0.0 });
         let facing = self.lies_along(around, at, seconds);
         let body = around.physics.body_mut(self.body);
         body.set_gravity_scale(weight, true);
@@ -1083,6 +1103,23 @@ impl Roamer {
             // Nobody stays sitting on somebody else.
             body.set_linvel(off * 0.7 + Vec3::Y * speed.y, true);
         }
+    }
+
+    /// One moment of a flier that is held up by its own speed.
+    fn soar(&mut self, around: &Around, at: Vec3, speed: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
+        let Some(wings) = &mut self.wings else { return (None, 1.0, 0.0) };
+        let before = std::mem::discriminant(&wings.clip());
+        let step = wings.fly(around, &self.roam, self.build, at, speed, seconds, &mut self.random);
+        let now = wings.clip();
+        if crate::times::wanted()
+            && before != std::mem::discriminant(&now)
+            && !matches!(now, flight::Clip::Flap | flight::Clip::Glide)
+        {
+            eprintln!("@time {} {now:?} at {at:.1}", self.name);
+        }
+        self.facing = step.facing;
+        self.speed = step.velocity.length();
+        (Some(step.velocity), step.weight, step.quick)
     }
 
     fn touch_water(&mut self, around: &mut Around, at: Vec3, speed: Vec3, under: f32) {
@@ -1666,6 +1703,10 @@ impl Roamer {
             return now;
         }
         if !self.on_foot() && !self.landed && self.dead.is_none() {
+            if let Some(wings) = &self.wings {
+                // Down on its feet it stands on the ground, as walkers do.
+                place.translation.y -= self.build.radius * wings.down();
+            }
             place.rotation = self.facing;
             return place;
         }
@@ -1853,6 +1894,10 @@ fn animate(
             }
             continue;
         }
+        if let Some((roamer, wings)) = roamer.and_then(|roamer| Some((roamer, roamer.wings.as_ref()?))) {
+            flap(roamer, wings, entity, &mut player, &mut transitions, &mut playing);
+            continue;
+        }
         let other = roamer.and_then(Roamer::other_clip).and_then(|i| playing.others.get(i).copied());
         let wanted = match roamer {
             Some(roamer) if roamer.doing == Doing::Paddling => playing.swimming,
@@ -1897,6 +1942,51 @@ fn animate(
                 clip.set_speed(roamer.pace(long));
             }
         }
+    }
+}
+
+/// The animations of a flier that is held up by its own speed: flapping,
+/// gliding, its habits, and walking, standing and leaping off.
+fn flap(
+    roamer: &Roamer,
+    wings: &Wings,
+    entity: Entity,
+    player: &mut AnimationPlayer,
+    transitions: &mut AnimationTransitions,
+    playing: &mut Playing,
+) {
+    let habits = roamer.roam.habits.len();
+    let other = |i: usize| playing.others.get(i).copied().unwrap_or((playing.moving, 1.0));
+    let clip = wings.clip();
+    // Those of the ground come after the ones for chasing and fleeing.
+    let (wanted, long) = match clip {
+        flight::Clip::Flap => (playing.moving, playing.seconds),
+        flight::Clip::Glide => (playing.resting, 1.0),
+        flight::Clip::Eat(habit) => other(habit),
+        flight::Clip::Walk => other(habits + 3),
+        flight::Clip::Stand => other(habits + 4),
+        flight::Clip::Takeoff => other(habits + 5),
+    };
+    if playing.now != Some(wanted) {
+        playing.now = Some(wanted);
+        let loops = matches!(clip, flight::Clip::Flap | flight::Clip::Glide);
+        let start = if loops { entity.to_bits() as f32 * 0.618 % 3.0 } else { 0.0 };
+        let active = transitions.play(player, wanted, Duration::from_millis(300));
+        active.set_speed(1.0).seek_to(start);
+        if clip != flight::Clip::Takeoff {
+            active.repeat();
+        }
+    }
+    if let Some(active) = player.animation_mut(wanted) {
+        active.set_speed(match clip {
+            flight::Clip::Walk => {
+                let stride = wings.stride().unwrap_or(0.3) * roamer.length;
+                (roamer.speed * long / stride.max(0.001)).clamp(0.35, 2.5)
+            }
+            // The whole leap, however long it was drawn.
+            flight::Clip::Takeoff => (long / flight::LEAP).max(1.0),
+            _ => 1.0,
+        });
     }
 }
 

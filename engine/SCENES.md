@@ -141,6 +141,14 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   themselves, together, and show best in a dim scene. Any model flashes if a glowing material in its file has the extras
   `{"flash": 3}`, the seconds from one flash to the next.
 - Glowing dust: tiny glowing spheres with `scatter` and `roam`.
+- Birds and pterosaurs: without `flight` a flier drifts from place to place. With it, its own speed holds it up: it banks
+  to turn, flaps to climb and keeps its speed, and glides in between. `speed` is its cruising speed, `within` its sky,
+  `moving` the flapping clip and `resting` the gliding one. A sky at least 3 deep leaves it room to turn.
+  `"flight": {"walk", "stand", "takeoff", "walk_speed", "stride", "wary", "every"}` names its clips on the ground.
+  With `habits` that are `at` things (eggs, a carcass), it comes down about every `every` seconds while no walking
+  animal is within `wary` of the thing, walks up to it, plays the habit's clip, and leaps back into the air. It leaves
+  early when one comes too near. In the model, the origin is the middle of the body in the flying clips and the ground
+  under it in those for the ground.
 
 ### Things that live
 

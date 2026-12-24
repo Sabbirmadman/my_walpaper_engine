@@ -16,6 +16,7 @@ mod check;
 mod edit;
 mod fall;
 mod fit;
+mod flight;
 mod follow;
 mod habits;
 mod hud;
@@ -40,9 +41,9 @@ mod shell;
 mod soil;
 mod solids;
 mod sources;
-mod stages;
 #[cfg(any(target_os = "macos", windows))]
 mod spare;
+mod stages;
 mod tide;
 mod times;
 mod touch;

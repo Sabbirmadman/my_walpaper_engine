@@ -745,15 +745,16 @@ function notice(title, detail = "") {
   box.hidden = !title;
   box.firstElementChild.textContent = title;
   box.lastElementChild.textContent = detail;
+  box.classList.toggle("calm", state.status === "waiting");
 }
 
 function showState() {
   const { status, detail, problem, wallpaper } = state;
   // View mode of the finished app stays free of words unless something is wrong.
-  const waiting = { starting: "Starting", building: "Building the latest change" }[status];
+  const waiting = { starting: "Starting", building: "Building the latest change", waiting: "The engine file is in use" }[status];
   if (status === "failed") notice("The engine could not start", detail);
   else if (problem) notice("This wallpaper has a mistake in it", problem);
-  else if (waiting && (mode === "edit" || state.developing)) notice(waiting);
+  else if (waiting && (mode === "edit" || state.developing)) notice(waiting, detail);
   else notice("");
   showBusy();
   document.body.classList.toggle("developing", state.developing);

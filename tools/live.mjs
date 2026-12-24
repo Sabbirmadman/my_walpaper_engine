@@ -6,7 +6,7 @@
 //   node tools/live.mjs 2d     the earlier flat version
 
 import { spawn, execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, watch } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, watch } from "node:fs";
 import path from "node:path";
 
 const flat = process.argv[2] === "2d";
@@ -61,6 +61,36 @@ function rustSettings() {
   return { env, cargo: existsSync(cargo) ? cargo : "cargo" };
 }
 const rust = rustSettings();
+const finished = path.join(root, "target", "debug", `${program}${exe}`);
+
+// Windows won't let a running program be replaced. So a build fails without
+// anything wrong in the code when somebody started the finished engine itself.
+function shutOut(output) {
+  if (!windows) return false;
+  return /^error: linking with .* exit code: 1104\b/m.test(output) || (output.includes(finished) && /\(os error (5|32)\)/.test(output));
+}
+function inUse() {
+  try {
+    closeSync(openSync(finished, "r+"));
+    return false;
+  } catch (error) {
+    return error.code === "EBUSY";
+  }
+}
+
+// Every try compiles the whole engine again, so look first whether the file is
+// free.
+let looking;
+let tries = 0;
+function buildWhenFree() {
+  const detail = `Another program is running it, so the latest change has to wait. Until then this is the version before. It goes on by itself when that program is closed.\n${finished}`;
+  report("waiting", detail);
+  looking = setInterval(() => {
+    if (!inUse()) build();
+    // The version before may only just have opened, and said that it runs.
+    else app.report("waiting", detail);
+  }, 2000);
+}
 
 function build() {
   if (building) {
@@ -68,6 +98,7 @@ function build() {
     return;
   }
   building = true;
+  clearInterval(looking);
   report("building");
   let output = "";
   const cargo = spawn(rust.cargo, ["build", "--message-format=short"], { cwd: root, env: rust.env });
@@ -79,16 +110,18 @@ function build() {
       buildAgain = false;
       build();
     } else if (code === 0) {
+      tries = 0;
       start();
+    } else if (shutOut(output) && (inUse() || ++tries < 3)) {
+      buildWhenFree();
     } else {
+      tries = 0;
       // The last working version keeps running underneath.
       const errors = output.split(/\r?\n/).filter((line) => /error|-->/.test(line));
       report("failed", (errors.length ? errors.join("\n") : output).slice(0, 4000));
     }
   });
 }
-
-const finished = path.join(root, "target", "debug", `${program}${exe}`);
 
 function start() {
   // Run a copy, because Windows won't let a running program be rebuilt.

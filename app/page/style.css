@@ -67,6 +67,7 @@ body.view.idle #dock { opacity: 0; translate: -50% 14px; pointer-events: none; }
 #notice strong { font-weight: 500; }
 #notice pre { margin: 6px 0 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--wrong); user-select: text; -webkit-user-select: text; }
 #notice pre:empty { display: none; }
+#notice.calm pre { font: inherit; color: inherit; }
 
 /* While something is put in or taken out. In View mode it has no words. */
 #busy { position: absolute; z-index: 2; top: 24px; left: 50%; translate: -50%; display: flex; align-items: center; gap: 10px; padding: 9px 16px 9px 11px; border-radius: 20px; background: rgb(18 22 21 / 0.72); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); font-weight: 500; animation: come 0.15s; }

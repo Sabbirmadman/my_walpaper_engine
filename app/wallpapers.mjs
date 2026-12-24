@@ -49,13 +49,14 @@ export function openWallpapers({ db, scenes, starters }) {
   /** Reads what is new in the scenes folder. */
   function sync() {
     for (const file of files()) {
-      const { mtimeMs, birthtimeMs } = statSync(path.join(scenes, file));
+      const { mtimeMs, birthtimeMs } = statSync(path.join(scenes, file), { throwIfNoEntry: false }) ?? {};
+      if (!mtimeMs) continue; // It was just taken away.
       const changed = Math.round(mtimeMs);
       const known = sql("SELECT changed FROM wallpapers WHERE file = ?").get(file);
       if (known?.changed === changed) continue;
       let scene;
       try {
-        scene = JSON.parse(readFileSync(path.join(scenes, file), "utf8"));
+        scene = Object(JSON.parse(readFileSync(path.join(scenes, file), "utf8")));
       } catch {
         continue; // Half written, or a mistake that the engine will report.
       }
@@ -63,7 +64,7 @@ export function openWallpapers({ db, scenes, starters }) {
         file,
         name: String(scene.name || file.replace(/\.json$/, "").replaceAll("-", " ")),
         description: String(scene.description ?? ""),
-        lamp: color(scene.lights?.find((light) => color(light.color))?.color),
+        lamp: color([scene.lights].flat().find((light) => color(light?.color))?.color),
         sky: JSON.stringify([scene.sky?.top, scene.sky?.horizon, scene.sky?.ground].map(color).filter(Boolean)),
         changed,
       };
