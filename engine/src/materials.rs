@@ -141,6 +141,7 @@ pub struct WaterSettings {
     pub tint: Vec4,
     pub bounds: Vec4,
     /// Columns along x and z and how wide one is, or nothing if it lies still.
+    /// The last is 1 if it is not to mirror what stands around it.
     pub columns: Vec4,
 }
 

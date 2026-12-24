@@ -44,6 +44,8 @@ pub struct Upscale {
     pub ratio: f32,
     /// From 0 to 1.
     pub sharpness: f32,
+    /// Whether it puts several pictures together. It has to unless the ratio is 1.
+    pub over_time: bool,
     small: UVec2,
     full: UVec2,
     aside: Option<NormalizedRenderTarget>,
@@ -51,7 +53,14 @@ pub struct Upscale {
 
 impl Upscale {
     pub fn new(ratio: f32, sharpness: f32) -> Self {
-        Self { ratio: ratio.clamp(1.0, 3.0), sharpness, small: UVec2::ONE, full: UVec2::ONE, aside: None }
+        Self {
+            ratio: ratio.clamp(1.0, 3.0),
+            sharpness,
+            over_time: true,
+            small: UVec2::ONE,
+            full: UVec2::ONE,
+            aside: None,
+        }
     }
 
     /// How much finer scans are drawn than usual, because the full picture
@@ -73,7 +82,8 @@ struct Sizes {
     full: Vec2,
     jitter: Vec2,
     sharpness: f32,
-    empty: f32,
+    /// 1 if only this picture counts.
+    alone: f32,
 }
 
 /// The full picture until now, and the one that is being made.
@@ -149,7 +159,7 @@ fn shrink(
         camera.physical_target_size = Some(small);
         camera.physical_viewport_size = Some(small);
         view.viewport = UVec4::new(0, 0, small.x, small.y);
-        jitter.offset = shift(pictures.0, upscale.ratio);
+        jitter.offset = if upscale.over_time { shift(pictures.0, upscale.ratio) } else { Vec2::ZERO };
     }
 }
 
@@ -284,7 +294,7 @@ fn scale_up(
         full: upscale.full.as_vec2(),
         jitter: jitter.offset,
         sharpness: upscale.sharpness,
-        empty: 0.0,
+        alone: if upscale.over_time { 0.0 } else { 1.0 },
     };
     let sizes = ctx.render_device().create_buffer_with_data(&BufferInitDescriptor {
         label: Some("upscale"),

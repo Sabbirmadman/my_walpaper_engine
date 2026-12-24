@@ -9,6 +9,7 @@ struct Sizes {
     // How far this picture is shifted, in its own points.
     jitter: vec2<f32>,
     sharpness: f32,
+    alone: f32,
 }
 
 @group(0) @binding(0) var<uniform> sizes: Sizes;
@@ -66,6 +67,10 @@ fn grow(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let last = vec2<i32>(sizes.small) - 1;
     let here = clamp(vec2<i32>(floor(at)), vec2<i32>(0), last);
     let ratio = sizes.full.y / sizes.small.y;
+    if sizes.alone > 0.0 {
+        let only = clamp(textureLoad(picture, here, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        return vec4<f32>(sqrt(only), 7.0);
+    }
 
     var shades: array<vec3<f32>, 9>;
     var away: array<f32, 9>;

@@ -8,7 +8,7 @@
 //!     home C:\Users\me\Terrarium
 //!     open target/live/wallpaper.json
 //!     screen \\.\DISPLAY1
-//!     quality light
+//!     graphics preset light
 //!     fps 30
 //!     battery rest
 //!
@@ -40,7 +40,8 @@ pub struct Orders {
     pub scene: PathBuf,
     /// As Windows calls it, or nothing for the main one.
     pub screen: String,
-    pub light: bool,
+    /// How it is drawn, see `graphics.rs`.
+    pub graphics: Option<String>,
     /// The most pictures a second.
     pub fps: Option<String>,
     /// Whether to rest while no cable is in.
@@ -56,7 +57,7 @@ impl Orders {
                 "home" => orders.home = Some(how.into()),
                 "open" => orders.scene = how.into(),
                 "screen" => orders.screen = how.into(),
-                "quality" => orders.light = how == "light",
+                "graphics" => orders.graphics = Some(how.into()),
                 "fps" => orders.fps = Some(how.into()),
                 "battery" => orders.save_battery = how == "rest",
                 _ => {}
@@ -113,12 +114,7 @@ mod here {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        camera::{Eye, quality},
-        library::Part,
-        tray,
-        world::SceneFile,
-    };
+    use crate::{graphics::Graphics, library::Part, tray, world::SceneFile};
 
     type Handle = *mut c_void;
 
@@ -524,10 +520,10 @@ mod here {
     fn begin(
         file: PathBuf,
         own: Own,
-    ) -> impl FnMut(Commands, Res<EventLoopProxyWrapper>, Single<Entity, With<Eye>>, Res<Wallpaper>, ResMut<Pace>)
+    ) -> impl FnMut(Commands, Res<EventLoopProxyWrapper>, Res<Wallpaper>, ResMut<Graphics>, ResMut<Pace>)
     {
-        move |mut commands, proxy, camera, wallpaper, mut pace| {
-            draw_as(&wallpaper.orders, *camera, &mut commands, &mut pace);
+        move |mut commands, proxy, wallpaper, mut graphics, mut pace| {
+            draw_as(&wallpaper.orders, &mut graphics, &mut pace);
             let (to, news) = mpsc::channel();
             commands.insert_resource(News(Mutex::new(news)));
             let (file, own, orders) = (file.clone(), own.clone(), wallpaper.orders.clone());
@@ -599,8 +595,15 @@ mod here {
         process::exit(code);
     }
 
-    fn draw_as(orders: &Orders, camera: Entity, commands: &mut Commands, pace: &mut Pace) {
-        commands.entity(camera).insert(quality(orders.light));
+    fn draw_as(orders: &Orders, graphics: &mut ResMut<Graphics>, pace: &mut Pace) {
+        // Only what is new, because every change of it is passed on.
+        let mut new = Graphics::clone(graphics);
+        if let Some(words) = &orders.graphics
+            && let Err(problem) = new.choose(words)
+        {
+            eprintln!("{problem}");
+        }
+        graphics.set_if_neq(new);
         if let Some(fps) = &orders.fps
             && let Err(problem) = pace.choose(fps)
         {
@@ -613,8 +616,7 @@ mod here {
         mut wallpaper: ResMut<Wallpaper>,
         mut pace: ResMut<Pace>,
         mut file: ResMut<SceneFile>,
-        camera: Single<Entity, With<Eye>>,
-        mut commands: Commands,
+        mut graphics: ResMut<Graphics>,
     ) {
         let Ok(news) = news.0.lock() else { return };
         for now in news.try_iter() {
@@ -626,7 +628,7 @@ mod here {
                 wallpaper.ready = Some(Instant::now() + OPENS);
             }
             if orders != wallpaper.orders {
-                draw_as(&orders, *camera, &mut commands, &mut pace);
+                draw_as(&orders, &mut graphics, &mut pace);
                 wallpaper.orders = orders;
             }
             if now.whole != wallpaper.whole {
@@ -692,14 +694,12 @@ mod tests {
     #[test]
     fn orders_are_read_line_by_line() {
         let orders = Orders::from(
-            "home C:\\My tanks\nopen some where/tank.json\nscreen \\\\.\\DISPLAY2\nquality light\nfps 30\nnew thing\n",
+            "home C:\\My tanks\nopen some where/tank.json\nscreen \\\\.\\DISPLAY2\ngraphics preset light\nfps 30\nnew thing\n",
         );
         assert_eq!(orders.home, Some(PathBuf::from("C:\\My tanks")));
         assert_eq!(orders.scene, PathBuf::from("some where/tank.json"));
-        assert_eq!(
-            (orders.screen.as_str(), orders.light, orders.save_battery),
-            ("\\\\.\\DISPLAY2", true, false)
-        );
+        assert_eq!((orders.screen.as_str(), orders.save_battery), ("\\\\.\\DISPLAY2", false));
+        assert_eq!(orders.graphics.as_deref(), Some("preset light"));
         assert_eq!(orders.fps.as_deref(), Some("30"));
         assert!(Orders::from("battery rest").save_battery);
     }

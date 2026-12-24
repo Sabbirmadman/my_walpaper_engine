@@ -20,7 +20,7 @@ use bevy::{
 use serde_json::Value;
 
 use crate::{
-    camera::{Eye, Orbit, is_light},
+    camera::{Eye, Orbit},
     materials::{SceneLook, SurfaceMaterial},
     shell::{Mask, Sheet},
     simpler::Alone,
@@ -390,7 +390,7 @@ impl Plugin for LibraryPlugin {
 pub struct Unseen(f32);
 
 const UNSEEN: Unseen = Unseen(1.0);
-/// In light quality, where a drawn point covers four of the picture's.
+/// Where a drawn point covers four of the picture's or more.
 const UNSEEN_IN_LIGHT: Unseen = Unseen(2.0);
 
 impl Default for Unseen {
@@ -399,14 +399,14 @@ impl Default for Unseen {
     }
 }
 
-/// Moves the distances where versions take over when the quality changes.
+/// Moves the distances where versions take over when the picture is drawn smaller.
 fn follow_quality(
     eye: Query<&Upscale, (With<Eye>, Changed<Upscale>)>,
     mut unseen: ResMut<Unseen>,
     mut ranges: Query<&mut VisibilityRange>,
 ) {
     let Ok(upscale) = eye.single() else { return };
-    let wanted = if is_light(upscale) { UNSEEN_IN_LIGHT } else { UNSEEN };
+    let wanted = if upscale.ratio >= 2.0 { UNSEEN_IN_LIGHT } else { UNSEEN };
     if *unseen == wanted {
         return;
     }

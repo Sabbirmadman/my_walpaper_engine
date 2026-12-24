@@ -21,7 +21,7 @@ const show = (picture, type = "image/jpeg") => ({ content: [{ type: "image", dat
  * `current()` is the open wallpaper's file, `open(file)` shows one, `view()` is
  * the picture on screen, or nothing while something else is drawn over it.
  */
-export function createWork({ root, wallpapers, assets, files, studio, current, open, view }) {
+export function createWork({ root, wallpapers, assets, files, studio, graphics, current, open, view }) {
   const scenePath = (file) => path.join(root, "scenes", file);
   const known = (file = current()) => {
     const name = String(file ?? "").replace(/^scenes\//, "");
@@ -131,6 +131,12 @@ ${left.join("\n") || "- none"}`;
       if (before === undefined) throw new Error("There is no earlier version.");
       files.write(`scenes/${name}`, before);
       return say("The last change is undone.");
+    },
+    read_graphics: () => say(graphics.about() ?? "The engine is still starting. Try again in a moment."),
+    set_graphics({ where, preset, settings, pictures_a_second }) {
+      if (preset === undefined && settings === undefined && pictures_a_second === undefined) throw new Error("Say what to change. read_graphics lists what there is.");
+      graphics.choose({ where, preset, settings, fps: pictures_a_second });
+      return say(where === "desktop" ? "Changed for the wallpaper on the desktop." : "Changed for the page.");
     },
     check_scene: async ({ file }) => say(await problems(read(known(file)))),
     check_life: async ({ file, days = 20 }) => say(await lived(read(known(file)), Math.min(100, Math.max(1, days)))),

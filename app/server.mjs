@@ -12,6 +12,7 @@ import { openAssets } from "./assets.mjs";
 import { createDesktop } from "./desktop.mjs";
 import { createEngine } from "./engine.mjs";
 import { createFiles } from "./files.mjs";
+import { createGraphics } from "./graphics.mjs";
 import { addressFile } from "./home.mjs";
 import { listSkills, readSkill } from "./skills.mjs";
 import { createStudio } from "./studio.mjs";
@@ -26,11 +27,6 @@ const LARGEST_PICTURE = 2_000_000;
 const LARGEST_WORK = 8_000_000; // A whole scene, or a long text.
 /** Pictures of the last scene that can still be on their way when it changes. */
 const LATE = 8;
-/** How the engine can draw. The first is used until one is chosen. */
-const QUALITIES = ["normal", "light"];
-/** The most pictures a second until some are chosen, and what the engine can do. */
-const USUAL_FPS = 24;
-const isFps = (number) => Number.isInteger(number) && number >= 5 && number <= 120;
 /** What assistants did last, for the page. */
 const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
@@ -101,8 +97,7 @@ export function createApp({ root, port = 0, developing = false }) {
   let tools = { grid: false, outline: false, steps: true };
   let editing = false;
   // For the whole app, not for one wallpaper.
-  let quality = QUALITIES.find((one) => one === wallpapers.setting("quality")) ?? QUALITIES[0];
-  let fps = [Number(wallpapers.setting("fps"))].find(isFps) ?? USUAL_FPS;
+  const graphics = createGraphics({ settings: wallpapers, changed: (place, lines) => (place === "desktop" ? desktop.redraw() : command(lines)) });
   let told = "";
   let late = 0;
   let lastPicture = null;
@@ -130,7 +125,7 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const news = () => {
     const wallpaper = about();
-    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, fps, tools, work: working(), desktop: desktop.about(), wallpaper })}\n\n`;
+    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, graphics: graphics.about(), tools, work: working(), desktop: desktop.about(), wallpaper })}\n\n`;
   };
   let closed = false;
   const tell = () => {
@@ -239,15 +234,13 @@ export function createApp({ root, port = 0, developing = false }) {
 
   // --- The desktop and the engine ---
 
-  /** How pictures are drawn, here and on the desktop. */
-  const drawnAs = () => `quality ${quality}\nfps ${fps}`;
-  const desktop = createDesktop({ root, folder, settings: wallpapers, engine: () => engine.binary(), drawn: drawnAs, changed: () => tell() });
+  const desktop = createDesktop({ root, folder, settings: wallpapers, engine: () => engine.binary(), drawn: () => graphics.lines("desktop"), changed: () => tell() });
   desktop.begin();
 
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
-    first: drawnAs,
+    first: () => graphics.lines("page"),
     report(status, detail) {
       if (status === "running") {
         useTools(true); // It may be a new engine.
@@ -272,6 +265,10 @@ export function createApp({ root, port = 0, developing = false }) {
     note(kind, text) {
       state = { ...state, problem: kind === "problem" ? text : "" };
       late = LATE;
+      tell();
+    },
+    graphics(list) {
+      graphics.offered(list);
       tell();
     },
     usage(usage) {
@@ -307,7 +304,7 @@ export function createApp({ root, port = 0, developing = false }) {
   const studio = createStudio({ root, engine: engine.binary });
   const assets = openAssets({ db, root, starters: path.join(starters, "assets"), studio, changed: drew });
   const work = createWork({
-    root, wallpapers, assets, files, studio, open,
+    root, wallpapers, assets, files, studio, open, graphics,
     current: () => file,
     view: () => (settled && viewers.size && !state.build && !(editing && (tools.grid || tools.outline)) ? lastPicture : null),
   });
@@ -389,20 +386,7 @@ export function createApp({ root, port = 0, developing = false }) {
       for (const name of Object.keys(tools)) if (typeof wanted[name] === "boolean") tools = { ...tools, [name]: wanted[name] };
       if (!editing) command("follow"); // Only the marks go, an animal is still followed.
     },
-    "/quality": ({ name }) => {
-      if (!QUALITIES.includes(name)) throw new Error("There is no such quality.");
-      quality = name;
-      wallpapers.set("quality", name);
-      command(`quality ${name}`);
-      desktop.redraw();
-    },
-    "/fps": ({ number }) => {
-      if (!isFps(number)) throw new Error("The pictures a second have to be a whole number from 5 to 120.");
-      fps = number;
-      wallpapers.set("fps", String(number));
-      command(`fps ${number}`);
-      desktop.redraw();
-    },
+    "/graphics": (wanted) => graphics.choose(wanted),
     "/desktop": async ({ on, ...wanted }) => {
       if (on === true) await desktop.put(known(file), withoutHidden());
       else if (on === false) await desktop.takeAway();

@@ -11,8 +11,8 @@ of the computer it takes while someone only looks at it.
    folder. It takes about two minutes and says `TOO MUCH` if a scene goes over
    its limit in `speed-limits.json`.
 3. If it does, run it again with `--parts` to see which part of drawing grew.
-   `TERRARIUM_WITHOUT=ssao,contact,bloom,upscaling` leaves effects out, which
-   says what each one costs.
+   `TERRARIUM_GRAPHICS="corners off contact off glow off size full"` leaves
+   effects out, which says what each one costs.
 4. Compare a picture from before with one from after. Lighter must not mean
    uglier.
 5. Commit each step on its own, so that a step that turns out badly is easy to
@@ -69,12 +69,14 @@ card named in the file; on another one, compare before and after instead.
 - **Draw a smaller picture and scale it up.** `upscale.rs` draws two thirds of
   each side, so less than half of the points, and puts several pictures together
   into a sharp one, in the way of AMD's FSR 2. It is made for every graphics
-  card, but not tried on Apple's yet. `SMALLER` in `camera.rs` says how much
-  smaller.
-- **Let people choose a lighter picture.** `quality light` draws half of each
-  side (`LIGHT` in `camera.rs`), and `quality normal` goes back, at any time.
-  `TERRARIUM_QUALITY=light` starts that way, also for `tools/speed.mjs`. It is a
-  little softer, and wings show it most. Memory stays the same.
+  card, but not tried on Apple's yet.
+- **Let people choose how it is drawn.** `graphics.rs` has the one list of what
+  there is: the size, smoothing, shadows where things touch, dark corners, glow
+  and reflections, and three presets that choose all of it. Everything works from
+  one picture to the next (`graphics preset light`), and
+  `TERRARIUM_GRAPHICS="preset light"` starts that way, also for
+  `tools/speed.mjs`. What is chosen for the page and for the wallpaper is kept
+  apart, and the wallpaper starts light. A new setting has to say what it saves.
 - **Draw see-through skin as solid points with gaps,** as `fin.wesl` does for fins
   and wings. Bevy draws blended things after the water, so they would vanish
   behind it, and every layer would cost again.
@@ -310,6 +312,22 @@ time is counted by its own cycles, of all threads together:
 | Drawing the desert jar, two pictures a second | 33 | 0.3 % | not measured |
 | At rest, both tanks | 1.9 to 2.4 | 0.02 % | 0 % |
 
+The page and the wallpaper have graphics settings of their own, and the wallpaper
+starts light. The forest at 2560x1440, each step in turn with the usual one, on a busy
+computer. So compare within a column, not with the table above:
+
+| | Card, ms a picture | Card's share at 24 a second | At 15 a second |
+|---|---|---|---|
+| High | 20.6 | | |
+| Normal | 14.3 | 55 % | |
+| Light | 10.6 | 32 % | 25 % |
+| Light, a third of each side | 8.1 | 27 % | |
+| The same without the small shadows, dark corners, glow and reflections | 7.8 | | |
+
+- Fewer pictures save more than a still smaller one, which is clearly softer. What is
+  left at the lowest settings, 7.8 ms, doesn't depend on how finely it is drawn.
+- **The share says little on its own.** The card runs slower when it has little to do,
+  and the same work then takes a larger share. One and the same step gave 38 to 58 %.
 - It rests while windows cover its screen, in full screen, while the computer is
   locked and, if wanted, on battery. Then no picture is drawn at all. It keeps its
   1.6 GB of memory (0.6 to 0.9 in the jar), so that it is there again at once.

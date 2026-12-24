@@ -27,6 +27,7 @@ struct Water {
     // The walls around it: lowest x and z, then highest.
     bounds: vec4<f32>,
     // Columns along x and z and how wide one is, or nothing if it lies still.
+    // The last is 1 if the water is not to mirror what stands around it.
     columns: vec4<f32>,
 }
 
@@ -148,6 +149,9 @@ fn foam_pattern(at: vec2<f32>) -> f32 {
 // Follows a reflected ray through the picture until it meets something. Returns
 // that colour, and how sure it is.
 fn mirrored(start: vec3<f32>, direction: vec3<f32>, grain: f32) -> vec4<f32> {
+    if water.columns.w > 0.5 {
+        return vec4<f32>(0.0);
+    }
 @if(DEPTH_PREPASS) {
     var reach = 0.03 + grain * 0.05;
     var before = 0.0;

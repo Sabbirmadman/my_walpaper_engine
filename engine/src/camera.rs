@@ -5,21 +5,12 @@ use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     light::{DirectionalLightShadowMap, PointLightShadowMap, ShadowFilteringMethod},
-    pbr::{
-        ContactShadows, DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion,
-        ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission,
-    },
-    post_process::bloom::Bloom,
+    pbr::{DistanceFog, FogFalloff, ScreenSpaceTransmission},
     prelude::*,
-    render::{
-        camera::MipBias,
-        view::{ColorGrading, ColorGradingGlobal},
-    },
+    render::view::{ColorGrading, ColorGradingGlobal},
 };
 
-use crate::{
-    materials::WaterMaterial, nature::Drawn, pace::Pace, scene, times::without, upscale::Upscale, water::Pool,
-};
+use crate::{materials::WaterMaterial, nature::Drawn, pace::Pace, scene, water::Pool};
 
 /// Where the camera should be. It glides there rather than jumping.
 #[derive(Resource)]
@@ -227,27 +218,9 @@ impl Plugin for CameraPlugin {
     }
 }
 
-/// How many times smaller each side is drawn. This is what FSR takes for quality.
-const SMALLER: f32 = 1.5;
-/// The same for whoever wants a lighter picture.
-const LIGHT: f32 = 2.0;
-/// From 0 to 1. More than this shows the steps in the edges of moving things.
-const SHARPNESS: f32 = 0.3;
-
-/// What makes the full picture from a smaller one, in light quality or the
-/// normal one. The camera can get the other one at any time.
-pub fn quality(light: bool) -> (MipBias, Upscale) {
-    let smaller = if light { LIGHT } else { SMALLER };
-    let upscale = Upscale::new(if without("upscaling") { 1.0 } else { smaller }, SHARPNESS);
-    (upscale.finer(), upscale)
-}
-
-pub fn is_light(upscale: &Upscale) -> bool {
-    upscale.ratio == LIGHT
-}
-
+/// What people can choose is added by `graphics.rs`.
 fn spawn(mut commands: Commands) {
-    let mut camera = commands.spawn((
+    commands.spawn((
         (Eye, Camera3d::default()),
         Hdr,
         ShadowLodOrigin,
@@ -256,28 +229,11 @@ fn spawn(mut commands: Commands) {
         ScreenSpaceTransmission::default(),
         Tonemapping::AcesFitted,
         DebandDither::Disabled,
-        Bloom { intensity: 0.06, ..Bloom::NATURAL },
-        ScreenSpaceAmbientOcclusion {
-            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
-            ..default()
-        },
-        // The small dark shadows right where things touch.
-        ContactShadows { linear_steps: 16, thickness: 0.08, length: 0.12 },
         ShadowFilteringMethod::Temporal,
         // Only does something inside the water. Adding it there would stop the
         // picture while everything is prepared again.
         in_water(Vec3::ONE, 1.0),
     ));
-    camera.insert(quality(std::env::var("TERRARIUM_QUALITY").is_ok_and(|name| name == "light")));
-    if without("ssao") {
-        camera.remove::<ScreenSpaceAmbientOcclusion>();
-    }
-    if without("contact") {
-        camera.remove::<ContactShadows>();
-    }
-    if without("bloom") {
-        camera.remove::<Bloom>();
-    }
 }
 
 /// What water does to light on its way: `tint` is what is left of each colour

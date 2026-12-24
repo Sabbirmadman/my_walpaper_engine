@@ -2,11 +2,11 @@
 //!
 //! Each frame goes to standard output as a length (4 bytes, little endian) and
 //! a JPEG. Input comes back on standard input, one command per line:
-//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. `quality light`
-//! draws a smaller picture, which is less work, and `quality normal` the usual
-//! one. With `TERRARIUM_QUALITY=light` it starts with the light one. `fps 30` makes
-//! so many pictures a second at most, from 5 to 120, and `TERRARIUM_FPS=30` does
-//! so from the start, also in a window.
+//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. `fps 30`
+//! makes so many pictures a second at most, from 5 to 120. `graphics preset light`
+//! or `graphics size full glow off` changes how it is drawn, see graphics.rs. With
+//! `TERRARIUM_FPS=30` and `TERRARIUM_GRAPHICS="preset light"` it starts that way,
+//! also in a window.
 //!
 //! For making scenes: `check` looks for things that clip or float and says so in
 //! lines that start with `@check` (as one line of JSON with `check json`).
@@ -24,7 +24,8 @@
 //! `@inside nowhere` that no place is dry and open enough.
 //!
 //! Notes about the scene file go to standard error as `@scene NAME` or
-//! `@problem WHAT`, and what the app uses as `@usage {...}`.
+//! `@problem WHAT`, and what the app uses as `@usage {...}`. A line
+//! `@graphics {...}` lists what can be chosen, once it runs.
 //!
 //! With `--measure 2560x1440` it draws as fast as it can and sends nothing, so
 //! that only the drawing counts. See tools/speed.mjs.
@@ -46,7 +47,7 @@ use bevy::{
     camera::RenderTarget,
     prelude::*,
     render::{
-        Render, RenderApp, RenderSystems,
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         render_asset::RenderAssets,
         render_resource::{
             Buffer, BufferDescriptor, BufferUsages, CommandEncoderDescriptor, MapMode, PipelineCache,
@@ -61,18 +62,17 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use wgpu::SubmissionIndex;
 
 use crate::{
-    camera::{Eye, Orbit, quality},
+    camera::{Eye, Orbit},
     check::{Checks, Say},
     edit::{Around, Editor},
     follow::Follow,
+    graphics::{self, Graphics},
     life::Clock,
     pace::Pace,
     player::{Player, Wish},
     times, usage,
     world::SceneFile,
 };
-
-const SIZE: UVec2 = UVec2::new(1920, 1080);
 
 pub struct PreviewPlugin {
     /// How large the pictures are if it is only here to be measured.
@@ -83,7 +83,21 @@ pub struct PreviewPlugin {
 struct Input(Mutex<mpsc::Receiver<String>>, VecDeque<String>);
 
 #[derive(Resource, Clone)]
-struct Picture(Handle<Image>, UVec2);
+struct Picture {
+    image: Handle<Image>,
+    size: UVec2,
+}
+
+impl Picture {
+    fn new(size: UVec2, images: &mut Assets<Image>) -> Self {
+        let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        Self { image: images.add(image), size }
+    }
+}
+
+/// A picture as it came from the card, and its size.
+type Points = (Vec<u8>, UVec2);
 
 #[derive(Resource)]
 struct Output {
@@ -94,11 +108,12 @@ struct Output {
     waited: Option<u32>,
     opened: Opened,
     /// Nobody gets them while it is measured.
-    frames: Option<mpsc::SyncSender<Vec<u8>>>,
+    frames: Option<mpsc::SyncSender<Points>>,
 }
 
 struct Coming {
     buffer: Buffer,
+    size: UVec2,
     order: SubmissionIndex,
     here: Arc<AtomicBool>,
 }
@@ -111,25 +126,26 @@ pub struct Opened(pub Arc<AtomicBool>);
 /// So many pictures can be on their way while the next one is drawn, which
 /// saves waiting for each.
 const ON_THE_WAY: usize = 3;
+/// After so many pictures and two more, the first one is complete.
+const SETTLED: u32 = 8;
 /// How many are packed at the same time.
 const PACKERS: usize = 3;
 
 impl Plugin for PreviewPlugin {
     fn build(&self, app: &mut App) {
-        let mut size = self.measure.unwrap_or(SIZE);
+        let mut size = self.measure.unwrap_or(Graphics::default().points());
         // Then its rows need no padding when they are copied from the card.
         size.x = size.x.next_multiple_of(64);
-        let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
-        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
         usage::report();
-        let picture = Picture(app.world_mut().resource_mut::<Assets<Image>>().add(image), size);
+        let picture = Picture::new(size, &mut app.world_mut().resource_mut::<Assets<Image>>());
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
             .insert_resource(Input(Mutex::new(read_input()), VecDeque::new()))
             .insert_resource(picture.clone())
-            .add_systems(PostStartup, aim)
+            .add_systems(PostStartup, (|| eprintln!("@graphics {}", graphics::offers()), aim).chain())
             .add_systems(First, obey.before(TimeSystems));
         if self.measure.is_none() {
-            app.add_systems(First, rest.before(obey));
+            app.add_systems(First, rest.before(obey))
+                .add_systems(Update, resize.run_if(resource_changed::<Graphics>));
         }
         let opened = Opened::default();
         app.insert_resource(opened.clone());
@@ -140,8 +156,9 @@ impl Plugin for PreviewPlugin {
                 coming: VecDeque::new(),
                 waited: Some(0),
                 opened,
-                frames: self.measure.is_none().then(|| write_output(size)),
+                frames: self.measure.is_none().then(write_output),
             })
+            .add_systems(ExtractSchedule, pass_on)
             .add_systems(RenderGraph, copy.after(RenderGraphSystems::Submit))
             .add_systems(Render, send.after(RenderSystems::Render));
     }
@@ -163,17 +180,17 @@ fn read_input() -> mpsc::Receiver<String> {
 
 /// Packs and writes frames beside the drawing. While nobody reads them the
 /// queues stay full, which pauses the drawing too.
-fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
-    let (sender, frames) = mpsc::sync_channel::<Vec<u8>>(1);
+fn write_output() -> mpsc::SyncSender<Points> {
+    let (sender, frames) = mpsc::sync_channel::<Points>(1);
     let mut packers = Vec::new();
     let mut packed = Vec::new();
     for _ in 0..PACKERS {
-        let (to, work) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (to, work) = mpsc::sync_channel::<Points>(1);
         let (done, from) = mpsc::sync_channel::<Vec<u8>>(1);
         packers.push(to);
         packed.push(from);
         std::thread::spawn(move || {
-            for frame in work {
+            for (frame, size) in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
                 let mut encoder = Encoder::new(&mut jpeg, 94);
                 // Colour at half the fineness, as in films. Nobody sees it, and
@@ -211,7 +228,32 @@ fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
 }
 
 fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, With<Eye>>) {
-    commands.entity(*camera).insert(RenderTarget::Image(picture.0.clone().into()));
+    commands.entity(*camera).insert(RenderTarget::Image(picture.image.clone().into()));
+}
+
+/// Draws into a picture of another size when that was chosen.
+fn resize(
+    graphics: Res<Graphics>,
+    mut picture: ResMut<Picture>,
+    mut images: ResMut<Assets<Image>>,
+    camera: Single<Entity, With<Eye>>,
+    mut commands: Commands,
+) {
+    if graphics.points() == picture.size {
+        return;
+    }
+    *picture = Picture::new(graphics.points(), &mut images);
+    commands.entity(*camera).insert(RenderTarget::Image(picture.image.clone().into()));
+}
+
+fn pass_on(new: Extract<Res<Picture>>, mut picture: ResMut<Picture>, mut output: ResMut<Output>) {
+    if new.size == picture.size {
+        return;
+    }
+    *picture = new.clone();
+    output.free.clear();
+    // The last one stays until the first of these are there.
+    output.waited.get_or_insert(SETTLED);
 }
 
 /// Waits until it is time for the next picture, or somebody does something.
@@ -248,9 +290,7 @@ fn obey(
     mut file: ResMut<SceneFile>,
     mut checks: ResMut<Checks>,
     (mut editor, mut follow, mut clock): (ResMut<Editor>, ResMut<Follow>, ResMut<Clock>),
-    mut player: ResMut<Player>,
-    camera: Single<Entity, With<Eye>>,
-    mut to: Commands,
+    (mut graphics, mut player): (ResMut<Graphics>, ResMut<Player>),
 ) {
     let Input(commands, waiting) = &mut *input;
     let Ok(commands) = commands.get_mut() else { return };
@@ -278,8 +318,10 @@ fn obey(
             // The scene file has changed. A tank in which nothing moves would
             // only see that a second later, but any command wakes it.
             "look" => {}
-            "quality" if rest == "light" || rest == "normal" => {
-                to.entity(*camera).insert(quality(rest == "light"));
+            "graphics" => {
+                if let Err(problem) = graphics.choose(rest) {
+                    eprintln!("{problem}");
+                }
             }
             "fps" => {
                 if let Err(problem) = pace.choose(rest) {
@@ -339,15 +381,15 @@ fn copy(
     }
     // The first few frames lack whatever is still being prepared.
     if let Some(waited) = output.waited {
-        let ready = waited > 10 && shaders.waiting_pipelines().next().is_none();
+        let ready = waited > SETTLED + 2 && shaders.waiting_pipelines().next().is_none();
         output.waited = (!ready && waited < 600).then_some(waited + 1);
         return;
     }
-    let Some(image) = images.get(&picture.0) else { return };
+    let Some(image) = images.get(&picture.image) else { return };
     let buffer = output.free.pop().unwrap_or_else(|| {
         device.create_buffer(&BufferDescriptor {
             label: Some("preview"),
-            size: (picture.1.element_product() * 4).into(),
+            size: (picture.size.element_product() * 4).into(),
             usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -359,7 +401,7 @@ fn copy(
             buffer: &buffer,
             layout: TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(picture.1.x * 4),
+                bytes_per_row: Some(picture.size.x * 4),
                 rows_per_image: None,
             },
         },
@@ -369,10 +411,10 @@ fn copy(
     let here = Arc::new(AtomicBool::new(false));
     let arrived = here.clone();
     buffer.slice(..).map_async(MapMode::Read, move |_| arrived.store(true, Ordering::Release));
-    output.coming.push_back(Coming { buffer, order, here });
+    output.coming.push_back(Coming { buffer, size: picture.size, order, here });
 }
 
-fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
+fn send(mut output: ResMut<Output>, picture: Res<Picture>, device: Res<RenderDevice>) {
     let _ = device.poll(PollType::Poll);
     while let Some(first) = output.coming.front() {
         if !first.here.load(Ordering::Acquire) {
@@ -384,15 +426,17 @@ fn send(mut output: ResMut<Output>, device: Res<RenderDevice>) {
                 return;
             }
         }
-        let Some(Coming { buffer, .. }) = output.coming.pop_front() else { return };
+        let Some(Coming { buffer, size, .. }) = output.coming.pop_front() else { return };
         let frame = output
             .frames
             .is_some()
             .then(|| buffer.slice(..).get_mapped_range().map(|pixels| pixels.to_vec()));
         buffer.unmap();
-        output.free.push(buffer);
+        if size == picture.size {
+            output.free.push(buffer);
+        }
         if let (Some(Ok(frame)), Some(frames)) = (frame, &output.frames) {
-            let _ = times::part("waiting for the packers", || frames.send(frame));
+            let _ = times::part("waiting for the packers", || frames.send((frame, size)));
         }
     }
 }

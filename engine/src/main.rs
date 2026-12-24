@@ -20,6 +20,7 @@ mod feet_check;
 mod fit;
 mod flight;
 mod follow;
+mod graphics;
 mod habits;
 mod hud;
 mod hunt;
@@ -247,6 +248,7 @@ fn main() -> AppExit {
     }
     app.add_plugins((
         follow::FollowPlugin,
+        graphics::GraphicsPlugin,
         habits::HabitPlugin,
         life::LifePlugin,
         player::PlayerPlugin,

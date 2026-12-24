@@ -134,9 +134,16 @@ input[type="search"]:focus { outline: none; border-color: rgb(255 255 255 / 0.42
 #wallpaper select { min-height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--raised); color: var(--paper); font: inherit; }
 #wallpaper input { width: 20px; height: 20px; accent-color: var(--moss, #7fb069); }
 #wallpaper [hidden] { display: none; }
-#quality .modes { margin-top: 10px; }
-#quality-what, #fps-what { margin-top: 12px; color: var(--mist); }
-#quality h3 { margin-top: 22px; font-weight: 600; font-size: 14px; }
+#graphics .modes { margin-top: 10px; }
+#graphics p { margin-top: 12px; color: var(--mist); }
+#graphics h3 { margin-top: 22px; font-weight: 600; font-size: 14px; }
+#presets span { padding: 0 14px; align-self: center; line-height: 30px; border-radius: 8px; background: #353c3a; }
+#graphics details { margin-top: 16px; border-radius: 14px; background: var(--raised); }
+#settings > div { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+#settings .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 36px; font-weight: 500; }
+#settings p { margin-top: 4px; }
+#settings select:disabled { opacity: 0.45; }
+#settings select { min-height: 34px; padding: 0 10px; border: 0; border-radius: 9px; background: #353c3a; color: var(--paper); font: inherit; }
 #connect #command { margin: 10px 14px 12px; padding: 11px 13px; max-height: 190px; overflow: auto; border-radius: 10px; background: var(--room); font: 12px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 #copy { background: #353c3a; }
 

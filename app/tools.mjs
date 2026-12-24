@@ -50,6 +50,16 @@ export const TOOLS = [
   tool("check_life", "Check the life in a wallpaper",
     "Lets a wallpaper live for some days without showing it, which takes up to a minute, and says how many of each animal are left, what was eaten and whether a kind died out. Use it after changing who eats what, how many there are or how long they live.",
     { file: wallpaper, days: { type: "number", description: "How many days of the scene, from 1 to 100. 20 if left out" } }, [], true),
+  tool("read_graphics", "Read the graphics settings",
+    "How the picture is drawn, in the page and for the wallpaper on the desktop: the preset, every single setting with its choices and what is chosen, and the most pictures a second.", {}, [], true),
+  tool("set_graphics", "Change the graphics settings",
+    "Changes how tanks are drawn in the page or on the desktop, not what is in them. Only do this when the person asks for it, such as for a finer picture or less work for the computer.",
+    {
+      where: text("page, or desktop for the wallpaper there. Without it, page"),
+      preset: text("light, normal or high, which sets everything at once"),
+      settings: { type: "object", description: "Single settings with what to choose, by the names that read_graphics gives, such as {\"size\": \"full\"}" },
+      pictures_a_second: { type: "number", description: "The most pictures a second, a whole number from 5 to 120. 24 is usual" },
+    }),
   tool("look", "Look at a wallpaper",
     "A picture of a wallpaper. Without a camera it shows what is on the person's screen now if that wallpaper is open. With one it looks from there, which is good for checking the back and close by.",
     {

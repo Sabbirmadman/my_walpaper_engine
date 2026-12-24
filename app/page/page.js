@@ -412,6 +412,54 @@ function showThings() {
   if (focused) byId("groups").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 
+let drawnGraphics = "";
+/** Whose picture the settings are for: the page's, or the one on the desktop. */
+let whose = "page";
+
+/** The presets and every single setting, as the engine lists them. */
+function showGraphics() {
+  const { graphics, desktop } = state;
+  byId("graphics").hidden = !graphics;
+  byId("graphics-where").hidden = !desktop?.possible;
+  const now = JSON.stringify([graphics, whose]);
+  if (now === drawnGraphics || !graphics) return;
+  drawnGraphics = now;
+  const { preset, settings, fps } = graphics[whose];
+  const choose = (wanted) => tell("/graphics", { where: whose, ...wanted });
+  const focused = document.activeElement?.dataset?.key;
+  for (const button of byId("graphics-where").children) {
+    button.setAttribute("aria-pressed", button.dataset.where === whose);
+    button.onclick = () => {
+      whose = button.dataset.where;
+      showGraphics();
+    };
+  }
+  for (const button of byId("fps").children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.fps) === fps);
+    button.onclick = () => choose({ fps: Number(button.dataset.fps) });
+  }
+  byId("presets").replaceChildren(...graphics.presets.map(({ name, title }) => {
+    const button = make("button", { type: "button", onclick: () => choose({ preset: name }) }, title);
+    button.dataset.key = `preset ${name}`;
+    button.setAttribute("aria-pressed", name === preset);
+    return button;
+  }));
+  const known = graphics.presets.find((one) => one.name === preset);
+  if (!known) byId("presets").append(make("span", {}, "Own"));
+  byId("preset-what").textContent = known?.about ?? "You changed single settings yourself. A click on another one takes all of its settings.";
+  byId("settings").replaceChildren(...settings.map(({ name, title, choices, chosen, fixed }) => {
+    const { title: which, about } = choices.find((one) => one.name === chosen);
+    const what = make("p", { id: `setting-${name}` }, fixed ?? about);
+    if (choices.length === 1) return make("div", {}, make("div", { className: "row" }, make("span", {}, title), make("span", {}, which)), what);
+    const select = make("select", { disabled: Boolean(fixed), onchange: () => choose({ settings: { [name]: select.value } }) },
+      ...choices.map((one) => make("option", { value: one.name, selected: one.name === chosen }, one.title)));
+    select.dataset.key = `setting ${name}`;
+    select.setAttribute("aria-describedby", what.id);
+    return make("div", {}, make("label", { className: "row" }, title, select), what);
+  }));
+  if (focused) byId("graphics").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+
 /** Why the wallpaper on the desktop draws nothing right now. */
 const RESTS = {
   covered: "It rests while other windows cover it.",
@@ -463,14 +511,9 @@ const TROUBLE = {
 let drawnTools = "";
 
 function showTools() {
-  const { tools, check, build, quality, fps } = state;
+  const { tools, check, build } = state;
+  showGraphics();
   showDesktop();
-  for (const button of document.querySelectorAll("[data-quality]")) {
-    button.setAttribute("aria-pressed", button.dataset.quality === quality);
-  }
-  for (const button of document.querySelectorAll("[data-fps]")) {
-    button.setAttribute("aria-pressed", Number(button.dataset.fps) === fps);
-  }
   byId("hint").textContent = build
     ? `Placing ${build.step} of ${build.of}: ${build.name}`
     : "Drag to look around. Scroll to come closer. Click a thing to choose it.";
@@ -494,12 +537,6 @@ function showTools() {
     make("li", {}, `${capital(name)} ${copy} ${TROUBLE[what] ?? what}${other ? ` ${other}` : ""}, ${Math.round(mm)} mm`)));
 }
 byId("check").onclick = () => tell("/check");
-for (const button of document.querySelectorAll("[data-quality]")) {
-  button.onclick = () => tell("/quality", { name: button.dataset.quality });
-}
-for (const button of document.querySelectorAll("[data-fps]")) {
-  button.onclick = () => tell("/fps", { number: Number(button.dataset.fps) });
-}
 byId("replay").onclick = () => tell("/replay");
 
 // --- Gallery ---

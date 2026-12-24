@@ -94,21 +94,27 @@
       <div id="groups"></div>
     </section>
 
-    <section id="quality">
-      <h2 id="quality-title">Picture quality</h2>
-      <div class="modes" role="group" aria-labelledby="quality-title" aria-describedby="quality-what">
-        <button type="button" data-quality="normal">Normal</button>
-        <button type="button" data-quality="light">Light</button>
+    <section id="graphics">
+      <h2 id="graphics-title">Graphics</h2>
+      <div class="modes" id="graphics-where" role="group" aria-label="For which picture">
+        <button type="button" data-where="page">In this page</button>
+        <button type="button" data-where="desktop">On the desktop</button>
       </div>
-      <p id="quality-what">Light uses less of the graphics card and looks a little softer. It holds for every wallpaper.</p>
+      <h3 id="presets-title">Quality</h3>
+      <div class="modes" id="presets" role="group" aria-labelledby="presets-title" aria-describedby="preset-what"></div>
+      <p id="preset-what"></p>
       <h3 id="fps-title">Most pictures a second</h3>
-      <div class="modes" role="group" aria-labelledby="fps-title" aria-describedby="fps-what">
+      <div class="modes" id="fps" role="group" aria-labelledby="fps-title" aria-describedby="fps-what">
         <button type="button" data-fps="15">15</button>
         <button type="button" data-fps="24">24</button>
         <button type="button" data-fps="30">30</button>
         <button type="button" data-fps="60">60</button>
       </div>
-      <p id="fps-what">More looks smoother, and uses more of the processor and the graphics card. It holds for every wallpaper.</p>
+      <p id="fps-what">More looks smoother, and uses more of the processor and the graphics card.</p>
+      <details>
+        <summary><svg><use href="#right"/></svg>Every setting</summary>
+        <div id="settings"></div>
+      </details>
     </section>
 
     <section id="tools">

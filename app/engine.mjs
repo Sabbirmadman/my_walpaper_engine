@@ -9,12 +9,12 @@ import { createInterface } from "node:readline";
  * `options()` gives the program's options each time it starts, and `first()` the
  * commands that it gets before anything else. It calls
  * `report(status, detail)`, `note(kind, text)` with what it says of the scene,
- * `usage(numbers)`, `build(step)` while things get their place, `check(result)`
- * with what clips or floats, `inside(where)` when someone walks into the tank or
- * out of it, and `picture(jpeg, frame)`, where the frame has the
- * length in front.
+ * `graphics(list)` with what can be chosen about the picture, `usage(numbers)`,
+ * `build(step)` while things get their place, `check(result)` with what clips or
+ * floats, `inside(where)` when someone walks into the tank or out of it, and
+ * `picture(jpeg, frame)`, where the frame has the length in front.
  */
-export function createEngine({ root, options, first = () => "", report, note, usage, build, check, inside = () => {}, picture }) {
+export function createEngine({ root, options, first = () => "", report, note, graphics, usage, build, check, inside = () => {}, picture }) {
   let shown = null;
   let binary = "";
   let started = 0;
@@ -35,8 +35,11 @@ export function createEngine({ root, options, first = () => "", report, note, us
     next.on("error", (error) => (errors += error.message));
     createInterface({ input: next.stderr }).on("line", (line) => {
       // Lines with an @ are for us. Everything else is the engine's own log.
-      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check|inside) (.*)/) ?? [];
-      if (kind === "usage") {
+      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check|graphics|inside) (.*)/) ?? [];
+      if (kind === "graphics") {
+        // The newest one counts, also before its first picture.
+        if (number === started) graphics(JSON.parse(text));
+      } else if (kind === "usage") {
         if (shown !== next) return;
         usage({ ...JSON.parse(text), fps: Math.round((frames * 1000) / (Date.now() - since)) });
         frames = 0;
