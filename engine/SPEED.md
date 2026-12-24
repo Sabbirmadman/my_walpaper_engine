@@ -26,7 +26,8 @@ card named in the file; on another one, compare before and after instead.
 
 - **Draw only what changed.** `pace.rs` decides how often a picture is made:
   so many a second as people choose on the page (`fps 30`, or `TERRARIUM_FPS=30`
-  from the start), 24 if they don't, and one a second when nothing moves. Do not
+  from the start), 24 if they don't, one a second when nothing moves, and none
+  while nobody can see the wallpaper. Do not
   write to a `Transform` that stays the same, or a still tank never rests.
 - **Work out once what stays the same.** `ambient.rs` blurs the sky once per
   scene instead of in every picture.
@@ -295,6 +296,35 @@ The live view packs each picture as a JPEG, which a wallpaper never does. Colour
 at half the fineness, as in films, brought that from 30.3 to 18.8 ms of one core
 for a picture of the forest, and from 600 to 447 KB. Enlarged beside each other
 they look the same.
+
+### As wallpaper
+
+`wallpaper.rs` draws straight into a window behind the icons, so nothing is copied or
+packed. The forest on the whole screen, 2560x1440, normal quality, 24 pictures a
+second, with other sessions building, on the i5-11500 and the RX 7600. The processor
+time is counted by its own cycles, of all threads together:
+
+| | Processor, ms a second | Of the whole processor | Card |
+|---|---|---|---|
+| Drawing | 1350 to 1440, so 56 to 60 a picture | 11 to 12 % | 35 % |
+| Drawing the desert jar, two pictures a second | 33 | 0.3 % | not measured |
+| At rest, both tanks | 1.9 to 2.4 | 0.02 % | 0 % |
+
+- It rests while windows cover its screen, in full screen, while the computer is
+  locked and, if wanted, on battery. Then no picture is drawn at all. It keeps its
+  1.6 GB of memory (0.6 to 0.9 in the jar), so that it is there again at once.
+- Late pictures are fewer than in the live view, where one gap in twenty is about
+  80 ms. With the screen locked, 95 of 100 gaps were at most 50 ms and the longest 68.
+  With windows in front and the computer in use it was about 60 and 98 ms.
+- **A driver that never sleeps.** At first a thread of AMD's Vulkan driver used up to a
+  whole core at rest. That happened whenever the last picture came right after the
+  window was shown, and never after some seconds of drawing. So it draws for four
+  seconds after it was put somewhere, also when nobody sees it. What did not help:
+  other ways to hand over pictures (mailbox, immediate), giving the window's pictures
+  back (worse), hiding the window, Windows' settings for programs that rest, and
+  one picture a second.
+- Count cycles when measuring something that wakes up often (`QueryThreadCycleTime`).
+  The processor time that Windows shows said 0.3 of a core where it was a whole one.
 
 ### How long a change takes
 

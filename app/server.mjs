@@ -9,6 +9,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { openAssets } from "./assets.mjs";
+import { createDesktop } from "./desktop.mjs";
 import { createEngine } from "./engine.mjs";
 import { createFiles } from "./files.mjs";
 import { addressFile } from "./home.mjs";
@@ -129,7 +130,7 @@ export function createApp({ root, port = 0, developing = false }) {
 
   const news = () => {
     const wallpaper = about();
-    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, fps, tools, work: working(), wallpaper })}\n\n`;
+    return `data: ${JSON.stringify({ ...state, problem: state.problem || unlisted, developing, quality, fps, tools, work: working(), desktop: desktop.about(), wallpaper })}\n\n`;
   };
   let closed = false;
   const tell = () => {
@@ -185,20 +186,25 @@ export function createApp({ root, port = 0, developing = false }) {
 
   // --- The open wallpaper ---
 
+  /** The open scene as it is drawn, without what is switched off. */
+  function withoutHidden() {
+    try {
+      scene = JSON.parse(text);
+      return JSON.stringify(without(scene, wallpapers.one(file)?.hidden));
+    } catch {
+      return text; // The engine says what is wrong with it.
+    }
+  }
+
   /** Writes what the engine is to draw, which notices by itself. `changing` says on the page what is done. */
   function present(changing = "Changing the scene") {
     text = readFileSync(path.join(scenes, file), "utf8");
-    let drawn = text;
-    try {
-      scene = JSON.parse(text);
-      drawn = JSON.stringify(without(scene, wallpapers.one(file)?.hidden));
-    } catch {
-      // The engine says what is wrong with it.
-    }
+    const drawn = withoutHidden();
     // In one go, so that it never reads half a file.
     writeFileSync(`${shown}.new`, drawn);
     renameSync(`${shown}.new`, shown);
     engine.command("look");
+    if (desktop.shows(file)) desktop.update(file, drawn);
     settled = false;
     late = 0;
     state = { ...state, changing, build: null, check: null };
@@ -231,14 +237,22 @@ export function createApp({ root, port = 0, developing = false }) {
     waiting = setTimeout(look, 120);
   });
 
-  // --- The engine ---
+  // --- The desktop and the engine ---
+
+  /** How pictures are drawn, here and on the desktop. */
+  const drawnAs = () => `quality ${quality}\nfps ${fps}`;
+  const desktop = createDesktop({ root, folder, settings: wallpapers, engine: () => engine.binary(), drawn: drawnAs, changed: () => tell() });
+  desktop.begin();
 
   const engine = createEngine({
     root,
     options: () => ["--preview", shown],
-    first: () => `quality ${quality}\nfps ${fps}`,
+    first: drawnAs,
     report(status, detail) {
-      if (status === "running") useTools(true); // It may be a new engine.
+      if (status === "running") {
+        useTools(true); // It may be a new engine.
+        desktop.askScreens();
+      }
       report(status, detail);
     },
     build(step) {
@@ -380,12 +394,19 @@ export function createApp({ root, port = 0, developing = false }) {
       quality = name;
       wallpapers.set("quality", name);
       command(`quality ${name}`);
+      desktop.redraw();
     },
     "/fps": ({ number }) => {
       if (!isFps(number)) throw new Error("The pictures a second have to be a whole number from 5 to 120.");
       fps = number;
       wallpapers.set("fps", String(number));
       command(`fps ${number}`);
+      desktop.redraw();
+    },
+    "/desktop": async ({ on, ...wanted }) => {
+      if (on === true) await desktop.put(known(file), withoutHidden());
+      else if (on === false) await desktop.takeAway();
+      else await desktop.choose(wanted);
     },
     "/check": () => command("check json"),
     "/replay": () => command("build again"),
@@ -516,6 +537,7 @@ export function createApp({ root, port = 0, developing = false }) {
     clearTimeout(waiting);
     clearTimeout(making);
     studio.close();
+    desktop.close();
     engine.close();
     rmSync(shown, { force: true });
     // Another copy may have been opened since.

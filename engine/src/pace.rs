@@ -22,6 +22,8 @@ const USUAL: u32 = 24;
 const CHOICE: RangeInclusive<u32> = 5..=120;
 /// Seconds between two looks at whether anything has changed.
 const ASLEEP: f32 = 1.0;
+/// Whoever lets it rest also wakes it, so this only has to be long.
+const RESTS: Duration = Duration::from_secs(3600);
 /// For so long, the smoothing over time goes on making a still picture better.
 const SETTLES: f32 = 3.0;
 
@@ -34,6 +36,8 @@ pub struct Pace {
     covered: bool,
     /// Someone walks around in the tank.
     playing: bool,
+    /// Whether it draws nothing until this ends.
+    rests: bool,
 }
 
 /// The least pictures a second while someone does, or it would feel heavy.
@@ -41,7 +45,7 @@ const PLAYING: u32 = 60;
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { most: USUAL, changed: 0.0, covered: false, playing: false }
+        Self { most: USUAL, changed: 0.0, covered: false, playing: false, rests: false }
     }
 }
 
@@ -71,8 +75,19 @@ impl Pace {
         if self.playing { self.most.max(PLAYING) as f32 } else { self.most as f32 }
     }
 
+    /// Stands still while nobody can see it, and goes on where it was.
+    pub fn rest(&mut self, rests: bool) {
+        if self.rests && !rests {
+            self.wake();
+        }
+        self.rests = rests;
+    }
+
     /// The time from one picture to the next.
     pub fn wait(&self) -> Duration {
+        if self.rests {
+            return RESTS;
+        }
         Duration::from_secs_f32(if self.covered || self.changed > SETTLES {
             ASLEEP
         } else {
@@ -166,6 +181,12 @@ mod tests {
         }
         pace.covered = true;
         assert_eq!(pace.wait().as_secs_f32(), ASLEEP);
+        pace.covered = false;
+        pace.changed = 100.0;
+        pace.rest(true);
+        assert_eq!(pace.wait(), RESTS);
+        pace.rest(false);
+        assert_eq!(pace.wait(), pace.least());
     }
 
     #[test]

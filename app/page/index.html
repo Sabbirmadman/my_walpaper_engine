@@ -16,6 +16,7 @@
   <symbol id="left" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></symbol>
   <symbol id="right" viewBox="0 0 24 24"><path d="m9.5 5 7 7-7 7"/></symbol>
   <symbol id="full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="desktop" viewBox="0 0 24 24"><path d="M3.5 5h17v11h-17zM9 20h6M12 16v4"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7"/></symbol>
   <symbol id="pen" viewBox="0 0 24 24"><path d="M4.5 19.5 5.6 15 15.8 4.8a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L9 18.4Z"/></symbol>
@@ -31,6 +32,7 @@
       <button type="button" id="open-gallery" aria-label="Gallery"><svg><use href="#grid"/></svg></button>
       <button type="button" id="mode-edit" aria-label="Edit"><svg><use href="#pen"/></svg></button>
       <button type="button" id="favourite" aria-pressed="false" aria-label="Favourite"><svg><use href="#heart"/></svg></button>
+      <button type="button" id="on-desktop" aria-pressed="false" aria-label="Set as wallpaper" hidden><svg><use href="#desktop"/></svg></button>
       <button type="button" id="fullscreen" aria-label="Full screen"><svg><use href="#full"/></svg></button>
       <button type="button" id="next" aria-label="Next wallpaper"><svg><use href="#right"/></svg></button>
     </nav>
@@ -53,6 +55,18 @@
       <button type="button" id="mode-view" class="lit">Done</button>
       <p id="origin"></p>
     </header>
+
+    <section id="wallpaper" hidden>
+      <h2>On the desktop</h2>
+      <p id="desktop-what" role="status"></p>
+      <div class="buttons">
+        <button type="button" id="desktop-put" class="lit">Set as wallpaper</button>
+        <button type="button" id="desktop-stop">Take it away</button>
+      </div>
+      <label class="choice" id="desktop-screens">Screen <select id="desktop-screen"></select></label>
+      <label class="choice">Start with Windows <input type="checkbox" id="desktop-starts"></label>
+      <label class="choice">Rest while on battery <input type="checkbox" id="desktop-battery"></label>
+    </section>
 
     <section id="assistant">
       <h2 id="connected"></h2>
