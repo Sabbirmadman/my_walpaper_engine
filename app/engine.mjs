@@ -11,10 +11,11 @@ import { createInterface } from "node:readline";
  * `report(status, detail)`, `note(kind, text)` with what it says of the scene,
  * `graphics(list)` with what can be chosen about the picture, `usage(numbers)`,
  * `build(step)` while things get their place, `check(result)` with what clips or
- * floats, `inside(where)` when someone walks into the tank or out of it, and
+ * floats, `inside(where)` when someone walks into the tank or out of it,
+ * `life(kind, what)` with how the tank and the chosen animal are doing, and
  * `picture(jpeg, frame)`, where the frame has the length in front.
  */
-export function createEngine({ root, options, first = () => "", report, note, graphics, usage, build, check, inside = () => {}, picture }) {
+export function createEngine({ root, options, first = () => "", report, note, graphics, usage, build, check, inside = () => {}, life = () => {}, picture }) {
   let shown = null;
   let binary = "";
   let started = 0;
@@ -35,7 +36,7 @@ export function createEngine({ root, options, first = () => "", report, note, gr
     next.on("error", (error) => (errors += error.message));
     createInterface({ input: next.stderr }).on("line", (line) => {
       // Lines with an @ are for us. Everything else is the engine's own log.
-      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check|graphics|inside) (.*)/) ?? [];
+      const [, kind, text] = line.match(/^@(scene|problem|usage|build|check|graphics|inside|life|animal) (.*)/) ?? [];
       if (kind === "graphics") {
         // The newest one counts, also before its first picture.
         if (number === started) graphics(JSON.parse(text));
@@ -53,6 +54,13 @@ export function createEngine({ root, options, first = () => "", report, note, gr
         }
       } else if (kind === "inside") {
         if (shown === next) inside(text);
+      } else if (kind === "life" || kind === "animal") {
+        if (shown !== next) return;
+        try {
+          life(kind, JSON.parse(text));
+        } catch {
+          // An older engine says it for a person.
+        }
       } else if (!kind) {
         errors = `${errors}${line}\n`.slice(-4000);
         if (/ERROR/.test(line) && !/vulkan::instance/.test(line)) console.log(line);

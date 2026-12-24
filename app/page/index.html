@@ -20,6 +20,7 @@
   <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="bin" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7"/></symbol>
   <symbol id="pen" viewBox="0 0 24 24"><path d="M4.5 19.5 5.6 15 15.8 4.8a1.6 1.6 0 0 1 2.3 0l1.1 1.1a1.6 1.6 0 0 1 0 2.3L9 18.4Z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="less" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
 </svg>
@@ -43,6 +44,15 @@
       <div id="notice" role="status" hidden><strong></strong><pre></pre></div>
     </div>
     <div class="under">
+      <div id="life" hidden>
+        <div class="modes" id="time" role="group" aria-label="How fast time goes">
+          <button type="button" data-time="0" aria-label="Pause"><svg><use href="#pause"/></svg></button>
+          <button type="button" data-time="1" aria-label="As usual">1×</button>
+          <button type="button" data-time="5" aria-label="Five times as fast">5×</button>
+          <button type="button" data-time="20" aria-label="Twenty times as fast">20×</button>
+        </div>
+        <p id="age"></p>
+      </div>
       <p id="hint">Drag to look around. Scroll to come closer. Click a thing to choose it.</p>
       <button type="button" id="reset" class="plain">Reset the view</button>
       <dl id="usage" aria-label="What the wallpaper uses of this computer"></dl>
@@ -55,6 +65,13 @@
       <button type="button" id="mode-view" class="lit">Done</button>
       <p id="origin"></p>
     </header>
+
+    <section id="animal" aria-live="polite" hidden>
+      <h2 id="animal-name"></h2>
+      <p id="animal-does"></p>
+      <dl id="animal-is"></dl>
+      <p>Click it again to stop following it.</p>
+    </section>
 
     <section id="wallpaper" hidden>
       <h2>On the desktop</h2>

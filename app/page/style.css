@@ -85,6 +85,10 @@ body.edit main { padding: 20px 20px 0; grid-template-rows: minmax(0, 1fr) auto; 
 body.edit #stage { place-self: center; width: min(100%, (100vh - 78px) * 16 / 9); aspect-ratio: 16 / 9; max-height: 100%; border-radius: 16px; box-shadow: 0 0 0 1px var(--line); }
 body.edit #dock { opacity: 0; pointer-events: none; visibility: hidden; }
 body.edit .under { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; padding: 0 4px; min-height: 58px; font-size: 13px; color: var(--mist); }
+#life { display: flex; align-items: center; gap: 12px; }
+#life .modes button { min-width: 38px; min-height: 30px; padding: 0 9px; }
+#life svg { width: 16px; height: 16px; }
+#age { font-variant-numeric: tabular-nums; }
 #usage { margin-left: auto; display: flex; flex-wrap: wrap; gap: 0 18px; font-variant-numeric: tabular-nums; }
 #usage div { display: flex; gap: 6px; }
 #usage dd { color: var(--paper); }
@@ -107,6 +111,13 @@ input[type="search"]:focus { outline: none; border-color: rgb(255 255 255 / 0.42
 ::placeholder { color: #7f8885; opacity: 1; }
 .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .buttons button { min-height: 42px; padding: 0 10px; border-radius: 12px; }
+
+#animal { padding: 16px; border-radius: 14px; background: var(--raised); }
+#animal p { margin-top: 4px; }
+#animal-does:empty { display: none; }
+#animal > :last-child { margin-top: 10px; color: var(--mist); }
+#animal-is { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+#animal-is dt { color: var(--mist); font-size: 13px; }
 
 #assistant { display: grid; gap: 12px; }
 #connected { display: flex; align-items: center; gap: 10px; }

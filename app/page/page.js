@@ -819,6 +819,40 @@ function showUsage({ usage }) {
   byId("usage").replaceChildren(...rows.map(([name, value]) => make("div", {}, make("dt", {}, name), make("dd", {}, value))));
 }
 
+// --- Life in the tank ---
+
+/** A time in the largest unit that fits, such as "3 minutes". */
+function span(seconds) {
+  const [size, unit] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([size]) => seconds >= size) ?? [1, "second"];
+  const count = Math.floor(seconds / size);
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+const STAGES = { egg: "Egg", spawn: "Spawn", young: "Young", "half-grown": "Half-grown", grown: "Grown", old: "Old", dead: "Dead" };
+
+/** How fast time goes, how old the tank is, and the animal that was clicked. */
+function showLife() {
+  const { life, animal } = state;
+  const known = life?.speed !== undefined;
+  byId("life").hidden = !known;
+  if (known) {
+    for (const button of byId("time").children) button.setAttribute("aria-pressed", Number(button.dataset.time) === life.speed);
+    byId("age").textContent = `${span(life.seconds)} old, ${life.born} born, ${life.died} died${life.eaten ? `, ${life.eaten} of them eaten` : ""}`;
+  }
+  byId("animal").hidden = !animal;
+  if (!animal) return;
+  byId("animal-name").textContent = `${capital(animal.name)}${animal.copy > 1 ? ` ${animal.copy}` : ""}`;
+  byId("animal-does").textContent = [animal.wants && `${capital(animal.wants)}.`, animal.why && `${capital(animal.why)}.`].filter(Boolean).join(" ");
+  const rows = [
+    ["Stage", STAGES[animal.stage] ?? capital(animal.stage ?? "")],
+    ["Age", animal.age === undefined ? "" : `${span(animal.age)}${animal.lives ? ` of about ${span(animal.lives)}` : ""}`],
+    ["Size", animal.size === undefined ? "" : `${Math.round(animal.size * 100)} % of grown`],
+    ["Hunger", animal.hunger === undefined ? "" : `${Math.round(animal.hunger * 100)} %`],
+  ];
+  byId("animal-is").replaceChildren(...rows.filter(([, what]) => what).map(([name, what]) => make("div", {}, make("dt", {}, name), make("dd", {}, what))));
+}
+for (const button of byId("time").children) button.onclick = () => tell("/input", { lines: [`time ${button.dataset.time}`] });
+
 /** A small sign on the picture while something is put in, taken out or opened. */
 function showBusy() {
   const { changing, opening, status } = state;
@@ -849,6 +883,7 @@ function showState() {
   showBusy();
   document.body.classList.toggle("developing", state.developing);
   showUsage(state);
+  showLife();
   showPoster();
   showWork();
   takePicture();

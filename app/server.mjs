@@ -32,7 +32,7 @@ const LOG = 5;
 /** After an assistant's last change, more are expected for so long. */
 const MORE_COMING = 60_000;
 /** What the page may tell the engine by itself. The keys are those of someone in the tank. */
-const INPUT = /^((drag|pan|zoom|reset|pick|follow|turn|enter|leave)( -?[\d.e+-]+){0,2}|keys( (w|a|s|d|shift|space|c)){0,7})$/;
+const INPUT = /^((drag|pan|zoom|reset|pick|follow|turn|enter|leave|time)( -?[\d.e+-]+){0,2}|keys( (w|a|s|d|shift|space|c)){0,7})$/;
 const PAGE = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
@@ -92,7 +92,9 @@ export function createApp({ root, port = 0, developing = false }) {
   // the wallpaper that was picked, and `changing` says what is being done until
   // the picture shows it. `renewing` is building or waiting while a new engine is
   // made, and the one before may still draw until then.
-  let state = { status: "starting", renewing: "", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
+  // `life` is how fast time goes, how old the tank is and who was born and died,
+  // and `animal` the one that was clicked.
+  let state = { life: null, animal: null, status: "starting", renewing: "", detail: "", problem: "", usage: null, opening: true, changing: "", build: null, check: null, drawn: 0, inside: false, nowhere: false };
   // What helps with making a scene. All of it is drawn into the picture, so
   // only Edit mode has it.
   let tools = { grid: false, outline: false, steps: true };
@@ -161,6 +163,8 @@ export function createApp({ root, port = 0, developing = false }) {
     const lines = [
       `grid ${editing && tools.grid ? "on" : "off"}`,
       `outline ${editing && tools.outline ? "all" : "off"}`,
+      // How the tank is doing is only counted while somebody reads it.
+      `life ${editing ? "on" : "off"}`,
       // Things get their place one after the other only while a scene is made.
       `build ${editing && tools.steps && making ? "on" : "off"}`,
     ].join("\n");
@@ -219,7 +223,7 @@ export function createApp({ root, port = 0, developing = false }) {
     wallpapers.sync();
     wallpapers.opened(file);
     wallpapers.set("open", file);
-    state = { ...state, problem: "", opening: true };
+    state = { ...state, problem: "", opening: true, life: null, animal: null };
     present("Opening");
     command(`open ${shown}`);
     watched();
@@ -253,6 +257,7 @@ export function createApp({ root, port = 0, developing = false }) {
     report(status, detail) {
       if (status === "running") {
         useTools(true); // It may be a new engine.
+        state = { ...state, life: null, animal: null };
         desktop.askScreens();
       }
       report(status, detail);
@@ -269,6 +274,10 @@ export function createApp({ root, port = 0, developing = false }) {
     },
     inside(where) {
       state = { ...state, inside: where === "true", nowhere: where === "nowhere" };
+      tell();
+    },
+    life(kind, what) {
+      state = { ...state, [kind]: what };
       tell();
     },
     note(kind, text) {
