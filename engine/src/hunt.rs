@@ -6,6 +6,7 @@ use bevy::{app::AnimationSystems, platform::collections::HashMap, prelude::*, tr
 
 use crate::{
     legs::{self, whole},
+    life::Rare,
     physics::{FIXED, Physics},
     roam::{Prey, Roamer},
 };
@@ -71,6 +72,7 @@ pub fn watch(
     time: Res<Time>,
     physics: Option<ResMut<Physics>>,
     mut meals: ResMut<Meals>,
+    rare: Option<Res<Rare>>,
     mut animals: Query<(Entity, &Transform, &mut Roamer, &mut Visibility)>,
 ) {
     let Some(mut physics) = physics else { return };
@@ -95,8 +97,9 @@ pub fn watch(
         taken.extend(roamer.hunting.target);
     }
 
-    // The last pair is left alone, so that there can be others.
+    // The last ones are left alone, so that there can be others.
     settled.retain(|seen| alive.get(seen.name.as_str()).is_some_and(|&count| count > 2));
+    settled.retain(|seen| rare.as_ref().is_none_or(|rare| !rare.0.contains(&seen.name)));
 
     let mut fates = Vec::new();
     for (own, place, mut roamer, _) in &mut animals {

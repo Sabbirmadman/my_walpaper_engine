@@ -190,13 +190,17 @@ two grown ones lay eggs, out of which young ones hatch and grow up.
 | `eggs` | `{"count", "days", "every", "size", "thick", "color", "clear", "hatches"}`: how many at once, days until they hatch and until the next ones, how long one is compared to the grown animal, how thick for its length, its colour, and whether light goes through. `hatches` names another animal of the scene if the young have their own model. A chrysalis is an egg as well |
 | `young`, `grown` | how large it hatches (0.05 to 1), and after which part of its life it is full-grown (0.3 if left out). A butterfly comes out with small wings that spread quickly: 0.4 and 0.08 |
 | `becomes` | the name of another animal of the scene that it turns into at the end of its days, at the size it has then |
-| `most` | how many there can be with their eggs and the dead ones that still lie there, twice the count if left out. Give a kind of 3 or 4 about three times its count, or it may be gone for a while. They lay seldom when there are more than at the start, and more often when few are left |
+| `most` | how many there can be with their eggs, twice the count if left out. It is only an upper limit: they keep to about the `count` by themselves |
 | `dead` | it lies there dead from the start, where the object is, for others to eat |
 | `nest`, `carrying` | for ants: the name of the object they live in. They carry pieces of bodies there with this animation |
 
 `"day": 600` at the top of the file is how many seconds a day of the tank takes (3600 if left out). In it light brings food back, plants
 grow and bodies rot. Fliers need `"lands": true` to sit on
-flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
+flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds.
+
+Any numbers work, also one of a kind. The engine keeps every kind at about its `count`, at least 2: with half of them or fewer left
+they are no longer hunted and lay four times as often, and when nobody is left who could have young, a grown one comes in from
+outside. The young count for the kind that they become. A kind without `born` gets none of this, and dies out if it has `days`.
 `node tools/lives.mjs NAME` lets a tank live for two hours in a few minutes and says which kinds die out.
 `engine/ANIMALS.md` says how each animal really lives, and what it eats.
 
