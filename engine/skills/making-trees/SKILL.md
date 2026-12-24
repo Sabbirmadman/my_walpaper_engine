@@ -71,6 +71,7 @@ the graphics card for every leaf by itself, so put no animation into the file. I
   so fill the rectangle well.
 - Three parts (a, b, c) that really differ in height, lean and number of leaves, so that a group doesn't look copied.
 - No leaf goes into the ground; `strip` lifts what would.
+- Fallen wood is thinner than the trunks around it, and shorter than those trees are high.
 
 ## Before it is done
 

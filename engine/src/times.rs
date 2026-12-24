@@ -2,7 +2,7 @@
 //! on the graphics card and on the processor.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -13,6 +13,8 @@ use bevy::{
     prelude::*,
     render::{Render, RenderApp, RenderSystems, diagnostic::RenderDiagnosticsPlugin},
 };
+
+use crate::materials::SurfaceMaterial;
 
 /// Whether someone asked for them.
 pub fn wanted() -> bool {
@@ -145,7 +147,13 @@ fn tell(store: Res<DiagnosticsStore>, time: Res<Time<Real>>, mut last: Local<Dur
 /// How many triangles the camera sees, with every copy in its present version.
 /// Leaves out what the graphics card alone holds, such as water and bubbles.
 fn count(
-    drawn: Query<(&Mesh3d, &GlobalTransform, &ViewVisibility, Option<&VisibilityRange>)>,
+    drawn: Query<(
+        &Mesh3d,
+        &GlobalTransform,
+        &ViewVisibility,
+        Option<&VisibilityRange>,
+        Option<&MeshMaterial3d<SurfaceMaterial>>,
+    )>,
     camera: Single<&GlobalTransform, With<crate::camera::Eye>>,
     meshes: Res<Assets<Mesh>>,
     time: Res<Time<Real>>,
@@ -157,17 +165,26 @@ fn count(
     *last = time.elapsed();
     let from = camera.translation();
     let (mut all, mut things, mut held) = (0, 0, 0);
-    for (mesh, place, seen, range) in &drawn {
+    // Things with the same shape and surface are drawn together.
+    let (mut kinds, mut surfaces) = (HashSet::new(), HashSet::new());
+    for (mesh, place, seen, range, surface) in &drawn {
         let far = place.translation().distance(from);
         let near = range.is_none_or(|range| range.is_visible_at_all(far));
+        let (id, surface) = (mesh.0.id(), surface.map(|surface| surface.0.id()));
         let Some(mesh) = meshes.get(&mesh.0).filter(|_| near && seen.get()) else { continue };
         let Ok(Some(list)) = mesh.try_indices_option() else { continue };
         all += list.len() / 3;
         things += 1;
+        kinds.insert((id, surface));
+        surfaces.insert(surface);
     }
     for (_, mesh) in meshes.iter() {
         let Ok(Some(list)) = mesh.try_indices_option() else { continue };
         held += mesh.count_vertices() as u64 * mesh.get_vertex_size() + list.len() as u64 * 4;
     }
-    eprintln!("@time {all} triangles in view, {things} things, {} MB of meshes", held / 1_000_000);
+    let (kinds, surfaces) = (kinds.len(), surfaces.len());
+    eprintln!(
+        "@time {all} triangles in view, {things} things of {kinds} kinds with {surfaces} surfaces, {} MB of meshes",
+        held / 1_000_000
+    );
 }

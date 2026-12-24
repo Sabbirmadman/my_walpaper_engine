@@ -215,7 +215,8 @@ def fiddleheads():
     return p, dict(a=a, b=b), dict(shade=.6, far=.35, leaf=.6)
 
 
-def driftwood():
+def driftwood(long=.72, thick_=.54):
+    """long, thick_: 1 and 1 give a branch 5 long and 0.4 thick, which is more than the trunks around it."""
     WOOD, END, MOSS = (0, 0, 512, 330), (0, 336, 170, 506), (180, 336, 350, 506)
     p = Picture('driftwood', False)
     p.rough, p.green, p.full = .86, (92, 112, 40), 1.05
@@ -250,9 +251,9 @@ def driftwood():
     def limb(points, radii, n, sides, repeat=1, seed=0., deep=.13):
         n = n if repeat > 1 else fewer(n, 4)
         sides = fewer(sides, 6)
-        P = curve(points, n + 1)
+        P = curve(np.array(points) * long, n + 1)
         s = np.linspace(0, 1, n + 1)
-        R = np.interp(s, np.linspace(0, 1, len(radii)), radii)
+        R = np.interp(s, np.linspace(0, 1, len(radii)), radii) * thick_
 
         def lump(i, f):     # ridges that wind around it
             x = i / n
@@ -275,7 +276,8 @@ def driftwood():
     limb([(-.25, -.10, .74), (-.32, -.36, .66), (-.22, -.58, .50)], [.070, .046, .018], 4, 7, seed=3.1)
     limb([(1.42, .06, .60), (1.62, .28, .70), (1.86, .40, .72)], [.060, .040, .016], 4, 6, seed=4.)
     s = np.linspace(0, 1, len(body))
-    for at, size in ((.70, .15), (.77, .17), (.86, .13), (.44, .10), (.60, .09)):        # a little moss on the upper side
+    for at, big in ((.70, .15), (.77, .17), (.86, .13), (.44, .10), (.60, .09)):        # a little moss on the upper side
+        size = big * thick_ * 1.1
         c = np.array([np.interp(at, s, body[:, i]) for i in range(3)])
         along = unit(np.array([np.interp(at + .04, s, body[:, i]) for i in range(3)]) - c)
         up = unit(Z - along * along[2])

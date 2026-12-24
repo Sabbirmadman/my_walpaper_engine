@@ -6,6 +6,7 @@ use bevy::{
     asset::{AssetId, embedded_asset},
     gltf::{GltfMaterial, GltfMaterialExtras},
     light::NotShadowCaster,
+    mesh::MeshTag,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
     render::{
@@ -57,7 +58,8 @@ pub struct SurfaceSettings {
     pub cover_scan: Vec4,
     pub steep: Vec4,
     pub steep_scan: Vec4,
-    /// How wet it is, whether it is skin, and whether it can be seen through.
+    /// Whether it is skin (the second), whose tag says how wet it is, and
+    /// whether it can be seen through (the third).
     pub state: Vec4,
 }
 
@@ -133,9 +135,20 @@ impl MaterialExtension for Glass {
 /// What materials from model files need to know about the open scene.
 #[derive(Resource, Default)]
 pub struct SceneLook {
-    /// Middle of the water's surface, and half its size.
+    /// Middle of the water's surface when it is full, and half its size.
     pub water: Option<(Vec3, Vec3)>,
+    /// The middle of the tank and half its size.
+    pub tank: Option<(Vec3, Vec3)>,
+    /// How high it stands now, unless it is full.
+    pub line: Option<f32>,
+    /// Up to where nothing grew when the scene was opened. What grows later
+    /// takes longer than anyone looks on.
+    bare: f32,
     made: HashMap<AssetId<GltfMaterial>, Handle<SurfaceMaterial>>,
+    /// The skins of animals, and those that can be seen through. All of a kind
+    /// share them, so that they can be drawn together.
+    skins: HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>>,
+    fins: HashMap<AssetId<StandardMaterial>, Handle<FinMaterial>>,
     /// Lights on animals that flash, such as fireflies.
     lamps: HashMap<AssetId<StandardMaterial>, Lamp>,
 }
@@ -151,14 +164,41 @@ struct Lamp {
 
 impl SceneLook {
     pub fn new(water: Option<(Vec3, Vec3)>) -> Self {
-        Self { water, ..default() }
+        Self { water, bare: water.map_or(-1e9, |(top, _)| top.y), ..default() }
+    }
+
+    /// Uses the surfaces again that were made around the same water.
+    pub fn go_on_from(&mut self, before: SceneLook) {
+        if (self.water, self.tank) == (before.water, before.tank) {
+            *self = before;
+        }
+    }
+
+    /// Lets go of the surfaces whose model is not in memory any more.
+    pub fn tidy(&mut self, own: &Assets<GltfMaterial>, usual: &Assets<StandardMaterial>) {
+        self.made.retain(|id, _| own.contains(*id));
+        self.skins.retain(|id, _| usual.contains(*id));
+        self.fins.retain(|id, _| usual.contains(*id));
+        self.lamps.retain(|id, _| usual.contains(*id));
+    }
+
+    /// Up to where things are wet.
+    pub fn line(&self) -> f32 {
+        self.line.or(self.water.map(|(top, _)| top.y)).unwrap_or(f32::MIN)
     }
 
     pub fn settings(&self) -> SurfaceSettings {
         let mut settings = SurfaceSettings::default();
+        // The ground is cut off by the glass there, with or without water.
+        if let Some((middle, half)) = self.tank {
+            settings.water_top = middle.with_y(-1e9).extend(0.0);
+            settings.water_half = half.extend(self.bare);
+        }
         if let Some((top, half)) = self.water {
-            settings.water_top = top.extend(1.0);
-            settings.water_half = half.extend(0.0);
+            let base = top.y - 2.0 * half.y;
+            let there = if self.line() > base + 0.003 { 1.0 } else { 0.0 };
+            settings.water_top = top.with_y(self.line()).extend(there);
+            settings.water_half = half.with_y(base).extend(self.bare);
         }
         settings
     }
@@ -191,7 +231,8 @@ impl SceneLook {
 pub struct Skin {
     wet: f32,
     shown: f32,
-    surfaces: Vec<Handle<SurfaceMaterial>>,
+    /// What it is drawn as. The shader finds how wet it is in their tags.
+    parts: Vec<Entity>,
 }
 
 /// Seconds until a wet animal is dry.
@@ -241,14 +282,13 @@ pub fn dress(
     (mut surfaces, mut fins): (ResMut<Assets<SurfaceMaterial>>, ResMut<Assets<FinMaterial>>),
     mut look: ResMut<SceneLook>,
 ) {
-    let mut own_fins: HashMap<AssetId<StandardMaterial>, Handle<FinMaterial>> = HashMap::new();
-    let mut own: HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>> = HashMap::new();
+    let mut parts = Vec::new();
     for part in children.iter_descendants(ready.entity) {
         let Ok((old, extras)) = plain.get(part) else { continue };
         let Some(base) = materials.get(&old.0) else { continue };
         if matches!(base.alpha_mode, AlphaMode::Blend) {
             // Bevy draws see-through things after the water, which would hide them.
-            let fin = own_fins.entry(old.0.id()).or_insert_with(|| {
+            let fin = look.fins.entry(old.0.id()).or_insert_with(|| {
                 let base = StandardMaterial { alpha_mode: AlphaMode::Mask(0.0), ..base.clone() };
                 fins.add(FinMaterial { base, extension: Fin {} })
             });
@@ -260,7 +300,7 @@ pub fn dress(
         }
         let mut settings = look.settings();
         settings.state = Vec4::new(0.0, 1.0, 0.0, 0.0);
-        let mut add = || {
+        let add = || {
             surfaces.add(SurfaceMaterial { base: base.clone(), extension: Surface { settings, ..default() } })
         };
         let surface = match flash(extras) {
@@ -268,23 +308,22 @@ pub fn dress(
                 let new = || Lamp { surface: add(), full: base.emissive, every, shown: -1.0 };
                 &look.lamps.entry(old.0.id()).or_insert_with(new).surface
             }
-            None => own.entry(old.0.id()).or_insert_with(add),
+            None => {
+                parts.push(part);
+                look.skins.entry(old.0.id()).or_insert_with(add)
+            }
         };
         commands
             .entity(part)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(surface.clone()));
+            .insert((MeshMaterial3d(surface.clone()), MeshTag::new(0)));
     }
-    commands.entity(ready.entity).insert(Skin {
-        wet: 0.0,
-        shown: -1.0,
-        surfaces: own.into_values().collect(),
-    });
+    commands.entity(ready.entity).insert(Skin { wet: 0.0, shown: -1.0, parts });
 }
 
 fn soak_and_dry(
     mut skins: Query<(&GlobalTransform, &mut Skin)>,
-    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
+    mut tags: Query<&mut MeshTag>,
     pool: Res<Pool>,
     soil: Option<Res<Soil>>,
     time: Res<Time>,
@@ -296,10 +335,9 @@ fn soak_and_dry(
             continue;
         }
         skin.shown = skin.wet;
-        for surface in &skin.surfaces {
-            if let Some(mut surface) = surfaces.get_mut(surface) {
-                surface.extension.settings.state.x = skin.wet;
-            }
+        let mut parts = tags.iter_many_mut(&skin.parts);
+        while let Some(Ok(mut tag)) = parts.fetch_next() {
+            tag.value = skin.wet.to_bits();
         }
     }
 }

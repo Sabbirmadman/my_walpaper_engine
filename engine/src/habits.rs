@@ -124,6 +124,9 @@ struct Seen {
     task: Task,
 }
 
+/// How far beyond its zone a hunter still goes for something.
+const MARGIN: f32 = 0.4;
+
 /// Lets animals notice each other: who goes after whom, who runs, and who keeps
 /// up with whom.
 pub fn watch(
@@ -170,18 +173,24 @@ pub fn think<R: std::ops::DerefMut<Target = Roamer>>(
         let entity = *entity;
         let Some(seen) = find(entity) else { continue };
         if let Some(chase) = roamer.roam.chase.clone() {
+            // It hunts where it may go: what keeps out of its zone is safe.
+            let [low, high] = roamer.roam.within.map(|corner| corner.xz());
+            let in_reach = |at: Vec3| at.xz().clamp(low, high).distance(at.xz()) < MARGIN;
             roamer.mind.hungry -= seconds;
             match roamer.mind.task {
                 Task::Chasing { prey, reach, left, .. } => match find(prey) {
-                    Some(prey) if left > seconds => {
+                    Some(prey) if left > seconds && in_reach(prey.at) => {
                         roamer.mind.task =
                             Task::Chasing { prey: prey.entity, to: prey.at, reach, left: left - seconds };
                     }
                     _ => roamer.wander(),
                 },
                 Task::Free | Task::Busy { .. } if roamer.mind.hungry <= 0.0 => {
-                    let prey = nearest(seen.at, entity, &|name| chase.prey.iter().any(|p| p == name))
-                        .filter(|prey| prey.at.distance(seen.at) < chase.sight);
+                    let prey = everyone
+                        .iter()
+                        .filter(|prey| prey.entity != entity && chase.prey.contains(&prey.name))
+                        .filter(|prey| prey.at.distance(seen.at) < chase.sight && in_reach(prey.at))
+                        .min_by(|a, b| a.at.distance(seen.at).total_cmp(&b.at.distance(seen.at)));
                     match prey {
                         Some(prey) => {
                             let reach = (seen.length + prey.length) * 0.5;
@@ -295,6 +304,33 @@ mod tests {
         run(&mut animals, &mut around, 1.0, |_, _| {});
         assert!(animals[0].1.mind.leader.is_none(), "it still waits where she was");
         assert_eq!(animals[0].1.mind.task, Task::Free);
+    }
+
+    #[test]
+    fn what_keeps_out_of_the_hunters_zone_is_left_alone() {
+        let (mut physics, soil, mut pool) = world();
+        let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+        let half = |from: f32, to: f32| [BANK[0].with_x(from), BANK[1].with_x(to)];
+        let chase = Chase {
+            prey: vec!["meal".into()],
+            every: 1.0,
+            speed: 0.9,
+            animation: "run".into(),
+            stride: None,
+            attack: None,
+            sight: 9.0,
+            seconds: 8.0,
+        };
+        let hunter = Roam { chase: Some(chase), ..walker(half(-2.8, -0.8)) };
+        let size = Vec3::new(0.15, 0.12, 0.3);
+        let hunter = Roamer::new(&hunter, size, &mut around, 1);
+        around.physics.step(1.0 / 60.0);
+        let meal = Roamer::new(&walker(half(0.8, 2.8)), size, &mut around, 2).named("meal");
+        let ids = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
+        let mut animals = vec![(ids[0], Box::new(hunter)), (ids[1], Box::new(meal))];
+        run(&mut animals, &mut around, 30.0, |animals, _| {
+            assert!(!matches!(animals[0].1.mind.task, Task::Chasing { .. }), "it went after what was out of reach");
+        });
     }
 
     #[test]

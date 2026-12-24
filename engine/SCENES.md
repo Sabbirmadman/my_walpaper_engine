@@ -18,7 +18,7 @@ Unknown field names and impossible values are errors. Check a file with `terrari
 {
   "name": "Forest pool",                 short, shown in the scene list
   "description": "One or two sentences", what it shows, shown under the picture
-  "sky": {...}, "camera": {...}, "lights": [...], "materials": {...}, "objects": [...]
+  "sky": {...}, "camera": {...}, "lights": [...], "materials": {...}, "zones": {...}, "objects": [...]
 }
 ```
 
@@ -77,6 +77,7 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
   to root a plant, and 0.1 or less for a stone. Without it, the height is from y = 0.
 - **`scatter`**: many random copies around `position`:
   `{"count", "area": [width, depth], "round", "sizes": [smallest, largest], "tilt": degrees, "heights": [low, high], "seed"}`.
+  Instead of `area`, `"zone": "name"` spreads them over that zone's floor.
   `heights` only allows places where the ground is that high, which keeps plants out of water. The area must stay
   inside the container. `"lie": true` lays each copy along the ground instead of upright. Soft things such as moss then
   also move in from the edge of a ledge, and get smaller where there is no room, so that nothing hangs over it. Scatter grass, pebbles, ferns and litter: natural scenes have hundreds of small things.
@@ -102,7 +103,7 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 | `rock` | `size`, `smooth` 0 chiselled to 1 river stone, `seed` | its centre |
 | `terrain` | `size` [width, depth], `round`, `height`, `hills`, `rough`, `seed` | the middle of its base |
 | `tank` | `size`, `thickness` (0.09), `edges` (material for corners and rim) | the middle of its base |
-| `water` | `size`, `round`, `color`, `clear` (how far you can see), `waves` 0 to 1 | the middle of its base |
+| `water` | `size`, `round`, `color`, `clear` (how far you can see), `waves` 0 to 1, `springs`, `pump` | the middle of its base |
 | `tree` | `height`, `radius`, `levels` 1 to 4, `branches`, `spread`, `crooked`, `droop`, `leaves`, `leaf` [length, width], `leaf_material`, `seed` | its foot |
 | `plant` | `leaves`, `length`, `width`, `spread`, `bend`, `stem`, `leaflets`, `seed` | its foot |
 | `model` | `file`, `animation` | set by the model |
@@ -114,6 +115,9 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
   hollow. Raise the back and one side, and keep the front low. Make it 0.04 smaller than the inside of a tank.
 - **water** fills up from its base, so use the ground's base height, and a `size` a little smaller than the inside.
   Ground above its top is a shore. Leave it out for a dry scene. Its colour should be pale; `clear` is 2 to 4.
+  `springs` are `{"at": [x, z], "flow"}`: water comes out of the ground there and runs back to the pool. A `flow` of
+  0.01 is a trickle, 0.1 a stream. Taking the water out of an open scene drains it, and the springs fill it again. If
+  that takes too long, `pump` is how much they bring together each second until it is full, such as 0.3.
 - **tree**: 3 levels of 5 or 6 branches with 20 leaves look full. At most 40,000 leaves. Leave out `leaves` for a dead tree.
   Leaning it with `rotation` a few degrees looks natural.
 - **plant**: grass is 26 leaves of 0.32 x 0.018. A fern has `leaflets` 22, `spread` 70, `bend` 1. A broad plant has 12 leaves
@@ -164,6 +168,14 @@ young come out where there is enough for them.
 `"day": 600` at the top of the file is how many seconds a day of life takes (3600 if left out). Fliers need `"lands": true` to sit on
 flowers. Keep hunters few: about 12 flies for 4 frogs that are `hungry` every 400 seconds. The last two of a kind are never hunted.
 `engine/ANIMALS.md` says how each animal really lives, and what it eats.
+
+### Zones
+
+A tank with different kinds of land or water gets `zones`: a name for each part, with its lowest and highest corner,
+such as `"zones": {"sea": [[-8, 0.4, 1], [-4, 1.4, 3]], "beach": [[-4, 1.9, -2], [2, 2.5, 3]], "forest": [...]}`.
+Then `"zone": "beach"` takes the place of `within` in `roam`, and of `area` in `scatter`. Give every animal a zone that
+suits it and plant each zone with what grows there. A hunter only goes after what is in its own zone or right at its
+edge, so let two zones overlap a little where hunters and prey should meet, and keep them apart where they shouldn't.
 
 Walkers can also live together. All of this goes inside `roam`:
 

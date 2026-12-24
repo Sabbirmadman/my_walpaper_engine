@@ -13,7 +13,7 @@ use crate::{
     soil::Soil,
     times,
     water::Pool,
-    world::PartOfScene,
+    world::{PartOfScene, shelf::{self, Shelf}},
 };
 
 /// The drawn pieces of the ground and the water in it.
@@ -232,26 +232,23 @@ fn draw(
     mut drawn: ResMut<Drawn>,
     soil: Option<ResMut<Soil>>,
     mut pool: ResMut<Pool>,
+    shelf: Option<ResMut<Shelf>>,
     mut wait: Local<u32>,
 ) {
-    let Some(mut soil) = soil else { return };
+    let (Some(mut soil), Some(mut shelf)) = (soil, shelf) else { return };
     if soil.has_changes() {
         for (chunk, mesh) in soil.changes() {
             let old = drawn.chunks.remove(&chunk);
             match mesh {
                 Some(mesh) => {
-                    let mesh = Mesh3d(meshes.add(mesh));
-                    let entity = match old {
+                    let entity = if let Some(old) = old {
                         // Kept, so that it doesn't blink while the new one is prepared.
-                        Some(old) => commands.entity(old).insert(mesh).id(),
-                        None => commands
-                            .spawn((
-                                PartOfScene,
-                                mesh,
-                                MeshMaterial3d(drawn.soil.clone()),
-                                Transform::default(),
-                            ))
-                            .id(),
+                        commands.entity(old).insert(Mesh3d(meshes.add(mesh))).id()
+                    } else {
+                        let print = shelf::print_of(&mesh);
+                        let mesh = Mesh3d(shelf.mesh(&mut meshes, print, mesh));
+                        let look = MeshMaterial3d(drawn.soil.clone());
+                        commands.spawn((PartOfScene, mesh, look, Transform::default())).id()
                     };
                     drawn.chunks.insert(chunk, entity);
                 }
