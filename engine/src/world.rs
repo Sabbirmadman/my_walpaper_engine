@@ -59,6 +59,7 @@ use crate::{
     shell::{Sheet, Shell, Spot},
     soil::Soil,
     solids::{self, Inside, Solids},
+    stages::{self, Key, Stage},
     tide::{Buffers, Tide},
     water::{Basin, Pool},
 };
@@ -256,6 +257,20 @@ struct Builder<'a> {
     pool: Pool,
     /// What there is to put into the open scene.
     steps: Vec<Step>,
+    /// How far each floating plant can drift, in the order in which they are put
+    /// in, and those that are still known from the last time.
+    drifts: Vec<f32>,
+    known_drifts: std::vec::IntoIter<f32>,
+}
+
+/// Where all copies of some objects are, as it is kept: which piece of a model
+/// or which version each is, and the bits of its place.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Settled {
+    places: Vec<Vec<(Option<String>, Option<u32>, [u32; 10])>>,
+    /// Where the loose ones came to rest.
+    rest: Vec<[u32; 7]>,
+    drifts: Vec<u32>,
 }
 
 /// Puts something into the open scene, which only the engine's own thread can.
@@ -334,11 +349,31 @@ fn paint_sky(sky: &Sky) -> [Image; 2] {
     [sky_image(&backdrop, around.as_ref(), fine, true), sky_image(sky, around.as_ref(), 256, false)]
 }
 
+/// The same, from the last time if it was painted before.
+fn kept_sky(sky: &Sky) -> [Image; 2] {
+    // How bright it is, only the lamps have to know.
+    let key = Key::default().with(Sky { brightness: 1.0, ..sky.clone() });
+    let key = sky.picture.iter().fold(key, |key, picture| key.file(picture));
+    // What lights the scene is always as fine as this, and comes last.
+    const LIGHT: usize = 256 * 256 * 6 * 8;
+    if let Some(mut backdrop) = stages::find(Stage::Sky, &key).filter(|data| data.len() > LIGHT) {
+        let light = backdrop.split_off(backdrop.len() - LIGHT);
+        let side = ((backdrop.len() / 24) as f64).sqrt() as u32;
+        if side as usize * side as usize * 24 == backdrop.len() {
+            return [cube(side, backdrop, true), cube(256, light, false)];
+        }
+    }
+    let made = paint_sky(sky);
+    let all = made.iter().filter_map(|image| image.data.as_deref()).collect::<Vec<_>>().concat();
+    stages::keep(Stage::Sky, &key, all);
+    made
+}
+
 /// Does everything that takes long. It is given up when `stop` is set.
 fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> Option<Built> {
     let go_on = || (!stop.load(Ordering::Relaxed)).then_some(());
     let mut lap = laps();
-    let sky = with_sky.then(|| paint_sky(&scene.sky));
+    let sky = with_sky.then(|| kept_sky(&scene.sky));
     lap("sky");
     go_on()?;
     let mut builder = Builder::new(&scene, Physics::new(scene.gravity.max(0.1)));
@@ -349,7 +384,13 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
             && builder.soil.is_none()
             && object.scatter.is_none()
         {
-            let soil = Soil::new(&object.name, terrain, object.position);
+            let key = Key::default().with((terrain, object.position));
+            let kept = stages::find(Stage::Ground, &key).map(|bytes| stages::from_bytes(&bytes));
+            let is_new = kept.is_none();
+            let soil = Soil::with(&object.name, terrain, object.position, kept);
+            if is_new {
+                stages::keep(Stage::Ground, &key, stages::to_bytes(&soil.numbers()));
+            }
             builder.physics.follow(&soil);
             builder.soil = Some(soil);
         }
@@ -361,13 +402,37 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
         object.position + Vec3::Y * builder.height(object, object.position.x, object.position.z)
     });
     let mut solids = Solids::default();
-    for (object, places) in builder.arrange(&mut solids, true) {
+    let keys = builder.keys();
+    let read = |stage, key| -> Option<Settled> { serde_json::from_slice(&stages::find(stage, key)?).ok() };
+    let known = read(Stage::Hard, &keys[0]);
+    let plants = known.is_some().then(|| read(Stage::Plants, &keys[1])).flatten();
+    // Only plants that look for a place have to know the shape of everything.
+    let known = known.and_then(|known| Some((builder.settled(&known, true, plants.is_none())?, known)));
+    let (hard, rest) = match known {
+        Some((mut places, known)) => {
+            let waters = scene.objects.iter().filter(|object| matches!(object.shape, Shape::Water(_)));
+            places.extend(waters.map(|water| (water, builder.places(water, &mut solids))));
+            let count = known.rest.len();
+            builder.physics.lay(known.rest);
+            (places, Some(count))
+        }
+        None => (builder.arrange(&mut solids, true), None),
+    };
+    let mut settled = Settled { places: noted(&hard), ..default() };
+    for (object, places) in hard {
         go_on()?;
         builder.spawn(object, places);
     }
     lap("hard things");
+    let is_known = rest.is_some_and(|count| builder.physics.calm(count));
     // Loose things come to rest before anyone sees them.
-    let settling = if builder.physics.world.bodies.is_empty() { 1 } else { 240 };
+    let settling = if is_known {
+        0
+    } else if builder.physics.world.bodies.is_empty() {
+        1
+    } else {
+        240
+    };
     for step in 0..settling {
         go_on()?;
         builder.physics.step(1.0 / 60.0);
@@ -375,7 +440,7 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
             break;
         }
     }
-    for _ in 0..3 {
+    for _ in 0..if is_known { 0 } else { 3 } {
         if !builder.dig_out() {
             break;
         }
@@ -386,20 +451,45 @@ fn work_out(scene: Scene, with_sky: bool, models: Models, stop: &AtomicBool) -> 
     builder.physics.inside = builder.inside;
     lap("settling");
     go_on()?;
-    // Plants grow around what lies there now.
-    builder.look_again();
-    for (object, places) in builder.arrange(&mut solids, false) {
+    if !is_known {
+        settled.rest = builder.rest();
+        stages::keep(Stage::Hard, &keys[0], serde_json::to_vec(&settled).unwrap_or_default());
+    }
+    // Plants grow around what lies there now. Animals come last, when there is
+    // something to stand on or swim in.
+    let known =
+        plants.and_then(|known| Some((builder.settled(&known, false, false)?, known.drifts)));
+    let is_known = known.is_some();
+    let soft = if let Some((places, drifts)) = known {
+        builder.known_drifts = drifts.into_iter().map(f32::from_bits).collect::<Vec<_>>().into_iter();
+        places
+    } else {
+        builder.look_again();
+        builder.arrange(&mut solids, false)
+    };
+    let mut settled = Settled { places: noted(&soft), ..default() };
+    for (object, places) in soft {
         go_on()?;
-        // Animals come last, when there is something to stand on or swim in.
-        if object.roam.is_none() {
-            builder.spawn(object, places);
-        }
+        builder.spawn(object, places);
+    }
+    if !is_known {
+        settled.drifts = builder.drifts.iter().map(|drift| drift.to_bits()).collect();
+        stages::keep(Stage::Plants, &keys[1], serde_json::to_vec(&settled).unwrap_or_default());
     }
     lap("plants");
     builder.fill(&scene);
     lap("water");
-    let relief =
-        builder.pool.is_there().then(|| Relief::new(&builder.pool, &builder.physics, builder.soil.as_ref()));
+    let relief = builder.pool.is_there().then(|| {
+        let key = keys[0].clone().with((builder.pool.reach(), builder.pool.cell()));
+        let kept = stages::find(Stage::Solids, &key);
+        let is_new = kept.is_none();
+        let (relief, values) = Relief::with(&builder.pool, &builder.physics, builder.soil.as_ref(), kept);
+        let image = relief.image(&values);
+        if is_new {
+            stages::keep(Stage::Solids, &key, values);
+        }
+        (relief, image)
+    });
     lap("solid things for the card");
     let Builder { steps, physics, soil, pool, models, .. } = builder;
     Some(Built { sky, air, steps, physics, soil, pool, relief, models, scene })
@@ -549,7 +639,19 @@ struct Place {
     form: Option<Arc<Form>>,
 }
 
+/// What is kept of places.
+fn noted(all: &[(&Object, Vec<Place>)]) -> Vec<Vec<(Option<String>, Option<u32>, [u32; 10])>> {
+    let note = |place: &Place| {
+        let Transform { translation: at, rotation: turn, scale: size } = place.at;
+        let bits = [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w, size.x, size.y, size.z];
+        (place.part.clone(), place.form.as_ref().map(|form| form.version), bits.map(f32::to_bits))
+    };
+    let is_kept = |(object, _): &&(&Object, Vec<Place>)| !matches!(object.shape, Shape::Water(_));
+    all.iter().filter(is_kept).map(|(_, places)| places.iter().map(note).collect()).collect()
+}
+
 /// The real shape of a piece, before it is moved to its place.
+#[derive(Default)]
 struct Form {
     version: u32,
     shape: Arc<Contour>,
@@ -648,6 +750,8 @@ impl<'a> Builder<'a> {
             soil: None,
             pool: Pool::default(),
             steps: Vec::new(),
+            drifts: Vec::new(),
+            known_drifts: Vec::new().into_iter(),
         }
     }
 
@@ -985,7 +1089,10 @@ impl<'a> Builder<'a> {
             let Some(shape) = self.contour(file, Some(name)).cloned() else { continue };
             if object.floats {
                 let reach = shape.size.xz().max_element() * copy.place.scale.x / 2.0;
-                let room = copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place));
+                let room = self.known_drifts.next().unwrap_or_else(|| {
+                    copy.form.as_ref().map_or(0.3, |form| self.drift(form, copy.place))
+                });
+                self.drifts.push(room);
                 copy.afloat = Some([reach, room]);
                 continue;
             }
@@ -1098,13 +1205,89 @@ impl<'a> Builder<'a> {
                     None => 1,
                     Some(_) => 2,
                 };
-                if turn == pass && soft != hard {
+                if turn == pass && soft != hard && object.roam.is_none() {
                     places.push((i, self.places(object, solids)));
                 }
             }
         }
         places.sort_by_key(|(i, _)| *i);
         places.into_iter().map(|(i, places)| (&scene.objects[i], places)).collect()
+    }
+
+    /// What there is of hard things or of plants, in the order of the scene.
+    /// Nothing lies differently because of the water, so that is left out.
+    fn parts(&self, hard: bool) -> Vec<&'a Object> {
+        let is_soft = |object: &Object| matches!(self.kind(object), Kind::Plant | Kind::Floating);
+        let is_there = |object: &&Object| object.roam.is_none() && !matches!(object.shape, Shape::Water(_));
+        self.scene.objects.iter().filter(is_there).filter(|object| is_soft(object) != hard).collect()
+    }
+
+    /// What the places of all hard things follow from, and those of plants.
+    fn keys(&self) -> [Key; 2] {
+        let add = |mut key: Key, hard: bool| {
+            for object in self.parts(hard) {
+                key = key.with(object);
+                if let Shape::Model { file, .. } = &object.shape {
+                    key = key.file(file);
+                }
+            }
+            key
+        };
+        // Of a material it only matters whether it is glass.
+        let is_clear = |(_, look): &(&String, &scene::Material)| look.opacity < 1.0;
+        let clear: BTreeSet<_> =
+            self.scene.materials.iter().filter(is_clear).map(|(name, _)| name).collect();
+        let hard = add(Key::default().with((self.scene.gravity, clear)), true);
+        [hard.clone(), add(hard, false)]
+    }
+
+    /// The places that are known from the last time, unless they are of
+    /// something else after all. `whole` is for shapes that others have to mind.
+    fn settled(&self, known: &Settled, hard: bool, whole: bool) -> Option<Vec<(&'a Object, Vec<Place>)>> {
+        let parts = self.parts(hard);
+        if parts.len() != known.places.len() {
+            return None;
+        }
+        let mut found = Vec::with_capacity(parts.len());
+        for (object, places) in parts.into_iter().zip(&known.places) {
+            let mut forms: HashMap<(Option<&str>, u32), Arc<Form>> = HashMap::new();
+            let places = places.iter().map(|(part, version, bits)| {
+                let [a, b, c, x, y, z, w, d, e, f] = bits.map(f32::from_bits);
+                let at = Transform {
+                    translation: Vec3::new(a, b, c),
+                    rotation: Quat::from_xyzw(x, y, z, w),
+                    scale: Vec3::new(d, e, f),
+                };
+                let form = version.map(|version| {
+                    let make = || {
+                        Arc::new(if whole {
+                            self.form(object, part.as_deref(), version)
+                        } else {
+                            Form { version, ..default() }
+                        })
+                    };
+                    forms.entry((part.as_deref(), version)).or_insert_with(make).clone()
+                });
+                Place { at, part: part.clone(), form }
+            });
+            found.push((object, places.collect()));
+        }
+        Some(found)
+    }
+
+    /// The bodies of all loose things, in the order in which they were put in.
+    fn loose(&self) -> Vec<RigidBodyHandle> {
+        self.hard.iter().filter_map(|(_, _, body)| *body).collect()
+    }
+
+    /// Where all loose things are now.
+    fn rest(&self) -> Vec<[u32; 7]> {
+        let where_is = |body| {
+            let body = self.physics.body(body);
+            let (at, turn) = (body.translation(), body.rotation());
+            [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].map(f32::to_bits)
+        };
+        self.loose().into_iter().map(where_is).collect()
     }
 
     /// What the checker should take it for.
@@ -2137,7 +2320,11 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32, small: bool) -
         data
     };
     let rows = (0..side * 6).step_by(32).map(|row| row..(row + 32).min(side * 6)).collect();
-    let data = check::all_at_once(rows, paint).concat();
+    cube(side, check::all_at_once(rows, paint).concat(), small)
+}
+
+/// A picture of all six sides around.
+fn cube(side: u32, data: Vec<u8>, small: bool) -> Image {
     let size = Extent3d { width: side, height: side, depth_or_array_layers: 6 };
     let mut image = Image::new(
         size,

@@ -37,6 +37,8 @@ pub struct Physics {
     pub inside: Option<Inside>,
     ground: Option<ColliderHandle>,
     soil_version: u32,
+    /// Where the next loose things came to rest the last time.
+    known: std::vec::IntoIter<[u32; 7]>,
 }
 
 fn groups(own: Group, with: Group) -> InteractionGroups {
@@ -46,6 +48,9 @@ fn groups(own: Group, with: Group) -> InteractionGroups {
 pub fn filter<'a>(with: Group) -> QueryFilter<'a> {
     QueryFilter::default().groups(groups(Group::ALL, with))
 }
+
+/// For so many seconds something has to lie still before it sleeps.
+const CALM: f32 = 0.4;
 
 /// The size of an animal's body, as a rounded length along the way it faces.
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +95,7 @@ impl Physics {
         let mut world = PhysicsWorld { gravity: Vec3::NEG_Y * gravity, ..PhysicsWorld::default() };
         // The things here are about this large, which sets how exact it has to be.
         world.integration_parameters.length_unit = 0.1;
-        Self { world, inside: None, ground: None, soil_version: 0 }
+        Self { world, inside: None, ground: None, soil_version: 0, known: Vec::new().into_iter() }
     }
 
     pub fn gravity(&self) -> f32 {
@@ -152,6 +157,31 @@ impl Physics {
         }
     }
 
+    /// The next loose things are put in where they came to rest before.
+    pub fn lay(&mut self, rest: Vec<[u32; 7]>) {
+        self.known = rest.into_iter();
+    }
+
+    /// Sends what was put in that way to sleep, if it was as many as there were
+    /// places. Whatever touches something for the first time wakes up, so they
+    /// have to find each other first. That takes no time worth speaking of, and
+    /// nothing moves in it.
+    pub fn calm(&mut self, count: usize) -> bool {
+        let left = std::mem::take(&mut self.known).len();
+        let there = self.world.bodies.iter().filter(|(_, body)| body.is_dynamic()).count();
+        let is_right = left == 0 && there == count;
+        for _ in 0..if is_right { 8 } else { 0 } {
+            self.step(1e-4);
+            if self.at_rest() {
+                break;
+            }
+        }
+        for (_, body) in self.world.bodies.iter_mut() {
+            body.activation_mut().time_until_sleep = CALM;
+        }
+        is_right
+    }
+
     /// A stone or stick that rolls, falls and can be pushed.
     pub fn add_loose(&mut self, points: &[Vec3], place: Transform, density: f32) -> Option<RigidBodyHandle> {
         let points: Vec<_> = points.iter().map(|&at| at * place.scale).collect();
@@ -159,8 +189,12 @@ impl Physics {
             .density(density)
             .friction(0.9)
             .collision_groups(groups(LOOSE, FIXED | WALL | ANIMAL | LOOSE | FLESH));
+        let known = self.known.next().map(|bits| bits.map(f32::from_bits));
+        let pose = known.map_or(Pose::from_parts(place.translation, place.rotation), |[a, b, c, x, y, z, w]| {
+            Pose::from_parts(Vec3::new(a, b, c), Quat::from_xyzw(x, y, z, w))
+        });
         let body = RigidBodyBuilder::dynamic()
-            .pose(Pose::from_parts(place.translation, place.rotation))
+            .pose(pose)
             .angular_damping(1.5)
             .linear_damping(0.1)
             .ccd_enabled(true);
@@ -169,7 +203,7 @@ impl Physics {
         let rest = self.world.bodies[body].activation_mut();
         rest.normalized_linear_threshold = 1.5;
         rest.angular_threshold = 1.5;
-        rest.time_until_sleep = 0.4;
+        rest.time_until_sleep = if known.is_some() { 0.0 } else { CALM };
         Some(body)
     }
 
@@ -387,6 +421,25 @@ mod tests {
             let at = physics.body(stone).translation();
             let ground = soil.height(at.x, at.z);
             assert!(at.y > ground + 0.03, "a stone sank to {at}, ground {ground}");
+        }
+        // Put in once more where they lie, they go on sleeping.
+        let rest = stones.iter().map(|&stone| {
+            let (at, turn) = (physics.body(stone).translation(), physics.body(stone).rotation());
+            [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].map(f32::to_bits)
+        });
+        let mut again = Physics::new(30.0);
+        again.follow(&soil);
+        again.lay(rest.collect());
+        let same: Vec<_> =
+            stones.iter().map(|_| again.add_loose(&corners, Transform::default(), 2.5).unwrap()).collect();
+        assert!(again.calm(stones.len()));
+        for _ in 0..30 {
+            again.step(1.0 / 60.0);
+            assert!(again.at_rest(), "they woke each other");
+        }
+        for (&stone, &same) in stones.iter().zip(&same) {
+            let moved = physics.body(stone).translation().distance(again.body(same).translation());
+            assert!(moved < 1e-4, "one moved by {moved}");
         }
         // The ground is dug away under them.
         soil.dig(Vec3::new(0.56, 0.6, 0.0), 0.35, false);

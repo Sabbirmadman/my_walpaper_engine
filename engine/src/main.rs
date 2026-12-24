@@ -38,6 +38,7 @@ mod shell;
 mod soil;
 mod solids;
 mod sources;
+mod stages;
 #[cfg(any(target_os = "macos", windows))]
 mod spare;
 mod tide;

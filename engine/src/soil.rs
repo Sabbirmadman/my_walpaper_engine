@@ -40,6 +40,16 @@ pub struct Soil {
 
 impl Soil {
     pub fn new(name: &str, terrain: &Terrain, at: Vec3) -> Self {
+        Self::with(name, terrain, at, None)
+    }
+
+    /// All its numbers, to keep them.
+    pub fn numbers(&self) -> Vec<f32> {
+        [&*self.field, &self.top, &self.beds].concat()
+    }
+
+    /// The same ground again, from the numbers that were kept, if they fit.
+    pub fn with(name: &str, terrain: &Terrain, at: Vec3, numbers: Option<Vec<f32>>) -> Self {
         let highest = terrain.height
             + terrain.rough
             + terrain.hills.iter().map(|hill| hill.height.max(0.0)).sum::<f32>();
@@ -64,6 +74,13 @@ impl Soil {
             changed: HashSet::default(),
             version: 1,
         };
+        if let Some(numbers) = numbers.filter(|all| all.len() == soil.field.len() + 2 * columns) {
+            let (field, rest) = numbers.split_at(soil.field.len());
+            let (top, beds) = rest.split_at(columns);
+            (soil.field, soil.top, soil.beds) = (field.to_vec(), top.to_vec(), beds.to_vec());
+            soil.changed.extend(soil.chunks());
+            return soil;
+        }
         let slice = |soil: &Self, z: u32| {
             let (mut field, mut tops) = (vec![0.0; (size.x * size.y) as usize], Vec::new());
             for x in 0..size.x {

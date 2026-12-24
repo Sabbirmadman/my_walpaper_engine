@@ -50,6 +50,18 @@ pub struct Relief {
 impl Relief {
     /// Covers all of the pool, up to the top of the tank.
     pub fn new(pool: &Pool, physics: &Physics, soil: Option<&Soil>) -> (Self, Image) {
+        let (map, values) = Self::with(pool, physics, soil, None);
+        let image = map.image(&values);
+        (map, image)
+    }
+
+    /// The same, from the distances that were kept, if they fit.
+    pub fn with(
+        pool: &Pool,
+        physics: &Physics,
+        soil: Option<&Soil>,
+        kept: Option<Vec<u8>>,
+    ) -> (Self, Vec<u8>) {
         let (low, high) = pool.reach();
         let high = high.with_y(physics.inside.map_or(high.y + 2.0, |inside| inside.high.y));
         let room = high - low;
@@ -57,19 +69,29 @@ impl Relief {
         let size = (room / cell).ceil().as_uvec3() + 1;
         let closed = physics.inside.is_some() || pool.total_volume() > 0.0;
         let mut map = Self { low, cell, size, closed, seen: HashMap::default(), stale: Vec::new() };
-        let all = map.measure(UVec3::ZERO, size, physics, soil);
+        let kept = kept.filter(|kept| kept.len() == size.element_product() as usize * 2);
+        let values = kept.unwrap_or_else(|| {
+            let all = map.measure(UVec3::ZERO, size, physics, soil);
+            all.values.iter().flat_map(|value| value.to_le_bytes()).collect()
+        });
         for (handle, body) in physics.world.bodies.iter() {
             map.seen.insert(handle, body.translation());
         }
+        (map, values)
+    }
+
+    /// The whole map as the graphics card gets it.
+    pub fn image(&self, values: &[u8]) -> Image {
+        let size = self.size;
         let mut image = Image::new(
             Extent3d { width: size.x, height: size.y, depth_or_array_layers: size.z },
             TextureDimension::D3,
-            all.values.iter().flat_map(|value| value.to_le_bytes()).collect(),
+            values.to_vec(),
             TextureFormat::R16Float,
             RenderAssetUsages::RENDER_WORLD,
         );
         image.texture_descriptor.usage |= TextureUsages::COPY_DST;
-        (map, image)
+        image
     }
 
     /// Finds the distances again wherever something has moved or was dug.

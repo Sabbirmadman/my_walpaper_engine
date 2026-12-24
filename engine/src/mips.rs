@@ -183,11 +183,11 @@ fn packed_size(width: usize, height: usize) -> usize {
 }
 
 /// Throws away the oldest when the folder has grown too large.
-fn tidy() {
+pub fn tidy() {
     let Ok(files) = fs::read_dir("cache") else { return };
     let mut files: Vec<_> = files
         .flatten()
-        .filter(|file| file.path().extension().is_some_and(|kind| kind == "bc7"))
+        .filter(|file| file.path().extension().is_some_and(|kind| kind == "bc7" || kind == "stage"))
         .filter_map(|file| {
             file.metadata().ok().map(|about| (about.modified().ok(), about.len(), file.path()))
         })
