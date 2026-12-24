@@ -8,6 +8,7 @@ use bevy::{gltf::Gltf, prelude::*, world_serialization::WorldInstanceReady};
 use rapier3d::prelude::RigidBodyHandle;
 
 use crate::{
+    habits::{self, Mind, Task},
     hunt::{Hunting, Tongue},
     legs::Legs,
     physics::{ANIMAL, Build, FIXED, LOOSE, Physics},
@@ -21,7 +22,7 @@ use crate::{
 /// middle of something that swims or flies.
 #[derive(Component)]
 pub struct Roamer {
-    roam: Roam,
+    pub(crate) roam: Roam,
     kind: Kind,
     pub body: RigidBodyHandle,
     pub build: Build,
@@ -70,6 +71,8 @@ pub struct Roamer {
     pub carries: bool,
     /// Seconds since it died.
     dead: Option<f32>,
+    /// Habits, chases and who it follows.
+    pub mind: Mind,
 }
 
 /// A way to something to eat, or home.
@@ -135,6 +138,8 @@ pub struct Around<'a> {
 pub struct Clips {
     file: Handle<Gltf>,
     names: [Option<String>; 8],
+    /// Those of habits, chases and flights.
+    others: Vec<Option<String>>,
 }
 
 /// On the part of a model that plays, once it has loaded.
@@ -155,6 +160,8 @@ struct Playing {
     seconds: f32,
     creep_seconds: f32,
     leaps: u32,
+    /// The other animations and how long each lasts.
+    others: Vec<(AnimationNodeIndex, f32)>,
 }
 
 pub struct RoamPlugin;
@@ -188,6 +195,7 @@ impl Roamer {
         let rest = random.between(0.0, roam.rest);
         let hungry = roam.hunt.as_ref().map_or(0.0, |hunt| random.between(0.1, 0.8) * hunt.hungry);
         let body = around.physics.add_animal(build, middle);
+        let after = roam.chase.as_ref().map_or(0.0, |chase| random.between(0.1, 1.0) * chase.every);
         let mut roamer = Self {
             roam: roam.clone(),
             kind,
@@ -222,6 +230,7 @@ impl Roamer {
             done: None,
             carries: false,
             dead: None,
+            mind: Mind { hungry: after, spots: vec![None; roam.habits.len()], ..default() },
         };
         let start = roamer.somewhere(around, None);
         let body = around.physics.body_mut(body);
@@ -243,6 +252,178 @@ impl Roamer {
 
     pub fn hunt(&self) -> Option<&Hunt> {
         self.roam.hunt.as_ref()
+    }
+
+    /// Tells it where the things are that it has habits at.
+    pub fn knows(&mut self, place: impl Fn(&str) -> Option<(Vec3, f32)>) {
+        self.mind.spots = self.roam.habits.iter().map(|habit| place(habit.at.as_deref()?)).collect();
+    }
+
+    fn set_off(&mut self, task: Task) {
+        if crate::times::wanted() {
+            let does = match task {
+                Task::Going { habit, .. } => format!("goes to {}", self.roam.habits[habit].animation),
+                Task::Busy { clip, .. } => {
+                    let clips = self.roam.other_clips();
+                    format!("plays {}", clips.get(clip).cloned().flatten().unwrap_or_default())
+                }
+                Task::Chasing { .. } => "chases".into(),
+                Task::Fleeing { .. } => "flees".into(),
+                Task::Free => "wanders".into(),
+            };
+            eprintln!("@time {} {does}", self.name);
+        }
+        self.mind.task = task;
+        self.errand = None;
+        self.rest = 0.0;
+        self.got_to = (Vec3::INFINITY, 0.0);
+    }
+
+    /// Back to wandering.
+    pub fn wander(&mut self) {
+        self.mind.task = Task::Free;
+        self.rest = self.random.between(0.2, 1.5);
+    }
+
+    pub fn go_after(&mut self, prey: Entity, at: Vec3, reach: f32, seconds: f32) {
+        self.mind.after = Some((prey, seconds));
+        self.set_off(Task::Chasing { prey, to: at, reach, left: seconds });
+    }
+
+    /// Runs to the place, of a few, that is farthest from `from`.
+    pub fn flee_from(&mut self, around: &Around, from: Vec3) {
+        if !matches!(self.kind, Kind::Walks) {
+            return;
+        }
+        let at = around.physics.body(self.body).translation();
+        let good = |to: Vec3| to.xz().distance(from.xz()) - 0.4 * to.xz().distance(at.xz());
+        let leader = self.mind.leader.take();
+        let places: Vec<_> = (0..12).map(|_| self.somewhere(around, None)).collect();
+        self.mind.leader = leader;
+        if let Some(to) = places.into_iter().max_by(|&a, &b| good(a).total_cmp(&good(b))) {
+            self.set_off(Task::Fleeing { to, from, left: 6.0 });
+        }
+    }
+
+    /// Cuts its rest short, to catch up.
+    pub fn hurry_along(&mut self) {
+        self.rest = self.rest.min(0.001);
+    }
+
+    /// Its place among the other animations, if it is playing one of them.
+    fn other_clip(&self) -> Option<usize> {
+        let first = self.roam.habits.len();
+        match self.mind.task {
+            Task::Busy { clip, .. } => Some(clip),
+            Task::Chasing { .. } => Some(first),
+            Task::Fleeing { .. } => Some(first + 2),
+            Task::Free | Task::Going { .. } => None,
+        }
+    }
+
+    /// How fast it goes now, and how far one round of the animation carries it.
+    fn gait(&self) -> (f32, Option<f32>) {
+        let (chase, flee) = (self.roam.chase.as_ref(), self.roam.flee.as_ref());
+        match self.mind.task {
+            Task::Chasing { .. } => chase.map(|chase| (chase.speed, chase.stride)),
+            Task::Fleeing { .. } => flee.map(|flee| (flee.speed, flee.stride)),
+            _ => None,
+        }
+        .unwrap_or(match self.mind.task {
+            Task::Fleeing { .. } => (self.roam.speed * 1.6, self.roam.stride),
+            _ => (self.roam.speed, self.roam.stride),
+        })
+    }
+
+    /// At the end of a trip: a rest, or one of its habits.
+    fn arrive(&mut self, around: &Around) {
+        let rest = self.random.between(0.0, self.roam.rest).max(0.001);
+        let Some(i) = habits::choose(&self.roam.habits, &mut self.random) else {
+            self.rest = rest;
+            return;
+        };
+        let habit = &self.roam.habits[i];
+        let seconds = habit.seconds * self.random.between(0.8, 1.3);
+        match habit.at.as_deref() {
+            None => self.set_off(Task::Busy { clip: i, left: seconds, face: None }),
+            Some("water") => {
+                let reach = self.length * 0.55 + 0.05;
+                match habits::shore(around, self.roam.within, reach, &mut self.random) {
+                    Some((stand, face)) => self.set_off(Task::Going { habit: i, to: stand, face, room: 0.0 }),
+                    None => self.rest = rest,
+                }
+            }
+            Some(_) => match self.mind.spots.get(i).copied().flatten() {
+                Some((spot, room)) => self.set_off(Task::Going { habit: i, to: spot, face: spot, room }),
+                None => self.rest = rest,
+            },
+        }
+    }
+
+    /// Standing still at what it is busy with.
+    fn busy(&mut self, at: Vec3, seconds: f32) -> bool {
+        let Task::Busy { clip, left, face } = self.mind.task else { return false };
+        if let Some(face) = face {
+            self.turn_to((face - at).with_y(0.0), seconds);
+        }
+        self.speed *= (-6.0 * seconds).exp();
+        if left > seconds {
+            self.mind.task = Task::Busy { clip, left: left - seconds, face };
+        } else {
+            self.wander();
+        }
+        true
+    }
+
+    /// Whether it has got to the end of its way, and what then.
+    fn got_there(&mut self, around: &Around, at: Vec3, to: Vec3, held: bool) -> bool {
+        let far = (to - at).xz().length();
+        let top = self.gait().0;
+        match self.mind.task {
+            // What it walks to is solid, so being stopped by it is being there.
+            Task::Going { habit, face, room, .. } => {
+                // Its head is half its length ahead of where it stands.
+                let near = if room > 0.0 {
+                    room + self.length * 0.5
+                } else {
+                    (self.length * 0.3).max(self.build.radius)
+                };
+                let there = far < near || held && far < near + self.length * 0.6;
+                if there {
+                    let long = self.roam.habits[habit].seconds * self.random.between(0.8, 1.3);
+                    self.set_off(Task::Busy { clip: habit, left: long, face: Some(face) });
+                } else if held {
+                    self.wander();
+                }
+                there || held
+            }
+            Task::Chasing { reach, .. } => {
+                if far < reach || held && far < reach * 2.0 {
+                    let clip = self.roam.habits.len() + 1;
+                    self.set_off(Task::Busy { clip, left: 1.6, face: Some(to) });
+                    true
+                } else {
+                    if held {
+                        self.wander();
+                    }
+                    held
+                }
+            }
+            Task::Fleeing { left, .. } => {
+                let done = far < self.build.radius * 2.0 || held || left <= 0.0;
+                if done {
+                    self.wander();
+                }
+                done
+            }
+            Task::Free | Task::Busy { .. } => {
+                let there = far < (top * 0.5).max(self.build.radius);
+                if there {
+                    self.arrive(around);
+                }
+                there
+            }
+        }
     }
 
     /// Whether it is ready to go after something now.
@@ -300,6 +481,7 @@ impl Roamer {
     pub fn leave(&mut self, physics: &mut Physics) {
         let is_born = self.life().is_some_and(|life| life.born.is_some());
         self.held = false;
+        self.mind.forget();
         self.away = if is_born { f32::INFINITY } else { self.random.between(15.0, 40.0) };
         physics.body_mut(self.body).set_enabled(false);
     }
@@ -360,6 +542,7 @@ impl Roamer {
         physics.bumps(self.body, false);
         physics.body_mut(self.body).enable_ccd(true);
         self.dead = Some(0.0);
+        self.mind.forget();
         (self.errand, self.done, self.prey, self.carries) = (None, None, None, false);
         self.hunting = Hunting::default();
         self.landed = false;
@@ -397,6 +580,7 @@ impl Roamer {
             && self.dash.is_none()
             && !self.held
             && self.dead.is_none()
+            && self.mind.task == Task::Free
             && self.doing == Doing::Going
             && !matches!(self.kind, Kind::Hops(_))
     }
@@ -568,7 +752,13 @@ impl Roamer {
     /// A free place to go, as the middle of the body. With `from`, one that it
     /// can go to in a straight line.
     fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
-        let [low, high] = self.roam.within;
+        let [mut low, mut high] = self.roam.within;
+        // One that follows another keeps to where that one is.
+        if let Some((leader, near)) = self.mind.leader {
+            let [from_x, to_x] = [leader.x - near, leader.x + near].map(|x| x.clamp(low.x, high.x));
+            let [from_z, to_z] = [leader.z - near, leader.z + near].map(|z| z.clamp(low.z, high.z));
+            (low.x, high.x, low.z, high.z) = (from_x, to_x, from_z, to_z);
+        }
         let mut best = from;
         for _ in 0..40 {
             let mut at = Vec3::new(
@@ -917,6 +1107,12 @@ impl Roamer {
     }
 
     fn walk(&mut self, around: &Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
+        if self.busy(at, seconds) {
+            return (Some(Vec3::ZERO), 1.0, 20.0);
+        }
+        if let Task::Fleeing { to, from, left } = self.mind.task {
+            self.mind.task = Task::Fleeing { to, from, left: left - seconds };
+        }
         if self.rest > 0.0 {
             self.rest -= seconds;
             self.speed *= (-6.0 * seconds).exp();
@@ -937,33 +1133,44 @@ impl Roamer {
         if astray {
             self.go_ashore(around, at);
         }
-        let to = (self.goal - at).with_y(0.0);
+        let goal = match self.mind.task {
+            Task::Going { to, .. } | Task::Chasing { to, .. } | Task::Fleeing { to, .. } if !astray => to,
+            _ => self.goal,
+        };
+        let to = (goal - at).with_y(0.0);
         let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
         // It stops at the edge of where it may go, such as a shore, and turns.
         let edge = !astray && ground(ahead) < low;
+        let top = self.gait().0;
+        let slowly = seconds / (1.0 + 0.1 / self.roam.speed);
+        let stopped = edge && ahead.dot(to.normalize_or_zero()) > 0.95;
         if self.is_there(to.length()) {
             return (Some(Vec3::ZERO), 1.0, 20.0);
         } else if self.errand.is_some() {
-            let blocked = edge && ahead.dot(to.normalize_or_zero()) > 0.95
-                || self.held_up(at, seconds / (1.0 + 0.1 / self.roam.speed));
+            let blocked = stopped || self.held_up(at, slowly);
             if blocked && self.is_there(to.length() * 0.5) {
                 return (Some(Vec3::ZERO), 1.0, 20.0);
             }
             if blocked || to.length() < self.build.radius {
                 self.next_goal(around, at);
             }
-        } else if to.length() < (self.roam.speed * 0.5).max(self.build.radius) {
-            self.rest = self.random.between(0.0, self.roam.rest).max(0.001);
-        } else if edge && ahead.dot(to.normalize_or_zero()) > 0.95
-            || self.held_up(at, seconds / (1.0 + 0.1 / self.roam.speed))
-        {
-            self.next_goal(around, at);
+        } else if astray {
+            if self.held_up(at, slowly) {
+                self.next_goal(around, at);
+            }
+        } else {
+            let free = self.mind.task == Task::Free;
+            let held = stopped || self.held_up(at, slowly);
+            if !self.got_there(around, at, goal, held) && held && free {
+                self.next_goal(around, at);
+            }
         }
-        self.turn_to(to, seconds);
-        if edge {
+        // What runs turns sooner.
+        self.turn_to(to, if top > self.roam.speed { seconds * 1.6 } else { seconds });
+        if edge || matches!(self.mind.task, Task::Busy { .. }) {
             self.speed = 0.0;
         } else {
-            self.speed += (self.roam.speed - self.speed) * (1.0 - (-3.0 * seconds).exp());
+            self.speed += (top - self.speed) * (1.0 - (-3.0 * seconds).exp());
         }
         // Small feet hold on to stone and wood, so it climbs out over them.
         if astray && to.dot(ahead) > 0.0 {
@@ -1186,7 +1393,7 @@ impl Roamer {
 
     /// How fast the moving animation plays, so that it keeps pace.
     fn pace(&self, seconds: f32) -> f32 {
-        let Some(stride) = self.roam.stride else { return 1.0 };
+        let Some(stride) = self.gait().1 else { return 1.0 };
         (self.speed * seconds / (stride * self.length).max(0.001)).clamp(0.35, 2.5)
     }
 
@@ -1268,8 +1475,8 @@ impl Roamer {
 
 impl Clips {
     /// Without a name for moving, the first animation is played.
-    pub fn new(file: Handle<Gltf>, names: [Option<String>; 8]) -> Self {
-        Self { file, names }
+    pub fn new(file: Handle<Gltf>, names: [Option<String>; 8], others: Vec<Option<String>>) -> Self {
+        Self { file, names, others }
     }
 }
 
@@ -1315,8 +1522,16 @@ pub fn connect(
     let carrying = carrying.unwrap_or(moving.clone());
     let has_death = dying.is_some();
     let dying = dying.unwrap_or(resting.clone());
-    let clips = [moving, resting, swimming, creeping, striking, eating, dying, carrying];
-    let (graph, nodes) = AnimationGraph::from_clips(clips);
+    let others: Vec<_> = clips
+        .others
+        .iter()
+        .map(|name| name.as_ref().and_then(|_| find(name)).unwrap_or(moving.clone()))
+        .collect();
+    let long: Vec<_> =
+        others.iter().map(|clip| lengths.get(clip).map_or(1.0, AnimationClip::duration)).collect();
+    let all =
+        [moving, resting, swimming, creeping, striking, eating, dying, carrying].into_iter().chain(others);
+    let (graph, nodes) = AnimationGraph::from_clips(all);
     let graph = graphs.add(graph);
     let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
     if let Ok(roamer) = roamers.get(owner)
@@ -1360,6 +1575,7 @@ pub fn connect(
                     seconds,
                     creep_seconds,
                     leaps: 0,
+                    others: nodes[8..].iter().copied().zip(long.iter().copied()).collect(),
                 },
             ));
         }
@@ -1408,8 +1624,10 @@ fn animate(
             }
             continue;
         }
+        let other = roamer.and_then(Roamer::other_clip).and_then(|i| playing.others.get(i).copied());
         let wanted = match roamer {
             Some(roamer) if roamer.doing == Doing::Paddling => playing.swimming,
+            Some(_) if other.is_some() => other.map_or(playing.resting, |(node, _)| node),
             Some(roamer) if roamer.doing == Doing::Creeping => playing.creeping,
             Some(roamer) if roamer.errand.is_some_and(|errand| errand.there) => playing.eating,
             Some(roamer) if roamer.carries && roamer.moving() => playing.carrying,
@@ -1425,7 +1643,8 @@ fn animate(
         };
         if playing.now != Some(wanted) {
             // Copies start at different moments, so they don't move in step.
-            let start = entity.to_bits() as f32 * 0.618 % 3.0;
+            // What it does on purpose starts at the start.
+            let start = if other.is_some() { 0.0 } else { entity.to_bits() as f32 * 0.618 % 3.0 };
             transitions
                 .play(&mut player, wanted, Duration::from_millis(300))
                 .set_speed(1.0)
@@ -1443,13 +1662,17 @@ fn animate(
                 clip.set_speed(roamer.speed * playing.creep_seconds / round);
             } else if wanted == playing.moving || wanted == playing.carrying {
                 clip.set_speed(roamer.pace(playing.seconds));
+            } else if let Some((_, long)) = other
+                && matches!(roamer.mind.task, Task::Chasing { .. } | Task::Fleeing { .. })
+            {
+                clip.set_speed(roamer.pace(long));
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         scene::{Hill, Terrain},
@@ -1457,7 +1680,7 @@ mod tests {
     };
 
     /// A hill beside a pool, with a stone on its side.
-    fn world() -> (Physics, Soil, Pool) {
+    pub(crate) fn world() -> (Physics, Soil, Pool) {
         let hills = vec![Hill { at: [-2.0, 0.0], radius: 2.0, height: 1.2 }];
         let terrain = Terrain {
             size: [6.0, 3.0],

@@ -6,13 +6,14 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 /**
- * `options()` gives the program's options each time it starts. It calls
+ * `options()` gives the program's options each time it starts, and `first()` the
+ * commands that it gets before anything else. It calls
  * `report(status, detail)`, `note(kind, text)` with what it says of the scene,
  * `usage(numbers)`, `build(step)` while things get their place, `check(result)`
  * with what clips or floats, and `picture(jpeg, frame)`, where the frame has the
  * length in front.
  */
-export function createEngine({ root, options, report, note, usage, build, check, picture }) {
+export function createEngine({ root, options, first = () => "", report, note, usage, build, check, picture }) {
   let shown = null;
   let binary = "";
   let started = 0;
@@ -29,6 +30,7 @@ export function createEngine({ root, options, report, note, usage, build, check,
     let frames = 0;
     let since = Date.now();
     next.stdin.on("error", () => {});
+    if (first()) next.stdin.write(`${first()}\n`);
     next.on("error", (error) => (errors += error.message));
     createInterface({ input: next.stderr }).on("line", (line) => {
       // Lines with an @ are for us. Everything else is the engine's own log.

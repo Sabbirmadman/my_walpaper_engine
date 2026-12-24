@@ -43,7 +43,7 @@ use crate::{
     preview::Opened,
     relief::Relief,
     roam::{self, Around, Clips, Roamer},
-    scene::{self, Light, Object, Scene, Shape, Sky, Terrain, Texture},
+    scene::{self, Light, Object, Roam, Scene, Shape, Sky, Terrain, Texture},
     shapes::{self, Random},
     shell::{Sheet, Shell, Spot},
     soil::Soil,
@@ -534,6 +534,7 @@ impl<'a> Builder<'a> {
         if let Shape::Model { file, animation, .. } = &object.shape {
             let material = object.material.as_ref().map(|name| self.solid(store, name, false));
             let scene = store.server.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
+            let others = object.roam.as_ref().map(Roam::other_clips).unwrap_or_default();
             let names = match &object.roam {
                 Some(roam) => {
                     let hunt = roam.hunt.as_ref();
@@ -563,7 +564,7 @@ impl<'a> Builder<'a> {
                     copy.place(&mut commands.spawn((part, Visibility::default())));
                     continue;
                 }
-                let clips = Clips::new(store.server.load(file.clone()), names.clone());
+                let clips = Clips::new(store.server.load(file.clone()), names.clone(), others.clone());
                 copy.place(&mut commands.spawn((WorldAssetRoot(scene.clone()), clips)))
                     .observe(roam::connect)
                     .observe(library::layer)
@@ -779,6 +780,19 @@ impl<'a> Builder<'a> {
             };
             let seed = seed.wrapping_add(i as u32 * 977);
             let mut roamer = Roamer::new(roam, size * at.scale, &mut around, seed).named(&object.name);
+            roamer.knows(|name| {
+                let still = |other: &&Object| other.name == name && other.roam.is_none();
+                let other = self.scene.objects.iter().find(still)?;
+                let wide = match &other.shape {
+                    Shape::Model { file, parts, .. } => self
+                        .contours
+                        .get(file.as_str())
+                        .and_then(|pieces| pieces.get(parts.first().map_or("", String::as_str)))
+                        .map_or(0.0, |shape| shape.size.x.min(shape.size.z)),
+                    _ => 0.0,
+                };
+                Some((other.position, wide * Vec3::from(other.scale).max_element() * 0.5))
+            });
             let living = roam.life.as_ref().map(|life| Living::new(life, nest, seed));
             if let (Some(living), Some(life)) = (&living, &roam.life) {
                 roamer.grow(around.physics, living.size(life));
