@@ -423,7 +423,7 @@ const RESTS = {
 const putOnDesktop = (on) => tell("/desktop", { on });
 
 function showDesktop() {
-  const { desktop, wallpaper } = state;
+  const { desktop = {}, wallpaper } = state; // An older app may not know it.
   byId("wallpaper").hidden = byId("on-desktop").hidden = !desktop.possible;
   if (!desktop.possible) return;
   const { file, rests, busy, screens, screen, battery, starts } = desktop;
