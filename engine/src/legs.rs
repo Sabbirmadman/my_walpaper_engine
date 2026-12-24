@@ -725,6 +725,8 @@ impl Legs {
     fn next_steps(&self, feels: &Feels, pose: &[Transform], gait: Gait) -> Vec<usize> {
         let place = |leg: &Leg| pose[leg.foot].translation;
         let middle = self.legs.iter().map(|leg| place(leg).z).sum::<f32>() / self.legs.len().max(1) as f32;
+        // On two legs, one of them always stands.
+        let two = self.legs.len() < 3;
         let due = |leg: &Leg| {
             let foot = place(leg);
             let stands = feels.seen(leg.held.as_ref()?.at);
@@ -749,7 +751,7 @@ impl Legs {
             .into_iter()
             .filter_map(|front| {
                 let mut row =
-                    self.legs.iter().enumerate().filter(|(_, leg)| (place(leg).z > middle) == front);
+                    self.legs.iter().enumerate().filter(|(_, leg)| (two || place(leg).z > middle) == front);
                 if row.clone().any(|(_, leg)| leg.step.is_some()) {
                     return None;
                 }
@@ -901,7 +903,8 @@ impl Legs {
                     return (to, ground, if planted { 1.0 } else { 0.1 });
                 };
                 // Up, over and down again. The body doesn't lean on it.
-                *part += seconds / STEP;
+                // What steps by itself takes the time that its legs need.
+                *part += seconds / STEP * if alone { slowly } else { 1.0 };
                 let done = part.min(1.0);
                 let over = done * done * (3.0 - 2.0 * done);
                 let height = (done * std::f32::consts::PI).sin() * leg.long * STEP_HEIGHT;

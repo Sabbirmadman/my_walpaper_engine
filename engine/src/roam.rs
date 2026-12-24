@@ -123,6 +123,10 @@ pub struct Roamer {
     limp: bool,
     /// Which way it faced before the last step.
     faced: Vec3,
+    /// Turning on the spot before it walks there, and whether its model has
+    /// clips for that. Otherwise its feet step by themselves.
+    turning: bool,
+    has_turns: bool,
     /// Which of its reactions has a clip that plays now, and how many such
     /// events there were, since each is played once.
     reacting: Option<usize>,
@@ -262,6 +266,8 @@ struct Playing {
     leaps: u32,
     /// The last event that a clip was played for.
     reacted: u32,
+    /// Turning to the left and to the right, and how long that lasts.
+    turns: Option<[(AnimationNodeIndex, f32); 2]>,
     /// The other animations and how long each lasts.
     others: Vec<(AnimationNodeIndex, f32)>,
 }
@@ -273,6 +279,16 @@ impl Plugin for RoamPlugin {
         app.add_systems(Update, animate.after(crate::nature::live));
     }
 }
+
+/// How fast something one unit long turns on the spot, in radians a second. What
+/// is longer takes longer, by the root of that, as a longer leg swings slower.
+const TURNS: f32 = 0.77;
+/// It turns on the spot for what is further round than this: its cosine.
+const TURNS_FROM: f32 = 0.7;
+/// The clips for turning to the left and to the right, and how far one round of
+/// them turns it.
+const TURN_CLIPS: [&str; 2] = ["turn_left", "turn_right"];
+const TURN_ROUND: f32 = std::f32::consts::FRAC_PI_3;
 
 /// The room that a planned leap has on all sides.
 const SPARE: f32 = 0.02;
@@ -365,6 +381,8 @@ impl Roamer {
             senses: Senses::default(),
             limp: false,
             faced: facing * Vec3::Z,
+            turning: false,
+            has_turns: false,
             reacting: None,
             reacted: 0,
             mind: Mind { hungry: after, spots: vec![None; roam.habits.len()], ..default() },
@@ -1700,6 +1718,7 @@ impl Roamer {
     fn walk(&mut self, around: &Around, at: Vec3, seconds: f32) -> (Option<Vec3>, f32, f32) {
         let stay = (Some(Vec3::ZERO), 1.0, 20.0);
         self.feels_ground(around, at, seconds);
+        let turning = std::mem::replace(&mut self.turning, false);
         if self.busy(at, seconds) {
             return stay;
         }
@@ -1742,9 +1761,25 @@ impl Roamer {
         }
         let ahead = (self.facing * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
         let along = ahead.dot(to.normalize_or_zero());
+        let top = self.gait().0;
+        // From a stand it turns first and then walks, unless it is in a hurry.
+        let hurries = astray || matches!(self.mind.task, Task::Chasing { .. } | Task::Fleeing { .. });
+        let sets_off = self.speed < top * 0.35 && along < TURNS_FROM && turn.is_some();
+        if !self.stance.is_empty() && !hurries && (turning || sets_off) {
+            if !turning {
+                self.spin = 0.0;
+                let quick = TURNS / self.length.max(0.01).sqrt();
+                self.hurry = quick.min(self.roam.turn.to_radians());
+            }
+            if self.turns_round(to, seconds).is_some() {
+                self.turning = true;
+                self.speed *= (-6.0 * seconds).exp();
+                self.got_to = (at, 0.0);
+                return stay;
+            }
+        }
         // It stops at the edge of where it may go, such as a shore, and turns.
         let edge = !astray && ground(ahead) < low;
-        let top = self.gait().0;
         let held = turn.is_none()
             || edge && along > 0.95
             // While it turns it hardly gets on, and that is not being stuck.
@@ -2155,7 +2190,7 @@ impl Roamer {
 
     /// How fast it turns while its feet have to find their own way.
     pub fn spin(&self) -> f32 {
-        if matches!(self.doing, Doing::Turning(_)) { self.spin } else { 0.0 }
+        if self.turning || matches!(self.doing, Doing::Turning(_)) { self.spin } else { 0.0 }
     }
 
     /// Whether its feet are where they are of themselves, and no animation
@@ -2163,7 +2198,7 @@ impl Roamer {
     pub fn steps_itself(&self) -> bool {
         let sits =
             matches!(self.doing, Doing::Going | Doing::Turning(_) | Doing::Crouching(_) | Doing::Easing(_));
-        self.still() || self.leaps_about() && sits
+        self.still() || self.leaps_about() && sits || self.turning && !self.has_turns
     }
 
     /// The push that gravity turns into just the right arc, and how long that
@@ -2399,7 +2434,7 @@ impl Roamer {
     }
 
     fn moving(&self) -> bool {
-        self.rest <= 0.0
+        self.rest <= 0.0 && !self.turning
     }
 
     /// How fast the moving animation plays, so that it keeps pace.
@@ -2687,7 +2722,7 @@ pub fn connect(
     players: Query<(), With<AnimationPlayer>>,
     files: Res<Assets<Gltf>>,
     lengths: Res<Assets<AnimationClip>>,
-    (roamers, names, places): (Query<(&Roamer, Option<&Legs>)>, Query<&Name>, Query<&Transform>),
+    (mut roamers, names, places): (Query<(&mut Roamer, Option<&Legs>)>, Query<&Name>, Query<&Transform>),
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
     let Ok(clips) = clips.get(ready.entity) else { return };
@@ -2728,11 +2763,15 @@ pub fn connect(
     let carrying = carrying.unwrap_or(moving.clone());
     let has_death = dying.is_some();
     let dying = dying.unwrap_or(resting.clone());
-    let others: Vec<_> = clips
+    let turns = TURN_CLIPS.map(|name| file.named_animations.get(name).cloned());
+    let has_turns = turns.iter().all(Option::is_some);
+    let mut others: Vec<_> = clips
         .others
         .iter()
         .map(|name| name.as_ref().and_then(|_| find(name)).unwrap_or(moving.clone()))
         .collect();
+    // Those for turning come last.
+    others.extend(turns.into_iter().flatten().filter(|_| has_turns));
     let long: Vec<_> =
         others.iter().map(|clip| lengths.get(clip).map_or(1.0, AnimationClip::duration)).collect();
     let all = [moving, resting, swimming, creeping, striking, eating, dying, carrying, climbing];
@@ -2740,6 +2779,9 @@ pub fn connect(
     let (graph, nodes) = AnimationGraph::from_clips(all);
     let graph = graphs.add(graph);
     let owner = parents.get(ready.entity).map_or(ready.entity, |parent| parent.parent());
+    if let Ok((mut roamer, _)) = roamers.get_mut(owner) {
+        roamer.has_turns = has_turns;
+    }
     if let Ok((roamer, before)) = roamers.get(owner)
         && let Ok(&place) = places.get(ready.entity)
     {
@@ -2764,6 +2806,7 @@ pub fn connect(
             commands.entity(owner).insert(Legs::new(ready.entity, place, feet.collect()));
         }
     }
+    let with_length = |i: usize| (nodes[9 + i], long[i]);
     for child in children.iter_descendants(ready.entity) {
         if players.contains(child) {
             commands.entity(child).insert((
@@ -2786,7 +2829,8 @@ pub fn connect(
                     climb_seconds,
                     leaps: 0,
                     reacted: 0,
-                    others: nodes[9..].iter().copied().zip(long.iter().copied()).collect(),
+                    turns: has_turns.then(|| [2, 1].map(|last| with_length(nodes.len() - 9 - last))),
+                    others: (0..nodes.len() - 9).map(with_length).collect(),
                 },
             ));
         }
@@ -2859,8 +2903,18 @@ fn animate(
             }
         }
         let other = roamer.and_then(Roamer::other_clip).and_then(|i| playing.others.get(i).copied());
+        let turns = roamer.filter(|_| !resting).and_then(|roamer| {
+            let [left, right] = playing.turns?;
+            let senses = &roamer.senses;
+            match (senses.is(State::TurningLeft), senses.is(State::TurningRight)) {
+                (true, _) => Some(left),
+                (_, true) => Some(right),
+                _ => None,
+            }
+        });
         let wanted = match roamer {
             _ if resting => playing.resting,
+            _ if turns.is_some() => turns.map_or(playing.resting, |(node, _)| node),
             Some(roamer) if roamer.doing == Doing::Paddling => playing.swimming,
             Some(_) if other.is_some() => other.map_or(playing.resting, |(node, _)| node),
             Some(roamer) if roamer.doing == Doing::Creeping => playing.creeping,
@@ -2880,7 +2934,8 @@ fn animate(
         if playing.now != Some(wanted) {
             // Copies start at different moments, so they don't move in step.
             // What it does on purpose starts at the start.
-            let start = if other.is_some() { 0.0 } else { entity.to_bits() as f32 * 0.618 % 3.0 };
+            let start =
+                if other.is_some() || turns.is_some() { 0.0 } else { entity.to_bits() as f32 * 0.618 % 3.0 };
             transitions
                 .play(&mut player, wanted, Duration::from_millis(300))
                 .set_speed(1.0)
@@ -2890,7 +2945,10 @@ fn animate(
         }
         let Some(roamer) = roamer else { continue };
         if let Some(clip) = player.animation_mut(wanted) {
-            if wanted == playing.climbing && roamer.climbs_along() {
+            if let Some((_, long)) = turns {
+                // As fast as it really turns, so that its feet stay put.
+                clip.set_speed(roamer.spin().abs() * long / TURN_ROUND);
+            } else if wanted == playing.climbing && roamer.climbs_along() {
                 let round = roamer.climbing_stride().max(0.001);
                 clip.set_speed((roamer.speed * playing.climb_seconds / round).min(2.5));
             } else if roamer.doing == Doing::Creeping
@@ -3275,6 +3333,38 @@ pub(crate) mod tests {
             assert_eq!(animal.is_limp(), falls, "at {speed}: {found:?}");
             assert_eq!(found[1], u32::from(falls), "at {speed}: {found:?}");
             assert!(falls || found[0] > 0, "at {speed}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn from_a_stand_it_turns_first_and_then_walks() {
+        for side in [1.0, -1.0] {
+            let (mut physics, soil, mut pool) = course();
+            let mut around = Around { physics: &mut physics, soil: Some(&soil), pool: &mut pool };
+            let mut animal = rests_at(&mut around, 0.0);
+            let from = around.physics.body(animal.body).translation();
+            let ahead = (animal.facing * Vec3::Z).with_y(0.0).normalize();
+            let to = from + Quat::from_rotation_y(2.0 * side) * ahead * 0.6;
+            (animal.goal, animal.rest) = (to, 0.0);
+            let (mut turned, mut other, mut moved) = (0, 0, 0.0f32);
+            for _ in 0..600 {
+                lives(&mut animal, &mut around, 1.0 / 60.0, &[]);
+                let at = around.physics.body(animal.body).translation();
+                let [left, right] = [State::TurningLeft, State::TurningRight].map(|s| animal.senses.is(s));
+                let (this, that) = if side > 0.0 { (left, right) } else { (right, left) };
+                turned += u32::from(this);
+                other += u32::from(that);
+                if animal.turning {
+                    moved = moved.max(at.xz().distance(from.xz()));
+                }
+                if !animal.turning && turned > 0 {
+                    break;
+                }
+            }
+            assert!(turned > 30 && other == 0, "{turned} steps this way, {other} the other way");
+            assert!(moved < 0.03, "it went {moved} while it turned");
+            let ahead = (animal.facing * Vec3::Z).with_y(0.0).normalize();
+            assert!(ahead.dot((to - from).with_y(0.0).normalize()) > 0.95);
         }
     }
 
