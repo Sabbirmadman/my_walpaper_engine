@@ -416,6 +416,22 @@ would. It needs no new model: when its simpler versions took over at half the
 distance, it had 102,000 triangles and the picture took 0.9 ms less of 7.4 in normal
 quality, with no difference to be seen, even close up. That is tried, not built in.
 
+All simpler versions at half the distance, at 1920x1080 in normal quality, one group
+at a time between two pictures as usual, while other sessions were drawing too. So
+the times are too long, and only good for comparing:
+
+| At half the distance | Forest, of 10.1 ms | Dinosaur valley, of 16.1 ms |
+|---|---|---|
+| Moss | 1.5 (86,000 triangles fewer) | 1.8 (149,000) |
+| Everything but moss and animals | 0.4 (111,000) | 0.8 (169,000) |
+| Animals | 0.1 (9,000) | nothing (18,000) |
+| All of it | 2.5 (207,000) | 3.8 (277,000) |
+
+So it is moss that is worth it, and the animals can keep what they have. The size of
+the triangles doesn't say so: where the finest moss ends today, half of its triangles
+are larger than 147 points, and those of most animals smaller than one. On the Mac,
+leaving out all moss saves only about 0.2 of 15.3 ms, so there it hardly matters.
+
 ### What the water costs
 
 In the forest at 1920x1080 in normal quality, with as much time between two pictures
