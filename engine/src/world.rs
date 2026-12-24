@@ -5,7 +5,7 @@
 //! Otherwise a new one is worked out in a thread of its own, while the old one
 //! goes on, and takes its place in one go.
 
-mod animals;
+pub mod animals;
 mod filling;
 mod lighting;
 pub mod shelf;
@@ -1126,6 +1126,12 @@ impl<'a> Builder<'a> {
             let mut living = roam.life.as_ref().map(|life| Living::new(life, nest, homes.clone(), seed));
             if let (Some(living), Some(life)) = (&living, &roam.life) {
                 roamer.grow(around.physics, living.size(life));
+                if life.dead {
+                    // It lies where the scene has it, and turned like that.
+                    let middle = at.translation + Vec3::Y * roamer.sits();
+                    around.physics.body_mut(roamer.body).set_translation(middle, true);
+                    roamer.facing = turned(object.rotation);
+                }
             }
             if !is_first(i) {
                 living = living.map(Living::unborn);

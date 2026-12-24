@@ -100,14 +100,16 @@ fn main() -> AppExit {
         }
     }
 
-    if check {
-        return match scene::Scene::load(&path) {
-            Ok(_) => AppExit::Success,
+    // Those that say something and end would wait for ever for a faulty scene.
+    if check || inspect || live.is_some() {
+        match scene::Scene::load(&path) {
+            Ok(_) if check => return AppExit::Success,
+            Ok(_) => {}
             Err(error) => {
                 eprintln!("{error}");
-                AppExit::error()
+                return AppExit::error();
             }
-        };
+        }
     }
 
     // Models and textures are found beside the folder it is started from.

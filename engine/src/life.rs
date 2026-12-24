@@ -179,6 +179,8 @@ pub struct Living {
     mated: bool,
     /// How many places in a row it could not get to.
     missed: u8,
+    /// The nest it is on its way to.
+    into: Option<Vec3>,
     errand: Reason,
     /// Whether it was there from the start, and whether it has lived.
     first: bool,
@@ -197,7 +199,8 @@ impl Living {
     pub fn new(life: &Life, nest: Option<Vec3>, homes: Vec<(Vec3, f32)>, seed: u32) -> Self {
         let mut random = Random::new(seed ^ 0x51fe);
         let until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
-        let age = if until.is_finite() { until * random.between(0.05, 0.6) } else { 1.0 };
+        let until = if life.dead { 0.0 } else { until };
+        let age = if until.is_finite() && !life.dead { until * random.between(0.05, 0.6) } else { 1.0 };
         let appetite = life.hungry * random.unit();
         Self {
             age,
@@ -211,6 +214,7 @@ impl Living {
             // The first ones met others before they came here.
             mated: true,
             missed: 0,
+            into: None,
             errand: Reason::Food,
             first: true,
             lived: true,
@@ -320,15 +324,21 @@ const STARVES: f32 = 8.0;
 const ROTS: f32 = 24.0;
 /// Seconds under water after which one that lives on land is dead.
 const DROWNS: f32 = 90.0;
-/// How far away a body is noticed.
+/// How far away a body is noticed: this, or for large ones so many times their
+/// own length.
 const SMELL: f32 = 2.6;
+const LENGTHS: f32 = 5.0;
+/// How much more often a young or an old one is caught.
+const EASY: f32 = 3.0;
+/// Who hunts and is so many times as long has a body to itself.
+const LARGER: f32 = 1.3;
 /// How many go to the same place at once, and to the same body.
 const GUESTS: usize = 2;
 const HELPERS: usize = 5;
 /// The last part of a life, in which nobody has young any more.
 const OLD: f32 = 0.8;
 
-/// How far it is to a good place for eggs, about.
+/// How far it is to a good place for eggs, about, if not three times its length.
 const WAY: f32 = 1.0;
 /// The part of its life after which it no longer needs to meet another one.
 const ALONE: f32 = 0.55;
@@ -372,6 +382,8 @@ struct Crowd {
     grown: Vec<Grown>,
     lying: Vec<Lying>,
     guests: HashMap<Entity, usize>,
+    /// Hunters on their way to something or at it, and how long they are.
+    feared: Vec<(Entity, String, f32)>,
 }
 
 impl Crowd {
@@ -390,6 +402,9 @@ impl Crowd {
             let family = crowd.family(&roamer.name).to_string();
             if let Some(errand) = &roamer.errand {
                 *crowd.guests.entry(errand.to).or_default() += 1;
+                if roamer.roam.chase.is_some() {
+                    crowd.feared.push((errand.to, roamer.name.clone(), roamer.length()));
+                }
             }
             *crowd.wanted.entry_ref(&*family).or_default() += usize::from(living.first);
             if let Some(egg) = &living.egg {
@@ -424,7 +439,8 @@ impl Crowd {
     fn room(&self, name: &str) -> f32 {
         let family = self.family(name);
         let many = self.many.get(family).copied().unwrap_or(0) as f32;
-        let wanted = self.wanted.get(family).copied().unwrap_or(1).max(1) as f32;
+        // It takes two, also where a scene starts with one.
+        let wanted = self.wanted.get(family).copied().unwrap_or(0).max(2) as f32;
         (2.5 - 1.5 * many / wanted).clamp(0.05, 2.5)
     }
 
@@ -519,6 +535,18 @@ pub fn go_on(
             roamer.is_of_the_land(&pool, at) && pool.level(at.x, at.z).is_some_and(|level| at.y < level);
         living.wet = if is_under { living.wet + LOOKS } else { 0.0 };
         let faster = living.appetite_for(life.hungry, clock.speed);
+        // What was caught gets away, or not.
+        let caught = roamer.mind.bitten.take().is_some_and(|catches| {
+            let is_easy = matches!(living.stage(&life), Stage::Young | Stage::Old);
+            living.random.unit() < catches * if is_easy { EASY } else { 1.0 }
+        });
+        if caught && roamer.can_die() {
+            census.eaten += 1;
+            living.left = 1.0;
+            living.errand = Reason::Food;
+            roamer.die(physics);
+            continue;
+        }
         let starves = !life.eats.is_empty() && living.hungry * faster > STARVES * life.hungry.max(15.0);
         if (living.age > living.until || living.wet > DROWNS || starves) && roamer.can_die() {
             if let Some(other) = life.becomes.as_ref().filter(|_| !starves && living.wet <= DROWNS) {
@@ -548,7 +576,8 @@ pub fn go_on(
                     living.mated |= mate.is_some_and(|mate| mate.at.distance(at) < (long * 4.0).max(0.8));
                     living.missed = 0;
                     if living.mated {
-                        let foot = at - Vec3::Y * roamer.sits();
+                        // It stands beside its nest, and they go into it.
+                        let foot = living.into.take().unwrap_or(at - Vec3::Y * roamer.sits());
                         clutches.push(living.lay(&roamer, &life, foot, more));
                     } else {
                         living.ripe = living.random.between(2.0, 6.0) * clock.speed;
@@ -612,11 +641,15 @@ pub fn go_on(
         // Hunters see to that themselves, and some don't eat at all.
         let is_full = living.appetite > 0.0 || life.eats.is_empty();
         living.hungry = if is_full { 0.0 } else { living.hungry + moment };
+        let stage = living.stage(&life);
+        // It hunts because it is hungry, and has found nothing that lies there.
+        if !life.eats.is_empty() && (is_full || roamer.errand.is_some() || stage == Stage::Young) {
+            roamer.mind.hungry = roamer.mind.hungry.max(2.0);
+        }
 
         // Young ones, as long as it is well.
         // Old ones only have some if hardly anyone is left.
-        let stage = living.stage(&life);
-        if (stage == Stage::Grown || stage == Stage::Old && more > 1.5) && life.born.is_some() {
+        if (stage == Stage::Grown || stage == Stage::Old && more > 1.2) && life.born.is_some() {
             // One that has been alone for so long has young all the same, as
             // snails do. Otherwise a kind would end with one missed meeting.
             living.mated |= living.age > living.until * ALONE;
@@ -627,7 +660,7 @@ pub fn go_on(
             if living.ripe <= 0.0 && is_well && has_room {
                 let mate = crowd.mate(own, &roamer.name, at).map(|mate| (mate.entity, mate.at));
                 // At high speed its life is over before it gets anywhere.
-                let trip = 4.0 + WAY / roamer.roam.speed.max(0.01);
+                let trip = 4.0 + WAY.max(roamer.length() * 3.0) / roamer.roam.speed.max(0.01);
                 let is_late = living.mated && !is_hopper(&roamer) && trip * clock.speed > lasts(&life) * 0.15;
                 if is_late {
                     clutches.push(living.lay(&roamer, &life, at, more));
@@ -635,6 +668,7 @@ pub fn go_on(
                     let spot = living.place_for_eggs(&roamer, &life, at, physics, (soil, &pool), &tables);
                     if let Some((spot, wide)) = spot {
                         let near = roamer.length() * 0.5 + if roamer.walks() { wide.min(0.3) } else { 0.0 };
+                        living.into = living.homes.iter().map(|home| home.0).find(|home| *home == spot);
                         let spot = spot + Vec3::Y * roamer.sits();
                         roamer.go_to(physics, own, spot, near, 5.0);
                         living.errand = Reason::Lay;
@@ -677,7 +711,18 @@ pub fn go_on(
                 let most = if one.egg.is_some() { 1 } else { HELPERS };
                 guests.get(&one.entity).copied().unwrap_or(0) < most
             })
-            .filter(|one| one.at.distance(at) < SMELL && roamer.can_eat_at(soil, &pool, one.at))
+            .filter(|one| {
+                // The small ones wait until the large one has had enough.
+                let (own, name) = (roamer.length(), &roamer.name);
+                let is_feared = |(body, who, long): &(Entity, String, f32)| {
+                    *body == one.entity && who != name && *long > own * LARGER
+                };
+                !crowd.feared.iter().any(is_feared)
+            })
+            .filter(|one| {
+                one.at.distance(at) < SMELL.max(roamer.length() * LENGTHS)
+                    && roamer.can_eat_at(soil, &pool, one.at)
+            })
             .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)));
         if let Some(body) = lying {
             *guests.entry(body.entity).or_default() += 1;
@@ -764,9 +809,14 @@ pub fn go_on(
         let Some(life) = new.1.life().cloned() else { continue };
         new.1.grow(physics, 1.0);
         let size = (long / new.1.length()).min(1.0);
+        new.1.grow(physics, size);
+        // Its feet stay where they were, though its body is another one.
+        let stands = at + Vec3::Y * (new.1.sits() * 1.05 - old.1.sits());
         old.1.leave(physics);
+        // Until physics has moved on, the old body still takes up the room.
+        physics.step(crate::world::animals::MOMENT);
         new.1.facing = facing;
-        if new.1.come(physics, at, size) {
+        if new.1.come(physics, stands, size) {
             new.2.start(&life);
             (new.2.lived, old.2.lived) = (true, false);
             new.2.age = new.2.age_of(size, &life);
@@ -841,7 +891,7 @@ impl Living {
             return;
         }
         // Somebody may be sitting on it. Then it comes out beside it, later.
-        let beside = (-egg.left / seconds.max(0.01) * 0.02 - 0.02).clamp(0.0, 1.0) * 0.5;
+        let beside = (-egg.left / seconds.max(0.01) * 0.02 - 0.02).clamp(0.0, 1.0) * roamer.length().max(0.5);
         let side = Quat::from_rotation_y(self.random.between(0.0, std::f32::consts::TAU)) * Vec3::Z;
         let mut at = egg.at + side * beside;
         if beside > 0.0 {
@@ -1024,8 +1074,11 @@ fn tell(
         fewest.0 = census.days;
         let mut now: HashMap<&str, u32> = HashMap::new();
         for (roamer, living, _) in &animals {
+            let Some(life) = roamer.life().filter(|life| !life.dead) else { continue };
             let is_there = living.egg.is_some() || !roamer.is_away() && !roamer.is_dead();
-            *now.entry(&roamer.name).or_default() += u32::from(is_there);
+            // The young belong to the kind that they become.
+            let kind = life.becomes.as_ref().unwrap_or(&roamer.name);
+            *now.entry(kind).or_default() += u32::from(is_there);
         }
         for (name, count) in now {
             let least = fewest.1.entry_ref(name).or_insert(count);
@@ -1050,6 +1103,9 @@ fn tell(
         if roamer.is_dead() && is_there {
             let at = place.translation.to_array().map(short);
             bodies.push(json!({ "name": roamer.name, "at": at, "left": short(living.left) }));
+        }
+        if roamer.life().is_some_and(|life| life.dead) {
+            continue;
         }
         let count = kinds.entry(&roamer.name).or_default();
         let stage = roamer.life().map_or(Stage::Grown, |life| living.stage(life));
@@ -1136,6 +1192,7 @@ mod tests {
         let within = |low: f32, high: f32| [Vec3::new(-2.2, low, -1.7), Vec3::new(2.2, high, 1.7)];
         let words = |all: &[&str]| all.iter().map(|&one| one.into()).collect::<Vec<String>>();
         let life = Life {
+            dead: false,
             eats: words(&["nectar", "wood"]),
             eating: None,
             meal: 3.0,

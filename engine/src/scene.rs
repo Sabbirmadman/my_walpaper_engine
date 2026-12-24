@@ -321,6 +321,9 @@ pub struct Life {
     /// start if left out.
     #[serde(default)]
     pub most: Option<usize>,
+    /// It lies there dead from the start, for others to eat.
+    #[serde(default)]
+    pub dead: bool,
     /// The name of the object where it lives. It carries food there instead of
     /// eating it at once, playing this animation, and calls the others.
     #[serde(default)]
@@ -595,6 +598,14 @@ pub struct Chase {
     /// Longest it keeps running.
     #[serde(default = "default_chase_seconds")]
     pub seconds: f32,
+    /// How often a grown one that it caught up with dies of it, from 0 to 1, if
+    /// that one has a life. Young and old ones get away less often.
+    #[serde(default = "default_catches")]
+    pub catches: f32,
+}
+
+fn default_catches() -> f32 {
+    0.15
 }
 
 fn default_every() -> f32 {
@@ -1189,8 +1200,8 @@ impl Scene {
                         return Err(format!("{label} needs \"{other}\", an animal with a life of its own"));
                     }
                 }
-                if !(0.02..=0.9).contains(&life.grown) || life.eggs.count == 0 || life.eggs.count > 40 {
-                    return Err(format!("{label} needs grown from 0.02 to 0.9, and 1 to 40 eggs"));
+                if !(0.02..=1.0).contains(&life.grown) || life.eggs.count == 0 || life.eggs.count > 40 {
+                    return Err(format!("{label} needs grown from 0.02 to 1, and 1 to 40 eggs"));
                 }
                 if let Some(nest) = &life.nest
                     && !self.objects.iter().any(|other| other.name == *nest)

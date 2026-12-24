@@ -280,6 +280,13 @@ minutes, and about 2 ms at most for one trip (M5).
 - Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`
   says each search, so look for that after changing what animals decide.
 
+## Whole lives
+
+Eggs, young, death and new eggs cost next to nothing: 0.01 ms a picture. Animals
+that are not born yet wait hidden, without a body that physics has to move. The
+forest still reaches 24 pictures a second (84 % of a core), and so does the valley
+(84 %) with twice as many dinosaurs as before (81 %).
+
 ## Why not AMD's own FSR
 
 Since version 2.4 of its kit (October 2026) FSR also works with Vulkan, which we

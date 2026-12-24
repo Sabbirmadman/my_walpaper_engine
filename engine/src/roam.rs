@@ -520,7 +520,8 @@ impl Roamer {
 
     /// Eaten or rotted. After a while another one flies in, or is born.
     pub fn leave(&mut self, physics: &mut Physics) {
-        let is_born = self.life().is_some_and(|life| life.born.is_some());
+        let is_born =
+            self.life().is_some_and(|life| life.born.is_some() || life.becomes.is_some() || life.dead);
         self.held = false;
         self.mind.forget();
         self.away = if is_born { f32::INFINITY } else { self.random.between(15.0, 40.0) };
