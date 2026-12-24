@@ -7,7 +7,8 @@
 //! For making scenes: `check` looks for things that clip or float and says so in
 //! lines that start with `@check` (as one line of JSON with `check json`).
 //! `grid on` and `grid off` show the floor grid and what is wrong. `pick X Y`
-//! chooses what is at that spot of the picture (from 0 to 1), `outline all` and
+//! chooses what is at that spot of the picture (from 0 to 1), and nothing without
+//! a spot. `outline all` and
 //! `outline off` draw a line around everything. With `build on` whatever is new
 //! in a scene file is shown while it gets its place, with a line `@build {...}`
 //! for each object, and `build again` shows the whole scene that way.
@@ -262,11 +263,10 @@ fn obey(
             }
             "grid" => checks.grid = rest != "off",
             "outline" => editor.around = if rest == "all" { Around::All } else { Around::Needed },
-            "pick" => {
-                if let (Some(x), Some(y)) = (numbers.next(), numbers.next()) {
-                    editor.pick = Some(Vec2::new(x, y));
-                }
-            }
+            "pick" => match (numbers.next(), numbers.next()) {
+                (Some(x), Some(y)) => editor.pick = Some(Vec2::new(x, y)),
+                _ => editor.let_go(),
+            },
             "build" if rest == "again" => editor.again(),
             "build" => editor.building = rest != "off",
             _ => {}

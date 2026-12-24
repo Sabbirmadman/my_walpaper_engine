@@ -2,10 +2,10 @@
   "name": "Rainforest waterfall",
   "description": "A large glass tank, 120 cm wide, with a two-step waterfall between mossy rocks, a gnarled old tree with orchids and hanging vines, a mossy log over a clear pool with tetras and shrimps, frogs, beetles and a spider on the shore, lamps along the top and fog machines that let mist creep over the ground.",
   "sky": {
-    "picture": "skies/forest.jpg", "turn": 20, "repeat": 3, "brightness": 1.05,
+    "picture": "skies/house-evening.jpg", "brightness": 1.05,
     "panels": [{"direction": [-1.0, 0.8, 0.5], "size": [50, 60], "color": "#dfe9f2", "brightness": 1.6}, {"direction": [0.2, 1.0, 0.1], "size": [90, 24], "color": "#fff0d8", "brightness": 3.0}]
   },
-  "camera": {"position": [1.6, 3.7, 16.2], "target": [0.0, 2.7, 0.0], "fov": 30, "exposure": 1.2, "vivid": 1.35},
+  "camera": {"position": [1.6, 3.7, 16.2], "target": [0.0, 2.7, 0.0], "fov": 37, "exposure": 1.2, "vivid": 1.35},
   "lights": [
     {"type": "spot", "position": [-3.0, 6.6, 1.3], "target": [-2.6, 0.8, -0.2], "angle": 104, "color": "#ffe6c4", "brightness": 2.9},
     {"type": "spot", "position": [3.2, 6.6, 1.5], "target": [2.8, 0.8, -0.2], "angle": 104, "color": "#fff0dc", "brightness": 2.9},
@@ -22,7 +22,12 @@
     "table": {"color": "#4b3323", "roughness": 0.35, "detail": {"color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.06, "stretch": [9, 1, 1]}}
   },
   "objects": [
-    {"name": "table", "shape": {"type": "box", "size": [60, 0.4, 22]}, "position": [0, -0.3, 0], "material": "table"},
+    { "name": "table", "shape": { "type": "box", "size": [17.6, 0.5, 8.4] }, "position": [0, -0.35, -0.2], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [16.4, 1.5, 0.25] }, "position": [0, -1.35, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.1, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.1, -3.8], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.1, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.1, -3.8], "material": "table" },
     {"name": "tank", "shape": {"type": "tank", "size": [12.0, 5.9, 5.2], "thickness": 0.08, "edges": "glass edge", "frame": "black"}, "material": "glass"},
     {"name": "lamp housing", "shape": {"type": "box", "size": [11.4, 0.16, 0.7]}, "position": [0, 6.12, 0.9], "material": "black"},
     {"name": "lamp strip", "shape": {"type": "box", "size": [3.3, 0.03, 0.3]}, "position": [-3.7, 6.03, 0.9], "material": "lamp"},
@@ -75,18 +80,19 @@
     {"name": "bromeliads", "on": "bank", "position": [5.2, -0.03, 1.75], "rotation": [0, 10, 0], "scale": 1.15, "shape": {"type": "model", "file": "library/bromeliad.glb", "parts": ["d"]}},
     {"name": "bromeliads", "on": "bank", "position": [3.0, -0.03, -1.55], "rotation": [0, 60, 0], "scale": 1.1, "shape": {"type": "model", "file": "library/bromeliad.glb", "parts": ["b"]}},
     {"name": "bromeliads", "on": "bank", "position": [-5.3, -0.03, -0.3], "rotation": [0, 140, 0], "scale": 1.2, "shape": {"type": "model", "file": "library/bromeliad.glb", "parts": ["a"]}},
-    {"name": "dragonfly", "shape": {"type": "model", "file": "dragonfly.glb"}, "scale": 0.8, "roam": {"within": [[-0.8, 1.9, -0.6], [3.0, 3.3, 2.0]], "speed": 1.3, "turn": 240, "rest": 2.5, "moving": "fly", "resting": "hover"}},
+    {"name": "dragonfly", "shape": {"type": "model", "file": "dragonfly.glb"}, "scale": 2.6, "roam": {"within": [[-0.5, 2.1, -0.5], [2.1, 3.2, 1.8]], "speed": 1.3, "turn": 240, "rest": 2.5, "moving": "fly", "resting": "hover"}},
     {"name": "moss", "on": "bank", "position": [0, -0.02, 0.0], "scatter": {"count": 170, "area": [11.6, 4.8], "sizes": [0.6, 1.6], "lie": true, "heights": [1.33, 3.4], "seed": 12}, "shape": {"type": "model", "file": "library/moss.glb"}},
     {"name": "clover", "on": "bank", "position": [-0.6, -0.01, 0.0], "scatter": {"count": 110, "area": [11.0, 4.6], "sizes": [0.8, 1.4], "tilt": 6, "heights": [1.36, 3.2], "seed": 14}, "shape": {"type": "model", "file": "library/clover.glb"}},
     {"name": "grass", "on": "bank", "position": [-0.4, -0.02, 0.1], "scatter": {"count": 46, "area": [11.0, 4.6], "sizes": [0.5, 1.0], "tilt": 6, "heights": [1.33, 2.4], "seed": 15}, "shape": {"type": "model", "file": "library/grass.glb"}},
     {"name": "fog machine", "on": "bank", "material": "black", "position": [-5.4, 0.0, -2.0], "rotation": [25, 40, 0], "shape": {"type": "mister", "amount": 1.0, "speed": 1.0, "lasts": 13}},
     {"name": "fog machine", "on": "bank", "material": "black", "position": [1.5, 0.0, -2.2], "rotation": [30, -40, 0], "shape": {"type": "mister", "amount": 0.9, "speed": 1.0, "lasts": 12, "runs": [16, 9]}},
-    {"name": "tetras", "on": "bank", "shape": {"type": "model", "file": "fish.glb"}, "scale": 0.85, "scatter": {"count": 16, "area": [1, 1], "sizes": [0.8, 1.15], "seed": 31}, "roam": {"within": [[-1.6, 0.25, -1.2], [3.2, 1.08, 2.2]], "speed": 0.38, "turn": 110, "rest": 3, "clear": 0.14, "stride": 4.8, "moving": "swim", "resting": "idle"}},
-    {"name": "shrimps", "on": "bank", "scale": 0.8, "scatter": {"count": 4, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 19}, "roam": {"within": [[-1.4, 0.2, 0.2], [3.0, 0.6, 2.2]], "speed": 0.16, "turn": 80, "rest": 8, "clear": 0.07, "moving": "swim", "resting": "idle"}, "shape": {"type": "model", "file": "shrimp.glb"}},
+    {"name": "tetras", "on": "bank", "shape": {"type": "model", "file": "fish.glb"}, "scale": 1.0, "scatter": {"count": 16, "area": [1, 1], "sizes": [0.85, 1.1], "seed": 31}, "roam": {"within": [[-1.6, 0.25, -1.2], [3.2, 1.08, 2.2]], "speed": 0.38, "turn": 110, "rest": 3, "clear": 0.14, "stride": 4.8, "moving": "swim", "resting": "idle"}},
+    {"name": "shrimps", "on": "bank", "scale": 1.6, "scatter": {"count": 4, "area": [1, 1], "sizes": [0.85, 1.1], "seed": 19}, "roam": {"within": [[-1.4, 0.2, 0.2], [3.0, 0.6, 2.2]], "speed": 0.16, "turn": 80, "rest": 8, "clear": 0.07, "moving": "swim", "resting": "idle"}, "shape": {"type": "model", "file": "shrimp.glb"}},
     {"name": "beetles", "on": "bank", "scale": 1.0, "scatter": {"count": 2, "area": [1, 1], "sizes": [0.9, 1.1], "seed": 21}, "roam": {"within": [[-5.2, 1.35, -0.4], [-1.6, 2.6, 2.0]], "speed": 0.2, "turn": 200, "rest": 6, "walk": true, "stride": 0.41, "moving": "walk", "resting": "idle", "feet": ["meso_tarsus_1.L_5", "meso_tarsus_1.R_15", "meta_tarsus_1.L_25", "meta_tarsus_1.R_35", "pro_tarsus_1.L_85", "pro_tarsus_1.R_95"]}, "shape": {"type": "model", "file": "beetle.glb"}},
     {"name": "spider", "on": "bank", "scale": 0.95, "scatter": {"count": 1, "area": [1, 1], "seed": 22}, "roam": {"within": [[3.6, 1.35, 0.3], [5.7, 2.6, 2.2]], "speed": 0.4, "turn": 200, "rest": 6, "walk": true, "stride": 0.61, "moving": "walk_fast", "resting": "idle", "feet": ["LegSegmentF.L.001_end_085", "LegSegmentF.L.002_end_086", "LegSegmentF.L.003_end_087", "LegSegmentF.L.004_end_088", "LegSegmentF.R.001_end_092", "LegSegmentF.R.002_end_093", "LegSegmentF.R.003_end_094", "LegSegmentF.R.004_end_095"]}, "shape": {"type": "model", "file": "spider.glb"}},
-    {"name": "frogs", "on": "bank", "shape": {"type": "model", "file": "frog.glb"}, "scale": 0.95, "scatter": {"count": 5, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 8}, "roam": {"within": [[-5.4, 1.1, -0.6], [5.4, 2.3, 2.3]], "speed": 0.5, "turn": 240, "rest": 9, "hop": {"length": 0.95, "height": 0.24, "seconds": 1.0}, "moving": "hop", "resting": "idle", "swimming": "swim", "feet": ["wrist-1", "wrist1", "ankle-1", "ankle1"], "hunt": {"prey": ["flies"], "animation": "hunt", "seconds": 3.4, "reach": 1.14, "height": 0.213, "strike": 1.125, "swallow": 1.21, "tongue": "Tongue5", "creep": "walk", "stride": 1.213, "sight": 2.0, "hungry": 25}}},
+    {"name": "frogs", "on": "bank", "shape": {"type": "model", "file": "frog.glb"}, "scale": 0.95, "scatter": {"count": 5, "area": [1, 1], "sizes": [0.9, 1.2], "seed": 8}, "roam": {"within": [[-5.4, 1.1, -0.6], [5.4, 2.3, 1.9]], "speed": 0.5, "turn": 240, "rest": 9, "hop": {"length": 0.95, "height": 0.24, "seconds": 1.0}, "moving": "hop", "resting": "idle", "swimming": "swim", "feet": ["wrist-1", "wrist1", "ankle-1", "ankle1"], "hunt": {"prey": ["flies"], "animation": "hunt", "seconds": 3.4, "reach": 1.14, "height": 0.213, "strike": 1.125, "swallow": 1.21, "tongue": "Tongue5", "creep": "walk", "stride": 1.213, "sight": 2.0, "hungry": 25}}},
     {"name": "flies", "shape": {"type": "model", "file": "fly.glb"}, "scale": 0.55, "scatter": {"count": 9, "area": [1, 1], "sizes": [0.85, 1.1], "seed": 21}, "roam": {"within": [[-5.2, 1.3, -1.6], [5.2, 3.2, 2.2]], "speed": 1.4, "turn": 420, "rest": 14, "lands": true, "moving": "fly", "resting": "groom"}},
-    {"name": "butterflies", "shape": {"type": "model", "file": "butterfly.glb"}, "scale": 0.8, "scatter": {"count": 3, "area": [1, 1], "sizes": [0.8, 1.1], "seed": 4}, "roam": {"within": [[-4.0, 3.0, -1.2], [2.6, 5.0, 2.0]], "speed": 0.9, "turn": 150, "rest": 0.5, "moving": "fly", "resting": "fly"}}
+    {"name": "fireflies", "shape": {"type": "model", "file": "firefly.glb"}, "scatter": {"count": 7, "area": [1, 1], "sizes": [0.85, 1.1], "seed": 12}, "roam": {"within": [[-4.6, 1.4, -0.8], [4.6, 3.0, 2.1]], "speed": 0.45, "turn": 160, "rest": 9, "lands": true, "moving": "fly", "resting": "idle"}},
+    {"name": "butterflies", "shape": {"type": "model", "file": "butterfly.glb"}, "scale": 2.3, "scatter": {"count": 3, "area": [1, 1], "sizes": [0.94, 1.1], "seed": 4}, "roam": {"within": [[-0.7, 3.4, -1.0], [4.4, 4.6, 1.7]], "speed": 0.9, "turn": 150, "rest": 0.5, "moving": "fly", "resting": "fly"}}
   ]
 }

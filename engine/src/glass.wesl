@@ -5,6 +5,7 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
+    mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
@@ -16,6 +17,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // shadow on it. Coloured or frosted edges do.
     let body = smoothstep(0.1, 0.4, input.material.base_color.a);
     input.material.base_color = vec4<f32>(input.material.base_color.rgb * body, input.material.base_color.a);
+    // Looking for shadows on it anyway takes an eighth of the whole picture.
+    if body <= 0.0 {
+        input.flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT;
+    }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(input);
     out.color = main_pass_post_lighting_processing(input, out.color);

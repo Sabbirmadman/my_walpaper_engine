@@ -77,7 +77,9 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
             .insert_resource(GlobalAmbientLight::NONE)
-            .add_systems(Update, reload);
+            // Before everything else in a frame. A system that ran beside it would
+            // still see the old scene, and add to what is just being removed.
+            .add_systems(PreUpdate, reload);
     }
 }
 
@@ -174,9 +176,14 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
     // The panels are only for reflections, so the backdrop leaves them out.
     let around = scene.sky.picture.as_ref().and_then(|name| surroundings(name));
     let backdrop = Sky { panels: Vec::new(), ..scene.sky.clone() };
-    let fine = if around.is_some() { 896 } else { 256 };
-    let backdrop = store.images.add(sky_image(&backdrop, around.as_ref(), fine));
-    let sky = store.images.add(sky_image(&scene.sky, around.as_ref(), 256));
+    // One picture that goes all the way around has more to show than a repeated one.
+    let fine = match &around {
+        Some(_) if scene.sky.repeat <= 1 => 1536,
+        Some(_) => 896,
+        None => 256,
+    };
+    let backdrop = store.images.add(sky_image(&backdrop, around.as_ref(), fine, true));
+    let sky = store.images.add(sky_image(&scene.sky, around.as_ref(), 256, false));
     commands.entity(camera).insert((
         Skybox { image: Some(backdrop), brightness: scene.sky.brightness * SKY, ..default() },
         GeneratedEnvironmentMapLight {
@@ -1517,7 +1524,7 @@ impl<'a> Builder<'a> {
             Vec4::new(1.0 / texture.size.max(0.01), 1.0, if along { 1.0 } else { 0.0 }, 0.0)
         };
         let picture = |texture: &Texture, kind: &str, color: bool| {
-            let file = format!("textures/{}/{kind}.jpg", texture.name);
+            let file = format!("packed://textures/{}/{kind}.jpg.packed", texture.name);
             let load = store.server.load_builder();
             load.with_settings(move |settings: &mut ImageLoaderSettings| settings.is_srgb = color).load(file)
         };
@@ -1754,11 +1761,16 @@ fn meshes(
     }
 }
 
-/// A picture of everything around, as light and not as screen colours.
+/// A picture of everything around.
 struct Surroundings {
     wide: usize,
     high: usize,
-    pixels: Vec<Vec3>,
+    /// In screen colours, as the file has them.
+    pixels: Vec<u8>,
+    /// How many of them make one point.
+    each: usize,
+    /// How much light each screen colour stands for.
+    light: Vec<f32>,
 }
 
 impl Surroundings {
@@ -1771,7 +1783,10 @@ impl Surroundings {
             (u * self.wide as f32 - 0.5, (v * self.high as f32 - 0.5).clamp(0.0, self.high as f32 - 1.001));
         let (left, over) = (x.rem_euclid(self.wide as f32), y);
         let (i, j) = (left as usize, over as usize);
-        let at = |x: usize, y: usize| self.pixels[y.min(self.high - 1) * self.wide + x % self.wide];
+        let at = |x: usize, y: usize| {
+            let first = (y.min(self.high - 1) * self.wide + x % self.wide) * self.each;
+            Vec3::from_array([0, 1, 2].map(|part| self.light[self.pixels[first + part] as usize]))
+        };
         let row = |y| at(i, y).lerp(at(i + 1, y), left.fract());
         let color = row(j).lerp(row(j + 1), over.fract());
         LinearRgba::rgb(color.x, color.y, color.z)
@@ -1791,20 +1806,29 @@ fn surroundings(name: &str) -> Option<Surroundings> {
         RenderAssetUsages::MAIN_WORLD,
     )
     .ok()?;
-    let light: Vec<f32> =
-        (0..=255u8).map(|level| LinearRgba::from(Srgba::rgb_u8(level, level, level)).red).collect();
+    let light = (0..=255u8).map(|level| LinearRgba::from(Srgba::rgb_u8(level, level, level)).red).collect();
     let (wide, high) = (image.width() as usize, image.height() as usize);
-    let data = image.data?;
-    let each = data.len() / (wide * high);
-    let pixels = data
-        .chunks_exact(each)
-        .map(|pixel| Vec3::new(light[pixel[0] as usize], light[pixel[1] as usize], light[pixel[2] as usize]))
-        .collect();
-    Some(Surroundings { wide, high, pixels })
+    let pixels = image.data?;
+    let each = pixels.len() / (wide * high);
+    (each >= 3).then_some(Surroundings { wide, high, pixels, each, light })
 }
 
-/// Paints the surroundings onto the six sides of a cube.
-fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32) -> Image {
+/// Three colours in four bytes, which share how bright they are. Half the size
+/// of the other form, and just as smooth to look at.
+fn packed(color: LinearRgba) -> u32 {
+    let parts = [color.red, color.green, color.blue].map(|part| part.clamp(0.0, 65408.0));
+    let most = parts[0].max(parts[1]).max(parts[2]).max(1e-6);
+    let mut power = (most.log2().floor() as i32 + 1).max(-15);
+    if (most / 2f32.powi(power - 9)).round() >= 512.0 {
+        power += 1;
+    }
+    let [red, green, blue] = parts.map(|part| (part / 2f32.powi(power - 9)).round() as u32);
+    red | green << 9 | blue << 18 | ((power + 15) as u32) << 27
+}
+
+/// Paints the surroundings onto the six sides of a cube. What only is looked at
+/// can be `small`; what lights the scene can't.
+fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32, small: bool) -> Image {
     let panels: Vec<_> = sky
         .panels
         .iter()
@@ -1815,7 +1839,7 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32) -> Image {
             (to, across, to.cross(across), half, panel.color.0 * panel.brightness)
         })
         .collect();
-    let mut data = Vec::with_capacity((side * side * 6 * 8) as usize);
+    let mut data = Vec::with_capacity((side * side * 6 * if small { 4 } else { 8 }) as usize);
     for face in 0..6 {
         for y in 0..side {
             for x in 0..side {
@@ -1849,6 +1873,10 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32) -> Image {
                     };
                     color = color.mix(light, inside(*across, half[0]) * inside(*up, half[1]));
                 }
+                if small {
+                    data.extend(packed(color).to_le_bytes());
+                    continue;
+                }
                 for part in [color.red, color.green, color.blue, 1.0] {
                     data.extend(f16::from_f32(part).to_le_bytes());
                 }
@@ -1860,7 +1888,7 @@ fn sky_image(sky: &Sky, around: Option<&Surroundings>, side: u32) -> Image {
         size,
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba16Float,
+        if small { TextureFormat::Rgb9e5Ufloat } else { TextureFormat::Rgba16Float },
         RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_view_descriptor =

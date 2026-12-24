@@ -2,16 +2,16 @@
   "name": "Desert jar",
   "description": "A dry desert in a round glass jar at sunset: red sand dunes, ribbed cactuses, sandstone and dead grass. No water.",
   "sky": {
-    "top": "#3d3a5c", "horizon": "#d98a5b", "ground": "#3a2018", "brightness": 0.9,
+    "picture": "skies/house-sunset.jpg", "brightness": 1.0,
     "panels": [
-      { "direction": [1.0, 0.45, 0.3], "size": [40, 60], "color": "#ffc58a", "brightness": 4.0 },
-      { "direction": [-1.0, 0.8, 0.6], "size": [30, 50], "color": "#a9b8e8", "brightness": 1.2 }
+      { "direction": [-1.0, 0.3, 0.35], "size": [34, 46], "color": "#ffc58a", "brightness": 4.0 },
+      { "direction": [0.8, 0.9, 0.7], "size": [30, 40], "color": "#a9b8e8", "brightness": 1.2 }
     ]
   },
-  "camera": { "position": [-2.0, 3.5, 10.6], "target": [0.0, 2.0, 0.0], "fov": 32 },
+  "camera": { "position": [1.3, 3.5, 11.4], "target": [-0.2, 2.2, 0.0], "fov": 34 },
   "lights": [
-    { "type": "sun", "direction": [-1.0, -0.62, -0.5], "color": "#ffb877", "brightness": 1.5 },
-    { "type": "lamp", "position": [-4.0, 5.0, 3.0], "color": "#8fa4e0", "brightness": 0.3 }
+    { "type": "sun", "direction": [0.86, -0.42, -0.46], "color": "#ffc08a", "brightness": 1.5 },
+    { "type": "lamp", "position": [4.0, 5.0, 4.0], "color": "#a9b4d8", "brightness": 0.3 }
   ],
   "materials": {
     "glass": { "color": "#e8f0ee", "opacity": 0.03, "roughness": 0.05 },
@@ -20,11 +20,18 @@
     "cactus": { "color": "#4d7a4a", "roughness": 0.7, "detail": { "color": "#83a066", "size": 0.35, "amount": 0.6, "bump": 0.1 } },
     "flower": { "color": "#e2487f", "roughness": 0.5, "translucency": 0.4 },
     "dry grass": { "color": "#c3a35e", "roughness": 0.7, "translucency": 0.35 },
+    "table": { "color": "#4b3323", "roughness": 0.35, "detail": { "color": "#2b1c12", "size": 0.35, "amount": 0.9, "bump": 0.06, "stretch": [9, 1, 1] } },
     "plinth": { "color": "#3b2a24", "roughness": 0.4, "detail": { "color": "#241713", "size": 0.4, "amount": 0.8, "bump": 0.05, "stretch": [8, 1, 1] } },
     "cork": { "color": "#b98f62", "roughness": 0.95, "detail": { "color": "#7d5a38", "size": 0.09, "amount": 0.9, "bump": 0.5 } }
   },
   "objects": [
-    { "name": "plinth", "shape": { "type": "cylinder", "radius": 3.1, "height": 0.35 }, "position": [0, -0.25, 0], "material": "plinth" },
+    { "name": "table", "shape": { "type": "box", "size": [17.6, 0.5, 8.4] }, "position": [0, -0.52, -0.2], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [16.4, 1.5, 0.25] }, "position": [0, -1.52, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.27, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [-8.2, -4.27, -3.8], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.27, 3.4], "material": "table" },
+    { "name": "table", "shape": { "type": "box", "size": [0.7, 7.0, 0.7] }, "position": [8.2, -4.27, -3.8], "material": "table" },
+    { "name": "plinth", "shape": { "type": "cylinder", "radius": 2.75, "height": 0.2 }, "position": [0, -0.17, 0], "material": "plinth" },
     { "name": "jar", "material": "glass",
       "shape": { "type": "lathe", "outline": [[0.0, -0.06], [2.2, -0.05], [2.42, 0.2], [2.45, 1.4], [2.4, 2.7], [1.95, 3.45], [1.4, 3.75], [1.38, 4.05]] } },
     { "name": "stopper", "material": "cork", "position": [0, 4.15, 0], "shape": { "type": "cylinder", "radius": 1.3, "top": 1.45, "height": 0.5 } },

@@ -8,6 +8,7 @@ import bevy_pbr::{
         mesh_functions,
         mesh_view_bindings::{globals, view, view_transmission_sampler, view_transmission_texture},
         pbr_fragment::pbr_input_from_standard_material,
+        mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
         view_transformations::{depth_ndc_to_view_z, ndc_to_frag_coord, position_world_to_clip, position_world_to_ndc, position_world_to_view},
     },
@@ -414,6 +415,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         mirror = mirrored(in.world_position.xyz, reflect(-input.V, input.N), grain);
         // What stands beside the water hides the room behind it.
         input.specular_occlusion *= 1.0 - mirror.a;
+    }
+    // Clear water is only a mirror here, and what it shows has its own shadows.
+    // Foam is a white surface like any other.
+    if foam <= 0.0 {
+        input.flags &= ~MESH_FLAGS_SHADOW_RECEIVER_BIT;
     }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(input);

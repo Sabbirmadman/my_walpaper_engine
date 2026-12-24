@@ -36,6 +36,9 @@ mod shapes;
 mod shell;
 mod soil;
 mod solids;
+mod sources;
+#[cfg(target_os = "macos")]
+mod spare;
 mod tide;
 mod times;
 mod touch;
@@ -118,6 +121,7 @@ fn main() -> AppExit {
             ..default()
         });
     let mut app = App::new();
+    sources::register(&mut app, &assets);
     let preview = preview || measure.is_some();
     let no_window =
         WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() };

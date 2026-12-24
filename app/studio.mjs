@@ -1,0 +1,108 @@
+// Asks the engine about a scene without touching the one on screen: whether the
+// file is right, what clips or floats in it, and how it looks.
+
+import { execFile, spawn } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+/** The picture sharpens, and models finish loading, over the first second or two. */
+const SETTLED = 60;
+const LONGEST = 40_000;
+
+/** `engine()` is the program. Only one thing is asked at a time, to stay light. */
+export function createStudio({ root, engine }) {
+  const folder = path.join(root, "target", "live");
+  mkdirSync(folder, { recursive: true });
+  let queue = Promise.resolve();
+  let number = 0;
+  let closed = false;
+  const running = new Set();
+
+  /** Gives `work` a file with this scene in it, once all before it are done. */
+  function withScene(scene, work) {
+    const file = path.join(folder, `studio-${process.pid}-${++number}.json`);
+    const result = queue.then(async () => {
+      // Right after the app was opened, which an assistant's first call may do.
+      for (const until = Date.now() + LONGEST; !engine() && !closed && Date.now() < until; ) await sleep(250);
+      if (closed) throw new Error("The app is closing.");
+      if (!engine()) throw new Error("The engine is not running yet. Its window says why, or try again in a minute.");
+      writeFileSync(file, typeof scene === "string" ? scene : JSON.stringify(scene));
+      try {
+        return await work(file);
+      } finally {
+        rmSync(file, { force: true });
+      }
+    });
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  function run(options) {
+    return new Promise((resolve) => {
+      const child = execFile(engine(), options, { cwd: root, windowsHide: true, timeout: LONGEST, maxBuffer: 16_000_000 }, (error, out, errors) => {
+        running.delete(child);
+        resolve({ error, out, errors });
+      });
+      running.add(child);
+    });
+  }
+
+  /** What is wrong with the file, or nothing. */
+  const check = (scene) =>
+    withScene(scene, async (file) => {
+      const { error, errors } = await run(["--check", file]);
+      return error ? errors.trim().replaceAll(file, "the scene") || error.message : "";
+    });
+
+  /** What clips, floats, hangs or sticks out: `{ count, things, problems }`. */
+  const inspect = (scene) =>
+    withScene(scene, async (file) => {
+      const { error, out, errors } = await run(["--inspect", file]);
+      const line = out.split("\n").findLast((text) => text.startsWith("{"));
+      if (!line) throw new Error(errors.match(/@problem (.*)/)?.[1] ?? error?.message ?? "The engine said nothing.");
+      return JSON.parse(line);
+    });
+
+  /** A JPEG of the scene from its own camera. */
+  const photograph = (scene) =>
+    withScene(scene, (file) => new Promise((resolve, reject) => {
+      const child = spawn(engine(), ["--preview", file], { cwd: root, windowsHide: true });
+      running.add(child);
+      let bytes = Buffer.alloc(0);
+      let frames = 0;
+      let picture = null;
+      let problem = "";
+      const timer = setTimeout(() => child.kill(), LONGEST);
+      child.stderr.setEncoding("utf8").on("data", (data) => (problem ||= data.match(/@problem (.*)/)?.[1] ?? ""));
+      child.stdout.on("data", (data) => {
+        bytes = Buffer.concat([bytes, data]);
+        while (!picture && bytes.length >= 4 && bytes.length >= 4 + bytes.readUInt32LE(0)) {
+          const size = 4 + bytes.readUInt32LE(0);
+          if (++frames === SETTLED) {
+            picture = Buffer.from(bytes.subarray(4, size));
+            child.stdin.end();
+          }
+          bytes = bytes.subarray(size);
+        }
+      });
+      child.stdin.on("error", () => {});
+      child.on("error", () => {});
+      child.on("close", () => {
+        clearTimeout(timer);
+        running.delete(child);
+        if (picture) resolve(picture);
+        else reject(new Error(problem || "The engine made no picture."));
+      });
+    }));
+
+  return {
+    check,
+    inspect,
+    photograph,
+    close() {
+      closed = true;
+      for (const child of running) child.kill();
+    },
+  };
+}

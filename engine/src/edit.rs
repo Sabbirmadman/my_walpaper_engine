@@ -138,9 +138,13 @@ impl Editor {
         self.known = known;
         self.title.clone_from(&scene.name);
         self.chosen = None;
-        if self.building {
-            self.start(new);
-        }
+        // Steps of the scene before would hide things of this one.
+        self.start(if self.building { new } else { Vec::new() });
+    }
+
+    /// Nothing is chosen any more.
+    pub fn let_go(&mut self) {
+        (self.pick, self.chosen) = (None, None);
     }
 
     /// Shows how the whole scene is put together, once more.
@@ -1017,6 +1021,9 @@ mod tests {
         assert!(editor.steps.is_empty());
         editor.again();
         assert_eq!(names(&editor), ["stone", "ball"]);
+        editor.building = false;
+        editor.opened(&scene(BALL));
+        assert!(editor.steps.is_empty(), "nothing of the old scene hides the new one");
     }
 
     #[test]
