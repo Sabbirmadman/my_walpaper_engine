@@ -761,6 +761,10 @@ impl Legs {
         let quick = |rate: f32| 1.0 - (-rate * seconds).exp();
         let steps = if alone { self.next_steps(feels, pose, gait) } else { Vec::new() };
         let moved = |lean: Quat, rise: f32| Transform::from_rotation(lean).with_translation(Vec3::Y * rise);
+        // What is large takes longer to sway and to rise, as its weight has to
+        // move further. Its legs even out the ground meanwhile.
+        let long = self.legs.iter().map(|leg| leg.long).fold(0.0, f32::max) * feels.size();
+        let slowly = (0.2 / long.max(1e-3)).sqrt().min(1.0);
         let was = moved(self.lean, self.rise);
         let unmoved = was.compute_affine().inverse();
         // First, where every foot should be.
@@ -909,7 +913,7 @@ impl Legs {
             let lean = Quat::from_rotation_arc(Vec3::Y, up);
             (Quat::IDENTITY.slerp(lean, self.leans), 0.0)
         };
-        self.lean = self.lean.slerp(lean, quick(14.0)).normalize();
+        self.lean = self.lean.slerp(lean, quick(14.0 * slowly * slowly)).normalize();
         // Its height suits every leg, and none is stretched further than it is
         // long.
         let (mut low, mut sum, mut most, mut count) = (f32::MAX, 0.0, f32::MAX, 0.0);
@@ -930,7 +934,8 @@ impl Legs {
             let (more, room) = (sum / count - low, (most - low).max(0.0));
             rise = low + if more + room > 1e-6 { more * room / (more + room) } else { 0.0 };
         }
-        // It never lies in the ground or in a stone.
+        // It never lies in the ground or in a stone. But it isn't lifted off its
+        // feet for what its tail or neck passes over.
         if stands {
             let mut lift = f32::MIN;
             let heights = self.hull.iter().map(|&(joint, at)| pose[joint].transform_point(at).y);
@@ -943,9 +948,9 @@ impl Legs {
                     lift = lift.max(ground.at.y + clip.y.clamp(0.0, 0.004) - at.y);
                 }
             }
-            rise = rise.max(lift);
+            rise = rise.max(if count > 0.0 { lift.min(most.max(low)) } else { lift });
         }
-        self.rise += (rise - self.rise) * quick(if rise > self.rise { 22.0 } else { 14.0 });
+        self.rise += (rise - self.rise) * quick(if rise > self.rise { 22.0 } else { 14.0 } * slowly);
         let body = moved(self.lean, self.rise);
 
         let mut turned = Vec::new();
