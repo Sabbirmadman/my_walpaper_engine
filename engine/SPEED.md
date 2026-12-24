@@ -131,6 +131,20 @@ of the pictures, and draw at 3840x2160, where shaders weigh more.
 - Bevy can also skip whole things that are hidden (`OcclusionCulling`). It is
   not on, and not tried. In a glass tank, little is hidden as a whole.
 
+## Ways around things
+
+Animals on foot feel out the ground before they set off (`ways.rs`), a few
+hundred looks for each trip. In the forest that is 0.25 s of work in ten
+minutes, and at most 1.5 ms for one trip (M5).
+
+- It first took up to 38 ms, which would be seen as a stutter. Rapier goes
+  through a detailed model very slowly for a ball (43 µs a look) and quickly for
+  a capsule (0.3 µs). So ask with capsules, never with balls.
+- Nothing is kept between trips. That would have to follow what is dug and
+  pushed, for almost no gain.
+- Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`
+  says each search, so look for that after changing what animals decide.
+
 ## Why not AMD's own FSR
 
 Since version 2.4 of its kit (October 2026) FSR also works with Vulkan, which we

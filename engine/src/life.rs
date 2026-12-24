@@ -117,6 +117,8 @@ pub struct Living {
     nest: Option<Vec3>,
     /// Seconds that one of the land has been under water.
     wet: f32,
+    /// What it found no way to, and leaves alone until it has eaten.
+    shuns: Vec<Entity>,
     random: Random,
 }
 
@@ -126,7 +128,7 @@ impl Living {
         let until = life.days.map_or(f32::INFINITY, |[least, most]| random.between(least, most));
         let age = if until.is_finite() { until * random.between(0.05, 0.85) } else { 1.0 };
         let appetite = life.hungry * random.unit();
-        Self { age, until, appetite, left: 1.0, expecting: None, nest, wet: 0.0, random }
+        Self { age, until, appetite, left: 1.0, expecting: None, nest, wet: 0.0, shuns: Vec::new(), random }
     }
 
     /// How large it is at its age. It is full-grown after a sixth of its life.
@@ -295,6 +297,7 @@ pub fn go_on(
                 living.appetite = 1.0;
             } else {
                 census.meals += 1;
+                living.shuns.clear();
                 living.appetite = life.hungry * living.random.between(0.7, 1.3);
                 if let Ok((_, mut table, _)) = tables.get_mut(place) {
                     table.eat();
@@ -313,6 +316,10 @@ pub fn go_on(
             // It could not get home, so it eats that here.
             roamer.carries = false;
         }
+        if let Some(place) = roamer.refused.take() {
+            living.shuns.push(place);
+            living.appetite = living.appetite.max(living.random.between(1.0, 4.0));
+        }
         living.appetite -= seconds;
         if living.appetite > 0.0 || !roamer.is_free() {
             continue;
@@ -321,6 +328,7 @@ pub fn go_on(
         let body = bodies
             .iter()
             .filter(|_| life.eats.iter().any(|kind| kind == "bodies"))
+            .filter(|body| !living.shuns.contains(&body.entity))
             .filter(|body| guests.get(&body.entity).copied().unwrap_or(0) < HELPERS)
             .filter(|body| body.at.distance(at) < SMELL && roamer.can_eat_at(soil, &pool, body.at))
             .min_by(|a, b| a.at.distance(at).total_cmp(&b.at.distance(at)));
@@ -333,6 +341,7 @@ pub fn go_on(
         let mut best: Option<(f32, Entity, Vec3, f32)> = None;
         for (entity, table, place) in &tables {
             if table.left < 0.3
+                || living.shuns.contains(&entity)
                 || !life.eats.contains(&table.kind)
                 || guests.get(&entity).copied().unwrap_or(0) >= GUESTS
             {
@@ -352,6 +361,7 @@ pub fn go_on(
         }
         let Some((_, entity, spot, wide)) = best else {
             living.appetite = 5.0;
+            living.shuns.clear();
             continue;
         };
         let spot = spot + Vec3::Y * roamer.sits();

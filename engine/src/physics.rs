@@ -305,10 +305,12 @@ impl Physics {
             let there = collider.position().translation.xz().distance(goal) < 0.1 + radius;
             groups.filter == ANIMAL && still && !there
         };
+        // Large models are gone through much faster for this than for a ball.
+        let shape = SharedShape::capsule_y(radius * 0.1, radius);
         let filter = filter(FIXED | WALL | ANIMAL | LOOSE).exclude_rigid_body(own).predicate(&counts);
         self.world
             .query_pipeline_with_filter(filter)
-            .intersect_shape(Pose::from_translation(at), &*SharedShape::ball(radius).0)
+            .intersect_shape(Pose::from_translation(at), &*shape.0)
             .next()
             .is_none()
     }

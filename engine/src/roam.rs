@@ -780,9 +780,12 @@ impl Roamer {
     fn somewhere(&mut self, around: &Around, from: Option<Vec3>) -> Vec3 {
         let [mut low, mut high] = self.roam.within;
         // One that follows another keeps to where that one is.
-        if let Some((leader, near)) = self.mind.leader {
-            let [from_x, to_x] = [leader.x - near, leader.x + near].map(|x| x.clamp(low.x, high.x));
-            let [from_z, to_z] = [leader.z - near, leader.z + near].map(|z| z.clamp(low.z, high.z));
+        // On foot most trips are short ones.
+        let near_here = from.filter(|_| self.on_foot() && self.random.unit() < 0.75);
+        let around_it = near_here.map(|from| (from, (self.length * 8.0).max(1.0)));
+        if let Some((middle, near)) = self.mind.leader.or(around_it) {
+            let [from_x, to_x] = [middle.x - near, middle.x + near].map(|x| x.clamp(low.x, high.x));
+            let [from_z, to_z] = [middle.z - near, middle.z + near].map(|z| z.clamp(low.z, high.z));
             (low.x, high.x, low.z, high.z) = (from_x, to_x, from_z, to_z);
         }
         let mut best = from;
@@ -1164,7 +1167,13 @@ impl Roamer {
         if moved > 0.05 + 0.25 * goal.distance(at) {
             let ground = around.physics.below(at, self.build.stands(), FIXED);
             let from = at.with_y(ground.map_or(at.y - self.build.radius, |ground| ground.height));
+            let start = std::time::Instant::now();
             let mut way = self.walker(at, goal).find(around.physics, from, goal, near);
+            if crate::times::wanted() {
+                let long = start.elapsed().as_secs_f32() * 1000.0;
+                let ends = if way.arrives { "finds" } else { "finds no" };
+                eprintln!("@time {} {ends} way in {long:.2} ms", self.name);
+            }
             way.points.reverse();
             self.lost = if way.arrives { 0 } else { self.lost.saturating_add(1) };
             (self.route.points, self.route.arrives, self.route.to) = (way.points, way.arrives, Some(goal));
@@ -1260,7 +1269,7 @@ impl Roamer {
             return stay;
         }
         let low = self.roam.within[0].y;
-        let reach = self.build.radius + self.build.half + 0.05;
+        let reach = self.build.radius + 0.02;
         let above = Vec3::Y * self.build.radius;
         let ground = |way: Vec3| {
             let from = at + way * reach + above;
