@@ -337,6 +337,69 @@ pub struct Roam {
     /// ground, by stones and by others, and wobbles when it lands.
     #[serde(default)]
     pub soft: f32,
+    /// For fliers: now and then they settle on the ground, a stone or a log.
+    #[serde(default)]
+    pub lands: bool,
+    /// Catches other animals that have settled near it.
+    #[serde(default)]
+    pub hunt: Option<Hunt>,
+    /// Goes up trunks, stones and glass now and then. Only for what walks or
+    /// leaps, and only with `feet` do its feet find holds there.
+    #[serde(default)]
+    pub climb: Option<Climbs>,
+}
+
+/// How an animal climbs. Steep sides are found by themselves.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Climbs {
+    /// How often it goes up something near instead of along the ground, from 0
+    /// to 1.
+    #[serde(default = "default_often")]
+    pub often: f32,
+    /// Distance each second.
+    #[serde(default)]
+    pub speed: Option<f32>,
+    /// Name of the animation, if it isn't the one for creeping or moving.
+    #[serde(default)]
+    pub animation: Option<String>,
+    /// How far one round of that goes, in lengths of its body.
+    #[serde(default)]
+    pub stride: Option<f32>,
+}
+
+fn default_often() -> f32 {
+    0.3
+}
+
+/// How an animal catches others with its tongue. Lengths are in lengths of its
+/// own body, and belong to the model's animation, as do the times.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Hunt {
+    /// Names of the objects it eats.
+    pub prey: Vec<String>,
+    /// Name of the animation, played once from the start.
+    pub animation: String,
+    /// How long that lasts in seconds.
+    pub seconds: f32,
+    /// How far in front of it the tongue lands, and how high above the ground.
+    pub reach: f32,
+    pub height: f32,
+    /// Seconds until the tongue is there, and until the mouth has closed.
+    pub strike: f32,
+    pub swallow: f32,
+    /// The joint at the tip of the tongue.
+    pub tongue: String,
+    /// The animation for creeping up, and how far one round of it goes.
+    pub creep: String,
+    pub stride: f32,
+    /// From how far away it notices prey.
+    #[serde(default = "default_sight")]
+    pub sight: f32,
+    /// Seconds until it is hungry again.
+    #[serde(default = "default_hungry")]
+    pub hungry: f32,
 }
 
 /// One leap. The animation's middle half is the time in the air.
@@ -655,6 +718,12 @@ fn default_turn() -> f32 {
 fn default_clear_ground() -> f32 {
     0.1
 }
+fn default_sight() -> f32 {
+    1.8
+}
+fn default_hungry() -> f32 {
+    25.0
+}
 fn default_cone() -> f32 {
     70.0
 }
@@ -830,8 +899,9 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
         let files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|file| file.unwrap().path()).collect();
         assert!(files.len() >= 2);
-        for file in files {
-            if let Err(error) = Scene::load(&file) {
+        // Beside them lies what was put into the sandbox.
+        for file in files.iter().filter(|file| file.extension().is_some_and(|kind| kind == "json")) {
+            if let Err(error) = Scene::load(file) {
                 panic!("{}: {error}", file.display());
             }
         }

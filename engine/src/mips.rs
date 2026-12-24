@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use bevy::{
-    asset::AssetEventSystems,
+    asset::{AssetEventSystems, RenderAssetUsages},
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::{
@@ -14,7 +14,7 @@ use bevy::{
     },
 };
 
-use crate::pack;
+use crate::{pack, turns};
 
 pub struct MipsPlugin;
 
@@ -37,13 +37,32 @@ struct Job {
 
 fn add_mips(
     mut events: MessageReader<AssetEvent<Image>>,
+    mut models: MessageReader<AssetEvent<Gltf>>,
+    server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     device: Option<Res<RenderDevice>>,
 ) {
+    // A file that is loaded again while something still uses it replaces its
+    // pictures, which then are not new. Other pictures may change at any time.
     let new: Vec<_> = events
         .read()
-        .filter_map(|event| if let AssetEvent::Added { id } = event { Some(*id) } else { None })
+        .filter_map(|event| match event {
+            AssetEvent::Added { id } => Some(*id),
+            AssetEvent::Modified { id } if server.get_path(*id).is_some() => Some(*id),
+            _ => None,
+        })
         .collect();
+    let models = models.read().filter_map(|event| match event {
+        AssetEvent::Added { id } | AssetEvent::Modified { id } => server.get_path(*id),
+        _ => None,
+    });
+    let files = models.chain(new.iter().filter_map(|id| server.get_path(*id)));
+    let files: Vec<_> = files.map(|path| path.path().to_path_buf()).collect();
+    pack_all(new, &mut images, device.as_deref());
+    turns::done(&files);
+}
+
+fn pack_all(new: Vec<AssetId<Image>>, images: &mut Assets<Image>, device: Option<&RenderDevice>) {
     let can_pack =
         device.is_some_and(|device| device.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC));
     let mut jobs = Vec::new();
@@ -95,6 +114,8 @@ fn add_mips(
     for job in done.into_inner().unwrap_or_default() {
         let Some(mut image) = images.get_mut(job.id) else { continue };
         image.data = Some(job.data);
+        // The graphics card has it now, so there is no need to keep another.
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         image.texture_descriptor.mip_level_count = job.levels;
         if job.packed {
             image.texture_descriptor.format =

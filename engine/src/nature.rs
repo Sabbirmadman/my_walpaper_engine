@@ -163,6 +163,9 @@ pub fn live(
         for (_, stone) in &loose {
             float(around.physics, around.pool, stone);
         }
+        for (_, mut roamer) in &mut roamers {
+            roamer.was = physics.body(roamer.body).linvel();
+        }
         physics.step(part);
         for (_, roamer) in &roamers {
             physics.keep_in(roamer.body, roamer.half());

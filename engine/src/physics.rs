@@ -1,17 +1,20 @@
 //! What everything weighs, touches and rests on. The work is done by Rapier, an
 //! open-source physics engine; this decides what goes into it.
 
-use bevy::prelude::*;
+use bevy::{platform::collections::HashMap, prelude::*};
+use rapier3d::parry::query::RayCast;
 use rapier3d::{
     parry::{query::ShapeCastOptions, shape::HeightFieldFlags, utils::Array2},
     prelude::{
-        CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+        CoefficientCombineRule, Collider, ColliderBuilder, ColliderHandle, InteractionGroups,
         InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray, RigidBody, RigidBodyBuilder,
         RigidBodyHandle, SharedShape, TriMeshFlags,
     },
 };
 
-use crate::{soil::Soil, solids::Inside};
+use crate::{beside::Beside, leaves::Leaves, soil::Soil, solids::Inside};
+
+pub use rapier3d::prelude::Group;
 
 /// Ground, stones, wood and glass.
 pub const FIXED: Group = Group::GROUP_1;
@@ -35,11 +38,12 @@ pub struct Physics {
     pub world: PhysicsWorld,
     /// The room between the panes, which nothing ever leaves.
     pub inside: Option<Inside>,
+    pub leaves: Leaves,
     ground: Option<ColliderHandle>,
     soil_version: u32,
 }
 
-fn groups(own: Group, with: Group) -> InteractionGroups {
+pub fn groups(own: Group, with: Group) -> InteractionGroups {
     InteractionGroups::new(own, with, InteractionTestMode::And)
 }
 
@@ -90,7 +94,7 @@ impl Physics {
         let mut world = PhysicsWorld { gravity: Vec3::NEG_Y * gravity, ..PhysicsWorld::default() };
         // The things here are about this large, which sets how exact it has to be.
         world.integration_parameters.length_unit = 0.1;
-        Self { world, inside: None, ground: None, soil_version: 0 }
+        Self { world, inside: None, leaves: Leaves::default(), ground: None, soil_version: 0 }
     }
 
     pub fn gravity(&self) -> f32 {
@@ -143,6 +147,53 @@ impl Physics {
         if let Ok(collider) = ColliderBuilder::trimesh_with_flags(points, triangles, flags) {
             self.fixed(collider);
         }
+    }
+
+    /// How far a place is from the nearest thing it could stand on, below zero
+    /// inside of it.
+    pub fn away(&self, at: Vec3, soil: Option<&Soil>, reach: f32) -> f32 {
+        let ground = soil.map_or(reach, |soil| {
+            // Beside a slope the nearest soil is nearer than what is below.
+            let up = soil.outward(at);
+            (at.y - soil.height(at.x, at.z)) * up.y.max(0.3)
+        });
+        let not_soil = |handle: ColliderHandle, _: &Collider| Some(handle) != self.ground;
+        let filter = filter(FIXED | LOOSE | WALL).predicate(&not_soil);
+        let found = self.world.query_pipeline_with_filter(filter).project_point(at, reach, false);
+        let stone = found.map_or(reach, |(_, near)| {
+            let away = near.point.distance(at);
+            if near.is_inside { -away } else { away }
+        });
+        ground.min(stone)
+    }
+
+    /// Everything solid in reach of a place, for when it is asked very often.
+    pub fn beside<'a>(&'a self, at: Vec3, reach: f32, soil: Option<&'a Soil>) -> Beside<'a> {
+        let is_near = move |handle: ColliderHandle, collider: &Collider| {
+            let solid = (FIXED | LOOSE | WALL).intersects(collider.collision_groups().memberships);
+            let room = collider.compute_aabb();
+            let off = (room.mins - at).max(at - room.maxs).max(Vec3::ZERO);
+            Some(handle) != self.ground && collider.is_enabled() && solid && off.length() < reach
+        };
+        let all = self.world.colliders.iter();
+        Beside::new(
+            all.filter(move |(handle, collider)| is_near(*handle, collider)).map(|(_, collider)| collider),
+            soil,
+        )
+    }
+
+    /// Everything solid but the ground, and the room it takes up.
+    pub fn solids(&self) -> HashMap<ColliderHandle, (Vec3, Vec3)> {
+        let solid = |collider: &Collider| {
+            collider.is_enabled() && (FIXED | LOOSE).intersects(collider.collision_groups().memberships)
+        };
+        let all = self.world.colliders.iter();
+        all.filter(|(handle, collider)| Some(*handle) != self.ground && solid(collider))
+            .map(|(handle, collider)| {
+                let room = collider.compute_aabb();
+                (handle, (room.mins, room.maxs))
+            })
+            .collect()
     }
 
     /// Something without deep hollows, which nothing can ever be inside of.
@@ -225,6 +276,66 @@ impl Physics {
         Some(Footing { height: at.y - hit.time_of_impact, up })
     }
 
+    /// The height of what is below a place, apart from some things.
+    pub fn below_other(&self, at: Vec3, reach: f32, but: &[ColliderHandle]) -> Option<f32> {
+        let others = |handle: ColliderHandle, one: &Collider| one.is_enabled() && !but.contains(&handle);
+        let filter = filter(FIXED).predicate(&others);
+        let ray = Ray::new(at, Vec3::NEG_Y);
+        let (_, far) = self.world.query_pipeline_with_filter(filter).cast_ray(&ray, reach, true)?;
+        Some(at.y - far)
+    }
+
+    /// The first surface along a line, and which way it faces.
+    pub fn touch(&self, from: Vec3, way: Vec3, reach: f32, with: Group) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(from, way);
+        let mut filter = filter(with);
+        filter.exclude_collider = self.ground;
+        let hit = self.world.query_pipeline_with_filter(filter).cast_ray_and_get_normal(&ray, reach, true);
+        let hit = hit.map(|(_, hit)| (hit.time_of_impact, hit.normal));
+        let reach = hit.map_or(reach, |(far, _)| far);
+        let ground = if with.contains(FIXED) { self.touch_ground(&ray, reach) } else { None };
+        // The ground can be met from either side.
+        let (far, normal) = ground.or(hit)?;
+        Some((far, if normal.dot(way) > 0.0 { -normal } else { normal }))
+    }
+
+    /// Where a line meets the open ground. Rapier's own search misses it now and
+    /// then if the line is slanted, so this looks at every cell on the way.
+    fn touch_ground(&self, ray: &Ray, reach: f32) -> Option<(f32, Vec3)> {
+        let ground = self.world.colliders.get(self.ground?)?;
+        let field = ground.shape().as_heightfield()?;
+        let ray = ray.inverse_transform_by(ground.position());
+        let step =
+            field.unit_cell_width().min(field.unit_cell_height()) * field.scale().x.min(field.scale().z);
+        let level = ray.dir.with_y(0.0).length();
+        let steps = (reach * level / (step * 0.25)).ceil().min(4000.0) as u32;
+        let mut before = None;
+        for i in 0..=steps {
+            let at = ray.origin + ray.dir * reach * (i as f32 / steps.max(1) as f32);
+            let cell = field.cell_at_point(at.with_y(0.0));
+            if cell == before {
+                continue;
+            }
+            before = cell;
+            let Some((row, column)) = cell else { continue };
+            let (one, two) = field.triangles_at(row, column);
+            let hits = [one, two].into_iter().flatten();
+            let hits = hits.filter_map(|side| side.cast_local_ray_and_get_normal(&ray, reach, true));
+            if let Some(hit) = hits.min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact)) {
+                return Some((hit.time_of_impact, hit.normal));
+            }
+        }
+        None
+    }
+
+    /// Whether nothing is between two places. What starts inside of a stone
+    /// isn't free either, because its far side is in the way.
+    pub fn is_free(&self, from: Vec3, to: Vec3, with: Group) -> bool {
+        let way = to - from;
+        let long = way.length();
+        long < 1e-5 || self.touch(from, way / long, long, with).is_none()
+    }
+
     /// What a small thing meets on its way: how far along, and which way that
     /// side faces.
     pub fn first_hit(&self, from: Vec3, way: Vec3, with: Group) -> Option<(f32, Vec3)> {
@@ -259,6 +370,28 @@ impl Physics {
             .map_or(1.0, |(_, hit)| hit.time_of_impact)
     }
 
+    /// Whether an animal that is turned like this can fly from one place to
+    /// another without so much as its nose touching something.
+    pub fn flies_free(&self, build: Build, from: Vec3, to: Vec3, turn: Quat) -> bool {
+        // It leaves the ground that it still touches.
+        let options =
+            ShapeCastOptions { max_time_of_impact: 1.0, stop_at_penetration: false, ..Default::default() };
+        let from = Pose::from_parts(from, turn);
+        let filter = filter(FIXED | WALL);
+        self.world.cast_shape(&from, to - from.translation, &*build.shape().0, options, filter).is_none()
+    }
+
+    /// Whether an animal's body rests on something, and not only against it.
+    pub fn touches_down(&self, handle: RigidBodyHandle) -> bool {
+        let body = &self.world.bodies[handle];
+        body.colliders().iter().any(|&own| {
+            self.world.contact_pairs_with(own).any(|pair| {
+                let below = pair.manifolds().iter().any(|manifold| manifold.data.normal.y.abs() > 0.35);
+                below && pair.has_any_active_contact()
+            })
+        })
+    }
+
     /// The way off another animal that this one is standing on.
     pub fn standing_on_animal(&self, handle: RigidBodyHandle) -> Option<Vec3> {
         let body = &self.world.bodies[handle];
@@ -273,6 +406,27 @@ impl Physics {
             let on_top = away.y > away.xz().length() * 0.6;
             on_top.then(|| away.with_y(0.0).normalize_or(body.rotation() * Vec3::X))
         })
+    }
+
+    /// How hard something loose has just hit it, as the speed that gave it.
+    /// `was` is its own speed before, since landing on a stone is not a hit.
+    pub fn is_hit(&self, handle: RigidBodyHandle, was: Vec3) -> f32 {
+        let body = &self.world.bodies[handle];
+        let hits = body.colliders().iter().flat_map(|&own| {
+            self.world.contact_pairs_with(own).filter_map(move |pair| {
+                let is_first = pair.collider1 == own;
+                let other =
+                    self.world.colliders.get(if is_first { pair.collider2 } else { pair.collider1 })?;
+                if other.collision_groups().memberships != LOOSE {
+                    return None;
+                }
+                // The way it points is from the first to the second.
+                let push = pair.total_impulse() / body.mass().max(1e-9);
+                let push = if is_first { -push } else { push };
+                Some(push.length() - (-was).dot(push.normalize_or_zero()).max(0.0))
+            })
+        });
+        hits.fold(0.0, f32::max)
     }
 
     /// Keeps the whole width of an animal off the glass, not only its body.

@@ -7,15 +7,15 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     light::{DirectionalLightShadowMap, PointLightShadowMap, ShadowFilteringMethod},
     pbr::{
-        ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel,
-        ScreenSpaceTransmission,
+        ContactShadows, DistanceFog, FogFalloff, ScreenSpaceAmbientOcclusion,
+        ScreenSpaceAmbientOcclusionQualityLevel, ScreenSpaceTransmission,
     },
     post_process::bloom::Bloom,
     prelude::*,
     render::view::{ColorGrading, ColorGradingGlobal},
 };
 
-use crate::scene;
+use crate::{materials::WaterMaterial, nature::Drawn, scene, water::Pool};
 
 /// Where the camera should be. It glides there rather than jumping.
 #[derive(Resource)]
@@ -92,6 +92,21 @@ impl Orbit {
         self.target = (self.target + around * Vec3::new(-x, y, 0.0) * high).clamp_length_max(40.0);
     }
 
+    /// Keeps something that moves in the middle, and may come near to it.
+    pub fn go_along(&mut self, target: Vec3, near: Option<f32>) {
+        self.target = target;
+        self.distance = near.map_or(self.distance, |near| self.distance.min(near.max(1.2)));
+    }
+
+    /// Looks at one place, from an angle in degrees around it and above it.
+    pub fn watch(&mut self, target: Vec3, distance: f32, turn: f32, tilt: f32) {
+        self.target = target;
+        self.distance = distance.clamp(0.3, 60.0);
+        self.turn = turn.to_radians();
+        self.tilt = tilt.to_radians().clamp(-0.1, 1.5);
+        self.jump = true;
+    }
+
     /// Moves nearer (positive) or further away.
     pub fn zoom(&mut self, steps: f32) {
         self.distance = (self.distance * 0.9_f32.powf(steps)).clamp(0.5, 60.0);
@@ -107,7 +122,10 @@ impl Plugin for CameraPlugin {
             .insert_resource(DirectionalLightShadowMap { size: 3072 })
             .insert_resource(PointLightShadowMap { size: 1024 })
             .add_systems(Startup, spawn)
-            .add_systems(Update, (steer.run_if(resource_exists::<ButtonInput<MouseButton>>), glide).chain());
+            .add_systems(
+                Update,
+                (steer.run_if(resource_exists::<ButtonInput<MouseButton>>), glide, dive).chain(),
+            );
     }
 }
 
@@ -131,9 +149,44 @@ fn spawn(mut commands: Commands) {
         // The small dark shadows right where things touch.
         ContactShadows { linear_steps: 16, thickness: 0.08, length: 0.12 },
         ShadowFilteringMethod::Temporal,
+        // Only does something inside the water. Adding it there would stop the
+        // picture while everything is prepared again.
+        in_water(Vec3::ONE, 1.0),
         // Smoothing over time softens fine detail a little; this brings it back.
         ContrastAdaptiveSharpening { sharpening_strength: 0.45, ..default() },
     ));
+}
+
+/// What water does to light on its way: `tint` is what is left of each colour
+/// after the distance `clear`.
+fn in_water(tint: Vec3, clear: f32) -> DistanceFog {
+    let taken = -tint.max(Vec3::splat(0.001)).ln() / clear;
+    let glow = tint * 0.05;
+    DistanceFog {
+        color: Color::linear_rgb(glow.x, glow.y, glow.z),
+        falloff: FogFalloff::Atmospheric { extinction: taken, inscattering: taken },
+        ..default()
+    }
+}
+
+/// Fills the view with water when the camera is in it.
+fn dive(
+    camera: Single<(&Transform, &mut DistanceFog), With<Camera3d>>,
+    pool: Res<Pool>,
+    drawn: Res<Drawn>,
+    waters: Res<Assets<WaterMaterial>>,
+    mut under: Local<bool>,
+) {
+    let (place, mut fog) = camera.into_inner();
+    let at = place.translation;
+    let now = pool.level(at.x, at.z).is_some_and(|level| at.y < level);
+    if now == *under {
+        return;
+    }
+    let Some(water) = waters.get(&drawn.water) else { return };
+    let tint = water.extension.settings.tint;
+    *under = now;
+    *fog = if now { in_water(tint.truncate(), tint.w) } else { in_water(Vec3::ONE, 1.0) };
 }
 
 fn steer(

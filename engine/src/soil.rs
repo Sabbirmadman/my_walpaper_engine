@@ -182,6 +182,33 @@ impl Soil {
         near.lerp(top(0, 1).lerp(top(1, 1), part.x), part.y)
     }
 
+    /// How far along a line the ground is met from above or at its cut side,
+    /// however slanted the line is.
+    pub fn met(&self, from: Vec3, way: Vec3, reach: f32) -> Option<f32> {
+        let extent = (self.size - 1).as_vec3() * self.cell;
+        let over = |far: f32| {
+            let at = from + way * far;
+            let beside = (at - self.low).xz();
+            let is_here = beside.cmpge(Vec2::ZERO).all() && beside.cmple(extent.xz()).all();
+            is_here.then(|| at.y - self.height(at.x, at.z))
+        };
+        let step = self.cell * 0.5;
+        let mut before: Option<f32> = None;
+        for i in 0..(reach / step) as u32 {
+            let far = i as f32 * step;
+            let now = over(far);
+            match (before, now) {
+                (Some(above), Some(below)) if above >= 0.0 && below < 0.0 => {
+                    return Some(far - step * (1.0 - above / (above - below)));
+                }
+                (None, Some(below)) if below < 0.0 && from.y + way.y * far > self.low.y => return Some(far),
+                _ => {}
+            }
+            before = now;
+        }
+        None
+    }
+
     pub fn column_top(&self, x: u32, z: u32) -> f32 {
         self.top[self.column(x, z)]
     }
@@ -431,6 +458,33 @@ mod tests {
             seed: 1,
         };
         Soil::new("ground", &terrain, Vec3::ZERO)
+    }
+
+    #[test]
+    fn a_slanted_look_meets_the_ground() {
+        let terrain = Terrain {
+            size: [6.0, 4.0],
+            round: false,
+            height: 0.5,
+            hills: vec![],
+            streams: vec![],
+            shelves: vec![],
+            rough: 0.1,
+            seed: 1,
+        };
+        let soil = Soil::new("ground", &terrain, Vec3::ZERO);
+        let from = Vec3::new(1.6, 4.4, 8.6);
+        for x in -5..=5 {
+            for z in -3..=3 {
+                let to = Vec3::new(x as f32 * 0.5, 0.0, z as f32 * 0.5);
+                let to = to.with_y(soil.height(to.x, to.z));
+                let way = (to - from).normalize();
+                let far = soil.met(from, way, 30.0).unwrap();
+                // It may meet a small bump just before.
+                assert!((far - from.distance(to)).abs() < 0.25, "{far} at {to}");
+            }
+        }
+        assert_eq!(soil.met(from, Vec3::Y, 30.0), None);
     }
 
     #[test]

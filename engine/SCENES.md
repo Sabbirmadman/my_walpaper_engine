@@ -117,6 +117,11 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
 - `speed` is units each second: snail 0.03, frog 0.25, fish 0.5, butterfly 0.8. `rest` is the longest pause in seconds.
 - `moving` and `resting` name the model's animations. A model that stays put uses `animation` in its shape instead.
 - Glowing dust or fireflies: tiny glowing spheres with `scatter` and `roam`.
+- **Legs** are found by themselves, for any skeleton. Each foot looks for the real ground, stays put while it carries weight and
+  steps when it has to. Only when a model's feet are not found, name the joints at their ends in `feet`.
+- **Nothing without wings floats**: what loses its hold falls, with loose legs, and stands up again.
+- `climb` lets something with legs go up trunks, stones and glass: `{"often" (0 to 1), "speed", "animation", "stride"}`. See `climb.json`.
+- Leaves need no settings. They move in the air, give way to animals and drops, and lie against stones instead of going through.
 
 ## What makes it look real
 
@@ -125,3 +130,9 @@ axis: `[1, 4, 1]` for bark, `[3, 0.4, 3]` for layered rock, `[9, 1, 1]` for a wo
 - Varied, muted colours from one family, and one small accent.
 - Every natural material has `detail`. Nothing natural is perfectly straight, even or evenly spaced.
 - Things sit in the ground, not on it, and nothing pokes through the glass.
+
+## Sandbox
+
+`sandbox.json` is an area to try things in: every plant, stone and animal from `assets/sandbox.json` can be put down, thrown, moved,
+turned, watered or taken away, and time can be slowed down. What is in it is kept beside it, in `sandbox.things`. A new animal or
+object can be tried there once it has an entry in `assets/sandbox.json`.

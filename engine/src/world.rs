@@ -9,6 +9,7 @@ use std::{
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
+    ecs::system::SystemState,
     image::ImageLoaderSettings,
     light::{CascadeShadowConfigBuilder, GeneratedEnvironmentMapLight, NotShadowCaster, Skybox},
     prelude::*,
@@ -21,6 +22,7 @@ use half::f16;
 use crate::{
     air::Air,
     camera::Orbit,
+    leaves,
     library::{self, Body, Part, Piece},
     materials::{
         self, Glass, GlassMaterial, SceneLook, Surface, SurfaceMaterial, Water, WaterMaterial, WaterSettings,
@@ -32,8 +34,16 @@ use crate::{
     shapes::{self, Random},
     soil::Soil,
     solids::{self, Inside, Solids, some_of},
+    sway,
     water::{Basin, Pool},
 };
+
+/// Plants that are lower than this only cover the ground.
+const COVER: f32 = 0.3;
+
+/// Low plants with more layers of leaves than this are cushions, such as moss,
+/// and carry small animals. Grass has one or two.
+const CUSHION: f32 = 12.0;
 
 /// The light that a brightness of 1 stands for.
 const SUN: f32 = 9_000.0;
@@ -49,11 +59,13 @@ pub struct SceneFile {
     changed: Option<SystemTime>,
     /// Whether the next version should also place the camera.
     new: bool,
+    /// How many times a scene was opened.
+    opened: u32,
 }
 
 impl SceneFile {
     pub fn open(&mut self, path: PathBuf) {
-        *self = Self { path, changed: None, new: true };
+        *self = Self { path, changed: None, new: true, opened: self.opened };
     }
 }
 
@@ -62,7 +74,7 @@ pub struct PartOfScene;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true })
+        app.insert_resource(SceneFile { path: self.0.clone(), changed: None, new: true, opened: 0 })
             .insert_resource(GlobalAmbientLight::NONE)
             .add_systems(Update, reload);
     }
@@ -109,7 +121,10 @@ fn reload(
             for entity in &old {
                 commands.entity(entity).despawn();
             }
-            build(&mut commands, &mut store, &solids::fitted(&scene), *camera);
+            let fitted = solids::fitted(&scene);
+            build(&mut commands, &mut store, &fitted, *camera);
+            file.opened += 1;
+            commands.insert_resource(Open { scene: fitted, file: file.path.clone(), version: file.opened });
             orbit.follow(&scene.camera, file.new);
             eprintln!("@scene {}: {}", scene.name, scene.description.replace('\n', " "));
         }
@@ -117,6 +132,55 @@ fn reload(
         Err(error) => eprintln!("@problem {}", error.replace('\n', " ")),
     }
     file.new = false;
+}
+
+/// The scene that is open, for what is added to it later.
+#[derive(Resource)]
+pub struct Open {
+    pub scene: Scene,
+    pub file: PathBuf,
+    /// Another one each time a scene is opened.
+    pub version: u32,
+}
+
+/// Puts one more thing into the open scene, while the rest goes on living.
+pub fn add(world: &mut World, object: &Object, at: Transform) {
+    let ready = world.contains_resource::<Open>() && world.contains_resource::<Physics>();
+    if !ready {
+        return;
+    }
+    let mut state = SystemState::<(Commands, Store)>::new(world);
+    // The builder has them for a moment.
+    let (Some(open), Some(physics)) = (world.remove_resource::<Open>(), world.remove_resource::<Physics>())
+    else {
+        return;
+    };
+    let mut builder = Builder {
+        look: world.remove_resource::<SceneLook>().unwrap_or_default(),
+        inside: physics.inside,
+        soil: world.remove_resource::<Soil>(),
+        pool: world.remove_resource::<Pool>().unwrap_or_default(),
+        ..Builder::new(&open.scene, physics)
+    };
+    if let Shape::Model { file, .. } = &object.shape {
+        builder.learn(file);
+    }
+    if let Ok((mut commands, mut store)) = state.get_mut(world) {
+        let part = match &object.shape {
+            Shape::Model { parts, .. } => parts.first().cloned(),
+            _ => None,
+        };
+        builder.spawn(&mut commands, &mut store, object, vec![Place { at, part }]);
+    }
+    let Builder { physics, soil, pool, look, .. } = builder;
+    world.insert_resource(physics);
+    world.insert_resource(pool);
+    world.insert_resource(look);
+    if let Some(soil) = soil {
+        world.insert_resource(soil);
+    }
+    world.insert_resource(open);
+    state.apply(world);
 }
 
 struct Builder<'a> {
@@ -131,6 +195,8 @@ struct Builder<'a> {
     pieces: BTreeMap<&'a str, BTreeMap<String, Piece>>,
     /// The corners of each piece, in files that something solid or alive uses.
     corners: BTreeMap<&'a str, BTreeMap<String, Vec<Vec3>>>,
+    /// The same pieces as surfaces, one for each of their materials.
+    surfaces: BTreeMap<&'a str, BTreeMap<String, Vec<library::Surface>>>,
     /// The room between the panes, if there is a tank.
     inside: Option<Inside>,
     physics: Physics,
@@ -166,20 +232,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
         spawn_light(commands, light);
     }
 
-    let mut builder = Builder {
-        scene,
-        solids: HashMap::new(),
-        clears: HashMap::new(),
-        grounds: HashMap::new(),
-        look: SceneLook::default(),
-        pieces: BTreeMap::new(),
-        corners: BTreeMap::new(),
-        inside: Inside::of(scene),
-        physics: Physics::new(scene.gravity.max(0.1)),
-        soil: None,
-        pool: Pool::default(),
-        drawn: Drawn::default(),
-    };
+    let mut builder = Builder::new(scene, Physics::new(scene.gravity.max(0.1)));
     let mut water_at = None;
     let mut air = Air::new(scene.sky.brightness * SKY);
     for object in &scene.objects {
@@ -195,10 +248,7 @@ fn build(commands: &mut Commands, store: &mut Store, scene: &Scene, camera: Enti
             Shape::Water(water) if water_at.is_none() => {
                 water_at = Some((object.position + Vec3::Y * water.size.y, water.size / 2.0));
             }
-            Shape::Model { file, .. } => {
-                builder.pieces.insert(file, library::pieces(file).unwrap_or_default());
-                builder.corners.entry(file).or_insert_with(|| library::corners(file));
-            }
+            Shape::Model { file, .. } => builder.learn(file),
             _ => {}
         }
     }
@@ -340,16 +390,55 @@ fn turned(degrees: Vec3) -> Quat {
     Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
+    fn new(scene: &'a Scene, physics: Physics) -> Self {
+        Self {
+            scene,
+            solids: HashMap::new(),
+            clears: HashMap::new(),
+            grounds: HashMap::new(),
+            look: SceneLook::default(),
+            pieces: BTreeMap::new(),
+            corners: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
+            inside: Inside::of(scene),
+            physics,
+            soil: None,
+            pool: Pool::default(),
+            drawn: Drawn::default(),
+        }
+    }
+
+    /// Reads what shape the pieces of a model file have.
+    fn learn(&mut self, file: &'a str) {
+        if self.surfaces.contains_key(file) {
+            return;
+        }
+        self.pieces.insert(file, library::pieces(file).unwrap_or_default());
+        let surfaces = library::surfaces(file);
+        let corners = surfaces.iter().map(|(name, parts)| {
+            (name.clone(), parts.iter().flat_map(|part| part.points.iter().copied()).collect())
+        });
+        self.corners.insert(file, corners.collect());
+        self.surfaces.insert(file, surfaces);
+    }
+
     fn spawn(&mut self, commands: &mut Commands, store: &mut Store, object: &Object, places: Vec<Place>) {
         let mut copies = self.copies(commands, object, places);
         self.add_model_bodies(object, &mut copies);
         if let Shape::Model { file, animation, .. } = &object.shape {
             let material = object.material.as_ref().map(|name| self.solid(store, name, false));
             let scene = store.server.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
-            let [moving, resting, swimming] = match &object.roam {
-                Some(roam) => [&roam.moving, &roam.resting, &roam.swimming].map(Clone::clone),
-                None => [animation.clone(), None, None],
+            let names = match &object.roam {
+                Some(roam) => {
+                    let hunt = roam.hunt.as_ref();
+                    let [creep, strike] = [hunt.map(|hunt| &hunt.creep), hunt.map(|hunt| &hunt.animation)];
+                    let moves = [roam.moving.as_ref(), roam.resting.as_ref(), roam.swimming.as_ref()];
+                    let [moving, resting, swimming] = moves;
+                    let climb = roam.climb.as_ref().and_then(|climb| climb.animation.as_ref());
+                    [moving, resting, swimming, creep, strike, climb].map(Option::<&String>::cloned)
+                }
+                None => [animation.clone(), None, None, None, None, None],
             };
             for copy in &copies {
                 if let Some(name) = &copy.part {
@@ -364,12 +453,7 @@ impl Builder<'_> {
                     copy.place(&mut commands.spawn((part, Visibility::default())));
                     continue;
                 }
-                let clips = Clips::new(
-                    store.server.load(file.clone()),
-                    moving.clone(),
-                    resting.clone(),
-                    swimming.clone(),
-                );
+                let clips = Clips::new(store.server.load(file.clone()), names.clone());
                 copy.place(&mut commands.spawn((WorldAssetRoot(scene.clone()), clips)))
                     .observe(roam::connect)
                     .observe(materials::dress);
@@ -483,7 +567,7 @@ impl Builder<'_> {
                 _ => Vec3::splat(0.2),
             };
             let seed = seed.wrapping_add(i as u32 * 977);
-            let roamer = Roamer::new(roam, size * at.scale, &mut around, seed);
+            let roamer = Roamer::new(roam, size * at.scale, &mut around, seed).named(&object.name);
             around.physics.step(1.0 / 60.0);
             let start = roamer.shown(around.physics, Transform::default(), 1.0);
             let carrier = commands.spawn((PartOfScene, roamer, start, Visibility::default())).id();
@@ -505,6 +589,52 @@ impl Builder<'_> {
             };
             if object.floats {
                 copy.afloat = Some(span(points).xz().max_element() * copy.place.scale.x / 2.0);
+                continue;
+            }
+            // Leaves aren't bodies, but nobody sits in the middle of them. What
+            // only covers the ground, such as clover, is walked through, and
+            // moss is walked on.
+            if !object.loose
+                && let Some(piece) = piece
+                && let Some(parts) = self.surfaces.get(file.as_str()).and_then(|pieces| pieces.get(name))
+            {
+                let size = piece.high - piece.low;
+                let all: f32 =
+                    parts.iter().map(|leaves| leaves::area(&leaves.points, &leaves.triangles)).sum();
+                if piece.body == Body::Soft
+                    && size.y * copy.place.scale.y <= COVER
+                    && all > size.x * size.z * CUSHION
+                {
+                    // Feet sink into it a little.
+                    let foot = piece.low.with_x(0.0).with_z(0.0);
+                    let sink = |at: Vec3| foot + (at - foot) * Vec3::new(0.94, 0.88, 0.94);
+                    let points = outline(points);
+                    let points: Vec<_> =
+                        points.iter().map(|&at| copy.place.transform_point(sink(at))).collect();
+                    self.physics.add_lump(&points);
+                }
+                let first = match piece.body {
+                    Body::Soft if (piece.high.y - piece.low.y) * copy.place.scale.y > COVER => 0,
+                    Body::Trunk => 1,
+                    _ => usize::MAX,
+                };
+                for leaves in parts.iter().skip(first) {
+                    let samples = leaves::samples(&leaves.points, &leaves.triangles);
+                    self.physics.leaves.add(samples, copy.place);
+                }
+            }
+            // What stays where it is, is there exactly as it looks. Of a tree the
+            // wood comes first in the file.
+            if !object.loose
+                && piece.is_some_and(|piece| piece.body != Body::Soft)
+                && let Some(wood) = self
+                    .surfaces
+                    .get(file.as_str())
+                    .and_then(|pieces| pieces.get(name))
+                    .and_then(|parts| parts.first())
+            {
+                let real = wood.points.iter().map(|&at| copy.place.transform_point(at)).collect();
+                self.physics.add_surface(real, wood.triangles.clone());
                 continue;
             }
             match piece.map(|piece| piece.body) {
@@ -788,7 +918,7 @@ impl Builder<'_> {
     }
 
     /// Where the ground is around something, seen from that thing itself.
-    fn ground_beside<'a>(&'a self, object: &'a Object, place: Transform) -> impl Fn(Vec3) -> Vec3 + 'a {
+    fn ground_beside<'b>(&'b self, object: &'b Object, place: Transform) -> impl Fn(Vec3) -> Vec3 + 'b {
         move |at| {
             if object.on.is_none() {
                 return at.with_y(0.0);
@@ -921,11 +1051,12 @@ impl Builder<'_> {
                 surface.steep_normal = Some(picture(texture, "normal", false));
             }
         }
+        // Leaves are thin, so both sides show, and they give way.
+        let thin = material.translucency > 0.0;
+        settings.state.w = if thin { 1.0 } else { 0.0 };
         surface.settings = settings;
         let plain = if material.texture.is_some() { 1.0 } else { 0.5 };
         let color = material.color.map_or(Color::srgb(plain, plain, plain).into(), |color| color.0);
-        // Leaves are thin, so both sides show.
-        let thin = material.translucency > 0.0;
         let base = StandardMaterial {
             base_color: color.into(),
             perceptual_roughness: material.roughness.clamp(0.05, 1.0),
@@ -972,6 +1103,8 @@ fn water_material(water: &scene::Water, at: Vec3) -> WaterMaterial {
             specular_transmission: 1.0,
             ior: 1.33,
             reflectance: 0.35,
+            // For an eye inside the water.
+            cull_mode: None,
             ..default()
         },
         extension: Water {
@@ -1075,13 +1208,16 @@ fn meshes(
         Shape::Tree(tree) => {
             let mut tree = tree.clone();
             tree.seed = vary(tree.seed);
-            let [wood, leaves] = shapes::tree(&tree, grain, ground);
+            let [wood, mut leaves] = shapes::tree(&tree, grain, ground);
+            sway::hang(&mut leaves, Some(&wood));
             vec![(wood, main()), (leaves, Look::Named(tree.leaf_material))]
         }
         Shape::Plant(plant) => {
             let mut plant = plant.clone();
             plant.seed = vary(plant.seed);
-            vec![(shapes::plant(&plant), main())]
+            let mut leaves = shapes::plant(&plant);
+            sway::hang(&mut leaves, None);
+            vec![(leaves, main())]
         }
         // A housing with a wide mouth.
         Shape::Mister(_) => {

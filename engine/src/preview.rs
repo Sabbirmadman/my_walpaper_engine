@@ -2,7 +2,8 @@
 //!
 //! Each frame goes to standard output as a length (4 bytes, little endian) and
 //! a JPEG. Input comes back on standard input, one command per line:
-//! `drag X Y`, `pan X Y`, `zoom STEPS`, `reset` or `open FILE`. Notes about the scene file
+//! `drag X Y`, `pan X Y`, `zoom STEPS`, `watch ANIMAL [DISTANCE] [TURN] [TILT]`,
+//! `reset` or `open FILE`. Notes about the scene file
 //! go to standard error as `@scene NAME` or `@problem WHAT`, and what the app
 //! uses as `@usage {...}`.
 
@@ -36,7 +37,14 @@ use bevy::{
 use jpeg_encoder::{ColorType, Encoder};
 use wgpu::SubmissionIndex;
 
-use crate::{camera::Orbit, usage, world::SceneFile};
+use crate::{
+    camera::Orbit,
+    roam::Roamer,
+    room,
+    sandbox::{Sandbox, Want},
+    usage,
+    world::SceneFile,
+};
 
 // A row of this width needs no padding when it is copied from the graphics card.
 const WIDTH: u32 = 1920;
@@ -84,7 +92,9 @@ impl Plugin for PreviewPlugin {
             .insert_resource(Input(Mutex::new(read_input())))
             .insert_resource(picture.clone())
             .add_systems(PostStartup, aim)
-            .add_systems(First, obey);
+            .init_resource::<Watched>()
+            .add_systems(First, obey)
+            .add_systems(Update, watch.after(crate::nature::live));
         app.sub_app_mut(RenderApp)
             .insert_resource(picture)
             .insert_resource(Output {
@@ -162,7 +172,44 @@ fn aim(mut commands: Commands, picture: Res<Picture>, camera: Single<Entity, Wit
     commands.entity(*camera).insert(RenderTarget::Image(picture.0.clone().into()));
 }
 
-fn obey(input: Res<Input>, mut orbit: ResMut<Orbit>, mut file: ResMut<SceneFile>) {
+/// The animal that the camera follows: which one, from how far, and the angles
+/// beside the way it faces and above it.
+#[derive(Resource, Default)]
+struct Watched(Option<[f32; 4]>);
+
+fn watch(
+    watched: Res<Watched>,
+    mut sandbox: ResMut<Sandbox>,
+    animals: Query<(&Transform, &Roamer)>,
+    mut orbit: ResMut<Orbit>,
+) {
+    // Someone chose one with the mouse. The view can still be turned freely.
+    if let Some((place, roamer)) = sandbox.follow.and_then(|animal| animals.get(animal).ok()) {
+        orbit.go_along(place.translation + Vec3::Y * 0.05, sandbox.nears.then(|| roamer.length() * 9.0));
+        sandbox.nears = false;
+        return;
+    }
+    sandbox.follow = None;
+    let Some([which, distance, turn, tilt]) = watched.0 else { return };
+    if let Some((place, roamer)) = animals.iter().nth(which as usize) {
+        let ahead = roamer.facing * Vec3::Z;
+        orbit.watch(
+            place.translation + Vec3::Y * 0.05,
+            distance,
+            ahead.x.atan2(ahead.z).to_degrees() + turn,
+            tilt,
+        );
+    }
+}
+
+fn obey(
+    mut commands: Commands,
+    input: Res<Input>,
+    mut orbit: ResMut<Orbit>,
+    mut file: ResMut<SceneFile>,
+    mut watched: ResMut<Watched>,
+    mut sandbox: ResMut<Sandbox>,
+) {
     let Ok(input) = input.0.lock() else { return };
     for line in input.try_iter() {
         let (command, rest) = line.split_once(' ').unwrap_or((&line, ""));
@@ -180,9 +227,18 @@ fn obey(input: Res<Input>, mut orbit: ResMut<Orbit>, mut file: ResMut<SceneFile>
                 }
             }
             "zoom" => orbit.zoom(numbers.next().unwrap_or(0.0)),
-            "reset" => orbit.reset(),
+            "watch" => {
+                let mut next = |or: f32| numbers.next().unwrap_or(or);
+                watched.0 = Some([next(0.0), next(1.6), next(90.0), next(10.0)]);
+            }
+            "reset" => {
+                watched.0 = None;
+                sandbox.follow = None;
+                orbit.reset();
+            }
             "open" => file.open(PathBuf::from(rest)),
-            _ => {}
+            "memory" => commands.queue(|world: &mut World| eprintln!("{}", room::list(world))),
+            _ => sandbox.wants.extend(Want::read(&line)),
         }
     }
 }

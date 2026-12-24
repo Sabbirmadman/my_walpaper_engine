@@ -21,6 +21,7 @@ use crate::{
     nature,
     physics::{ANIMAL, FIXED, LOOSE, Physics},
     shapes::Random,
+    sway::Sway,
     water::{Pool, Spill},
 };
 
@@ -181,7 +182,38 @@ impl Falling {
         }
     }
 
-    fn fly(&mut self, seconds: f32, pool: &mut Pool, physics: &Physics, air: &mut Air) {
+    /// Some drops from above onto a place.
+    pub fn drip(&mut self, spot: Vec3, most: f32) {
+        for i in 0..6 {
+            let off = self.spread() * 0.09;
+            self.parcels.push(Parcel {
+                at: spot + Vec3::new(off.x, (0.9 + i as f32 * 0.35).min(most), off.z),
+                speed: Vec3::ZERO,
+                volume: FULL * self.random.between(0.5, 1.0),
+                age: 0.0,
+                broken: 0.0,
+            });
+        }
+    }
+
+    /// A drop that hits a leaf pushes it down, loses most of its speed, and
+    /// runs off.
+    fn meet_leaves(&mut self, parcel: &mut Parcel, seconds: f32, physics: &Physics, sway: &mut Sway) {
+        let speed = parcel.speed.length();
+        let thick = physics.leaves.thick(parcel.at);
+        if thick <= 0.0 || speed < 0.8 || self.random.unit() > 1.0 - (-thick * speed * seconds).exp() {
+            return;
+        }
+        let heavy = (parcel.volume / FULL).clamp(0.05, 1.0);
+        sway.push(parcel.at, 0.16, parcel.speed * heavy * 0.3);
+        let off = self.spread();
+        parcel.speed = parcel.speed * 0.12 + off.with_y(0.0) * 0.35;
+        if parcel.broken == 0.0 {
+            parcel.broken = seconds;
+        }
+    }
+
+    fn fly(&mut self, seconds: f32, pool: &mut Pool, physics: &Physics, air: &mut Air, sway: &mut Sway) {
         let gravity = physics.gravity();
         let mut more = Vec::new();
         let mut parcels = std::mem::take(&mut self.parcels);
@@ -194,6 +226,7 @@ impl Falling {
             // Air holds small drops back more than large ones.
             let drag = 0.02 * (FULL / parcel.volume.max(FULL * 0.02)).cbrt();
             parcel.speed *= 1.0 / (1.0 + drag * parcel.speed.length() * seconds);
+            self.meet_leaves(parcel, seconds, physics, sway);
             let mut way = parcel.speed * seconds;
 
             if let Some((part, normal)) = physics.first_hit(parcel.at, way, FIXED | LOOSE | ANIMAL) {
@@ -327,6 +360,7 @@ fn tumble(
     mut falling: ResMut<Falling>,
     mut pool: ResMut<Pool>,
     mut air: ResMut<Air>,
+    mut sway: ResMut<Sway>,
     physics: Res<Physics>,
     time: Res<Time>,
 ) {
@@ -342,7 +376,7 @@ fn tumble(
     let steps = (seconds * 90.0).ceil().max(1.0);
     for _ in 0..steps as u32 {
         falling.hold_together(seconds / steps);
-        falling.fly(seconds / steps, &mut pool, &physics, &mut air);
+        falling.fly(seconds / steps, &mut pool, &physics, &mut air, &mut sway);
     }
     if crate::times::wanted() && falling.random.unit() < 0.04 {
         let whole = falling.parcels.iter().filter(|parcel| parcel.broken == 0.0).count();
@@ -472,7 +506,7 @@ mod tests {
             falling.leave(&spills, 1.0 / 30.0, 30.0);
             for _ in 0..3 {
                 falling.hold_together(1.0 / 90.0);
-                falling.fly(1.0 / 90.0, &mut pool, &physics, &mut air);
+                falling.fly(1.0 / 90.0, &mut pool, &physics, &mut air, &mut Sway::default());
             }
             falling.rise(1.0 / 30.0, &mut pool, 0.0);
             most = most.max(falling.parcels.len());
