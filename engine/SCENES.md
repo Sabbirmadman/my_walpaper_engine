@@ -108,6 +108,7 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 | `plant` | `leaves`, `length`, `width`, `spread`, `bend`, `stem`, `leaflets`, `seed` | its foot |
 | `model` | `file`, `animation` | set by the model |
 
+- **model** needs no simpler versions for further away. The engine makes them by itself the first time, and keeps them.
 - **lathe** makes anything round: jars, bowls, pots, mushrooms, cactuses (with `ribs`), bells, shells. For a glass jar
   give the outline of the outside only, starting at `[0, -0.06]`.
 - **tube** makes driftwood, roots, vines, stems, coral arms and pipes. Give the path at least 4 points, bent unevenly.

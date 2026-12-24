@@ -235,6 +235,27 @@ pub struct Skin {
     parts: Vec<Entity>,
 }
 
+impl Skin {
+    /// Makes another version of one of its parts as wet as that one.
+    pub fn share(&mut self, part: Entity, version: Entity) {
+        if self.parts.contains(&part) {
+            self.parts.push(version);
+            self.shown = -1.0;
+        }
+    }
+}
+
+#[cfg(test)]
+impl Skin {
+    pub fn of(parts: Vec<Entity>) -> Self {
+        Self { wet: 0.0, shown: -1.0, parts }
+    }
+
+    pub fn count(&self) -> usize {
+        self.parts.len()
+    }
+}
+
 /// Seconds until a wet animal is dry.
 const DRYING: f32 = 45.0;
 

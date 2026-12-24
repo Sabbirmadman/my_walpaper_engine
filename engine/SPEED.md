@@ -178,6 +178,44 @@ All in the forest on the Radeon, so a Mac may still answer differently.
   797 MB and the time stayed the same. The pictures would also have to be read
   again at each change.
 
+### Models without simpler versions
+
+`simpler.rs` makes them for any model that brings none, with the library meshopt:
+up to four, with about 40, 15, 6 and 2.5 % of the triangles. They use the points of
+the full model, so skin, joints and picture stay as they are. How far each is off
+is measured on its surface, and says when it takes over, as for ours. A version that
+is off by more than 6 % of the model's size is left out, and parts of fewer than 400
+triangles stay as they are. Physics and the checks only ever use the full model.
+
+One thread makes them while the full model is shown: 0.5 to 1.4 s for a dinosaur,
+17 s for all 17 in the valley. They are kept in `cache` (0.8 MB for the 17), and
+read in 1 to 8 ms the next time. The valley went from 708,000 to 619,000 triangles,
+and in light quality from 571,000 to 395,000. In normal quality that saved about
+0.4 ms of 20, which is hardly more than the times vary by.
+
+They change over later than ours, as they are more careful: with only them, the
+forest had about 1,400,000 triangles instead of 728,000. So versions made by hand
+are still worth it for what stands in a scene hundreds of times.
+
+Leaves with a front and a back in one place shrank away at first, because there is
+no edge between the two. Now only the front is made simpler, and the back follows.
+
+### What each kind of thing costs
+
+In the forest at 1920x1080, of 10.4 ms, by leaving one kind out at a time:
+
+| Left out | Saves, in ms |
+|---|---|
+| Moss (189,000 triangles) | 2.5 |
+| All animals | 1.8 |
+| Water plants, vines, ferns, grass and clover | 0.5 |
+| Pebbles, rocks and wood | 0.5 |
+| The six kinds of flowers together | 0.3 |
+
+In light quality moss still takes 2.2 ms, the fog machine 0.6 and the old tree
+nothing that can be measured. So lighter flowers would hardly help, and lighter moss
+would.
+
 ### Smooth edges on what moves
 
 What is new in a picture, such as a beating wing, has no earlier pictures to be

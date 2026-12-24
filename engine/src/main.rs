@@ -38,6 +38,7 @@ mod scene;
 mod shade;
 mod shapes;
 mod shell;
+mod simpler;
 mod soil;
 mod solids;
 mod sources;
@@ -167,7 +168,7 @@ fn main() -> AppExit {
         fall::FallPlugin,
         hunt::HuntPlugin,
         legs::LegsPlugin,
-        library::LibraryPlugin,
+        (library::LibraryPlugin, simpler::SimplerPlugin),
         materials::MaterialsPlugin,
         nature::NaturePlugin,
         pace::PacePlugin,

@@ -1,6 +1,7 @@
 //! Keeps what takes long to work out about a scene in the folder `cache`: the
 //! painted sky, the ground, where stones came to rest, where plants found a
-//! place, and how far everything is from something solid. Each stage is found by
+//! place, how far everything is from something solid, and the simpler versions of
+//! models. Each stage is found by
 //! what it was made from and nothing else, so a new plant doesn't move a stone,
 //! and a new lamp works out nothing.
 
@@ -31,6 +32,8 @@ pub enum Stage {
     Plants,
     /// Distances to solid things, for the graphics card.
     Solids,
+    /// Versions of a model with fewer triangles.
+    Simpler,
 }
 
 impl Stage {
@@ -41,6 +44,7 @@ impl Stage {
             Self::Hard => "hard",
             Self::Plants => "plants",
             Self::Solids => "solids",
+            Self::Simpler => "simpler",
         }
     }
 
@@ -60,11 +64,14 @@ impl Stage {
         });
         static RELIEF: LazyLock<[u64; 2]> =
             LazyLock::new(|| hash([include_bytes!("relief.rs").as_slice(), include_bytes!("water.rs")]));
+        static SIMPLER: LazyLock<[u64; 2]> =
+            LazyLock::new(|| hash([include_bytes!("simpler.rs").as_slice()]));
         let parts: &[&[u64; 2]] = match self {
             Self::Sky => &[&WORLD],
             Self::Ground => &[&GROUND],
             Self::Hard | Self::Plants => &[&WORLD, &GROUND, &PLACES],
             Self::Solids => &[&WORLD, &GROUND, &PLACES, &RELIEF],
+            Self::Simpler => &[&SIMPLER],
         };
         let all: Vec<u8> = parts.iter().flat_map(|part| part.iter()).flat_map(|n| n.to_le_bytes()).collect();
         hash([&*all])
@@ -88,7 +95,7 @@ impl Key {
         self.with((file, about.map(|about| (about.len(), about.modified().ok()))))
     }
 
-    fn place(&self, stage: Stage) -> PathBuf {
+    pub fn place(&self, stage: Stage) -> PathBuf {
         let [a, b] = stage.made_by();
         let [c, d] = hash([self.0.as_bytes()]);
         let all: Vec<u8> = [VERSION, a, b, c, d].iter().flat_map(|n| n.to_le_bytes()).collect();
