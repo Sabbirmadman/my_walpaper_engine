@@ -41,7 +41,7 @@ card named in the file; on another one, compare before and after instead.
   painted by all cores now.
 - **Never let the picture wait.** `world.rs` works out a changed scene in a thread
   of its own, while the old one goes on, and puts it up in one go. In the forest
-  no picture comes for about 1 s, instead of 12, mostly until the new things have
+  no picture comes for about 0.5 s, instead of 12, mostly until the new things have
   reached the card. Both are in memory for that time.
 - **Make a thing once and use it again.** `world/shelf.rs` keeps model files,
   materials and worked-out shapes over a change of the scene, so the card has
@@ -50,6 +50,11 @@ card named in the file; on another one, compare before and after instead.
   materials; how wet each one is goes along as a number of its own (`MeshTag`), so
   they are still drawn together. The forest went from 722 to 125 kinds of mesh and
   material, and from 115 to 38 materials, with the same 728,000 triangles.
+- **Keep what took long on disk.** `stages.rs` puts the painted sky, the ground,
+  where stones came to rest, where plants stand and the distances for the card
+  into the folder `cache`. Each is found by what it was made from, so a plant
+  moves no stone, and a lamp works out nothing. When the code behind a stage
+  changes, it is made again by itself. The folder stays under 2 GB, oldest first.
 - **Give memory back.** `spare.rs` takes blocks of 64 KB and more straight from the
   system, and `main.rs` asks the card's driver for small blocks (`MemoryUsage`).
   Before, each changed plant in the forest left 65 to 100 MB behind on Windows. It
@@ -127,6 +132,23 @@ while running, with nothing loaded again. Up close it can hardly be seen.
 On a MacBook Air with an M5, contact shadows alone took about 9 of 27 ms, which
 is far more than here. Whatever is done for speed has to be tried on both.
 
+### How long a change takes
+
+In the forest, in seconds, with other tanks open. Before all this, each of them
+took about 12 s, and the picture stood still for as long.
+
+| Change | There after | Longest without a picture |
+|---|---|---|
+| Animals more, fewer, none | at once | 0.2 |
+| Water off or on | at once, then it runs | 0.6 |
+| A lamp | 1.2 | not measured |
+| Plants as they were before | 1.0 | 0.5 to 0.7 |
+| Plants in new places | 3 | 0.5 |
+| Stones in new places | 7.4 | not measured |
+
+The first picture of the forest comes after 11 to 12 s the first time, and after 5
+to 6 s every other time. The desert jar takes 4.4 and 2.0 s.
+
 ### Tried, and no help
 
 All in the forest on the Radeon, so a Mac may still answer differently.
@@ -188,10 +210,10 @@ runs.
 
 Measured parts say what is worth doing, so measure before starting one.
 
-1. Open a scene sooner. For the forest it takes 7 to 12 s before a changed one is
-   there, though the old one goes on meanwhile: settling 2.7, plants 2.7, hard
-   things 1.5, the rest 1.2. Without the settling, or with only what is near the
-   change, it would be much less.
+1. Work out only what is near a change. New places for stones still settle all of
+   them again, about 7 s in the forest, though the old tank goes on meanwhile.
+   Of the 1.0 s for what is known already, 0.8 go into making the bodies of the
+   hard things.
 2. Take work off the processor: physics, and the number of drawing steps.
 3. Join models into new ones, such as two or three rocks into one boulder. A
    scene can already put them into each other; joining them once when the scene
