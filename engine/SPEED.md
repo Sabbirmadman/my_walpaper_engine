@@ -141,6 +141,13 @@ difference on the M5: 1.0 to 1.6 cores and 40 to 42 % of the graphics part with
 it and without the ants, and that much from one run to the next. All animals
 together think for 0.1 ms.
 
+### What the live view costs on top
+
+The live view packs each picture as a JPEG, which a wallpaper never does. Colour
+at half the fineness, as in films, brought that from 30.3 to 18.8 ms of one core
+for a picture of the forest, and from 600 to 447 KB. Enlarged beside each other
+they look the same.
+
 ### How long a change takes
 
 In the forest, in seconds, with other tanks open. Before all this, each of them

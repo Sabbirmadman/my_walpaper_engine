@@ -49,7 +49,7 @@ use bevy::{
     },
     time::TimeSystems,
 };
-use jpeg_encoder::{ColorType, Encoder};
+use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use wgpu::SubmissionIndex;
 
 use crate::{
@@ -166,8 +166,11 @@ fn write_output(size: UVec2) -> mpsc::SyncSender<Vec<u8>> {
         std::thread::spawn(move || {
             for frame in work {
                 let mut jpeg = Vec::with_capacity(1 << 20);
-                let result =
-                    Encoder::new(&mut jpeg, 94).encode(&frame, size.x as u16, size.y as u16, ColorType::Rgba);
+                let mut encoder = Encoder::new(&mut jpeg, 94);
+                // Colour at half the fineness, as in films. Nobody sees it, and
+                // it takes a third less time.
+                encoder.set_sampling_factor(SamplingFactor::F_2_2);
+                let result = encoder.encode(&frame, size.x as u16, size.y as u16, ColorType::Rgba);
                 if result.is_err() || done.send(jpeg).is_err() {
                     std::process::exit(0);
                 }
