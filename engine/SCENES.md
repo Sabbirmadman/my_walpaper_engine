@@ -130,6 +130,7 @@ by up to 11 cm, so that no leaf is in a stone. So give rough places, and:
 - **Walkers**: `"walk": true` with `on`. The corner heights then say how high the ground may be where they walk, so
   start just above the water to keep them dry. They and frogs go round what is solid (models of one opaque part, such as
   eggs, nests, stones and logs) and round each other, over ground of up to 45 degrees. Leave gaps wider than the largest of them.
+  A long one needs its own length to turn round, so give it open places too.
 - `speed` is units each second: snail 0.03, frog 0.25, fish 0.5, butterfly 0.8. `rest` is the longest pause in seconds.
 - `moving` and `resting` name the model's animations. A model that stays put uses `animation` in its shape instead.
 - Fireflies: `firefly.glb` with `scatter` and `roam`, `"lands": true`, `"moving": "fly"` and `"resting": "idle"`. They flash by

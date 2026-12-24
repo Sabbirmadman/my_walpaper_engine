@@ -34,6 +34,8 @@ pub struct Roamer {
     random: Random,
     goal: Vec3,
     pub facing: Quat,
+    /// How far a long body on foot points up, in radians.
+    pitch: f32,
     speed: f32,
     /// Seconds left to rest.
     rest: f32,
@@ -89,6 +91,8 @@ struct Route {
     /// What it is a way to, and whether it gets there.
     to: Option<Vec3>,
     arrives: bool,
+    /// Whether it has room to turn at the end of it.
+    roomy: bool,
     /// How often it was held up on the way.
     held: u8,
     /// How far it turns aside for another animal, and seconds until it looks
@@ -229,6 +233,7 @@ impl Roamer {
             random,
             goal: middle,
             facing,
+            pitch: 0.0,
             speed: 0.0,
             rest,
             doing: Doing::Going,
@@ -438,7 +443,9 @@ impl Roamer {
                 done
             }
             Task::Free | Task::Busy { .. } => {
-                let there = far < (top * 0.5).max(self.build.radius);
+                // Its nose may be there already, in front of something.
+                let nose = (self.build.half + self.build.radius) * 1.1;
+                let there = far < (top * 0.5).max(self.build.radius) || held && far < nose;
                 if there {
                     self.arrive(around);
                 }
@@ -691,7 +698,7 @@ impl Roamer {
             _ => Vec3::ZERO,
         };
         around.physics.grip(self.body, if on_foot { 1.2 } else { 0.0 });
-        let facing = self.facing;
+        let facing = self.lies_along(around, at, seconds);
         let body = around.physics.body_mut(self.body);
         body.set_gravity_scale(if on_foot { 1.0 } else { 0.0 }, true);
         body.set_rotation(facing, true);
@@ -724,7 +731,7 @@ impl Roamer {
             speed = speed.lerp(Vec3::new(flow.x, rise, flow.y), 1.0 - slower);
         }
         around.physics.grip(self.body, 1.2);
-        let facing = self.facing;
+        let facing = self.lies_along(around, at, seconds);
         let body = around.physics.body_mut(self.body);
         body.set_gravity_scale(if in_water { 0.0 } else { 0.5 }, true);
         body.set_rotation(facing, true);
@@ -882,14 +889,25 @@ impl Roamer {
             self.goal = place;
             return;
         }
-        // On foot it only sets off for where it can get.
-        for _ in 0..if self.on_foot() { 5 } else { 1 } {
+        if !self.on_foot() {
             self.goal = self.somewhere(around, Some(at));
-            if !self.on_foot()
-                || self.next_turn(around, at, self.goal, self.build.radius).is_some() && self.route.arrives
-            {
-                break;
+            return;
+        }
+        // On foot it only sets off for where it can get, and rather for where it
+        // can turn round.
+        let mut narrow = None;
+        for _ in 0..5 {
+            self.goal = self.somewhere(around, Some(at));
+            let way = self.next_turn(around, at, self.goal, self.build.radius);
+            if way.is_some() && self.route.arrives {
+                if self.route.roomy {
+                    return;
+                }
+                narrow = narrow.or(Some(self.goal));
             }
+        }
+        if let Some(narrow) = narrow {
+            (self.goal, self.route.to) = (narrow, None);
         }
     }
 
@@ -1052,7 +1070,7 @@ impl Roamer {
         let off = around.physics.standing_on_animal(self.body);
         let still = wanted.is_none_or(|wanted| wanted.length() < 0.01) && off.is_none();
         around.physics.grip(self.body, if still && (self.on_foot() || self.landed) { 1.2 } else { 0.0 });
-        let facing = self.facing;
+        let facing = self.lies_along(around, at, seconds);
         let body = around.physics.body_mut(self.body);
         body.set_gravity_scale(weight, true);
         body.set_rotation(facing, true);
@@ -1160,6 +1178,51 @@ impl Roamer {
         Walker { body: self.body, build: self.build, up, down, heights, area }
     }
 
+    /// The way its body lies: as it faces, and along the ground.
+    fn lies_along(&mut self, around: &Around, at: Vec3, seconds: f32) -> Quat {
+        self.pitch += (self.slope(around, at) - self.pitch) * (1.0 - (-8.0 * seconds).exp());
+        self.facing * Quat::from_rotation_x(-self.pitch)
+    }
+
+    /// The speed of a step ahead, along the ground.
+    fn stride(&self, around: &Around, at: Vec3, ahead: Vec3) -> (Option<Vec3>, f32, f32) {
+        let half = self.build.half;
+        let stands = around.physics.below(at, self.build.stands(), FIXED).map(|ground| ground.up);
+        let is_long = self.kind == Kind::Walks && half > self.build.radius * 0.5;
+        // A long one goes where its front feet go. In a dip the ground under its
+        // middle still leads down, and would push its nose into the other side.
+        let front = stands.filter(|_| is_long).and_then(|_| {
+            let near = at + ahead * half + Vec3::Y * half;
+            around.physics.below(near, half * 2.0 + self.build.radius * 2.0, FIXED).map(|ground| ground.up)
+        });
+        match front.filter(|up| up.y > 0.5).or(stands) {
+            Some(up) if up.y > 0.5 => {
+                let along = ahead.reject_from_normalized(up).normalize_or(ahead);
+                (Some(along * self.speed - up * 0.2), 0.0, 20.0)
+            }
+            _ => (Some(ahead * self.speed), 1.0, 20.0),
+        }
+    }
+
+    /// How steeply the ground rises from under its tail to under its nose, for
+    /// a long body, which would stick its nose into a bank if it stayed level.
+    fn slope(&self, around: &Around, at: Vec3) -> f32 {
+        let half = self.build.half;
+        if self.kind != Kind::Walks || self.doing != Doing::Going || half < self.build.radius * 0.5 {
+            return 0.0;
+        }
+        let most = half * 1.1;
+        let under = |to: f32| {
+            let near = at + self.facing * Vec3::Z * to + Vec3::Y * most;
+            around.physics.below(near, most * 2.0 + self.build.stands(), FIXED).map(|ground| ground.height)
+        };
+        let Some(middle) = under(0.0) else { return 0.0 };
+        // A wall or a drop is nothing to stand on.
+        let [nose, tail] = [half, -half]
+            .map(|to| under(to).filter(|height| (height - middle).abs() < most).unwrap_or(middle));
+        ((nose - tail) / (2.0 * half)).atan()
+    }
+
     /// Where to head for now on its way to the goal, around what it can't get
     /// over. None where that way ends before it is near enough.
     fn next_turn(&mut self, around: &Around, at: Vec3, goal: Vec3, near: f32) -> Option<Vec3> {
@@ -1177,6 +1240,7 @@ impl Roamer {
             way.points.reverse();
             self.lost = if way.arrives { 0 } else { self.lost.saturating_add(1) };
             (self.route.points, self.route.arrives, self.route.to) = (way.points, way.arrives, Some(goal));
+            self.route.roomy = way.roomy;
         }
         let reach = match self.kind {
             Kind::Hops(hop) => hop.length * 0.35,
@@ -1190,7 +1254,10 @@ impl Roamer {
         if route.arrives && route.points.len() <= 1 {
             return Some(goal);
         }
-        route.points.last().copied().filter(|point| !is_at(point))
+        // Where the way ends too early, its nose is there before its middle.
+        let nose = reach.max(self.build.half + self.build.radius);
+        let ends = route.points.len() == 1 && route.points[0].xz().distance(at.xz()) < nose;
+        route.points.last().copied().filter(|point| !ends && !is_at(point))
     }
 
     /// Turns a little to a side for who comes the other way or stands there.
@@ -1219,7 +1286,7 @@ impl Roamer {
         let from = at - Vec3::Y * self.build.radius;
         let is_free = |lean: &f32| {
             let there = at + Quat::from_rotation_y(*lean) * way * far * 0.7;
-            walker.straight(around.physics, from, there.xz(), there.xz())
+            walker.straight(around.physics, from, there.xz(), there.xz(), false)
         };
         [0.6, -0.6, 1.1, -1.1].map(|lean| lean * side).into_iter().find(is_free).unwrap_or(0.0)
     }
@@ -1232,7 +1299,10 @@ impl Roamer {
         self.got_to = (at, 0.0);
         self.route.to = None;
         self.route.held += 1;
-        self.route.held > 2
+        // Its nose may have got to the end already, in front of something.
+        let nose = (self.build.half + self.build.radius) * 1.1;
+        let ends = self.route.points.first().is_some_and(|end| end.xz().distance(at.xz()) < nose);
+        ends || self.route.held > 2
     }
 
     /// From how far away it has got to where it is going.
@@ -1301,7 +1371,8 @@ impl Roamer {
         let top = self.gait().0;
         let held = turn.is_none()
             || edge && along > 0.95
-            || self.is_stuck(at, seconds / (1.0 + 0.1 / self.roam.speed));
+            // While it turns it hardly gets on, and that is not being stuck.
+            || self.is_stuck(at, seconds / (1.0 + 0.1 / self.roam.speed) * (self.speed / top).clamp(0.0, 1.0));
         if let Some(errand) = self.errand {
             if held && self.is_there(off * 0.5) {
                 return stay;
@@ -1331,7 +1402,7 @@ impl Roamer {
             self.speed = 0.0;
         } else {
             // It slows down for a sharp turn, or it would go wide.
-            let wanted = top * along.clamp(0.15, 1.0);
+            let wanted = top * along.clamp(0.4, 1.0);
             self.speed += (wanted - self.speed) * (1.0 - (-3.0 * seconds).exp());
         }
         // Small feet hold on to stone and wood, so it climbs out over them.
@@ -1342,13 +1413,7 @@ impl Roamer {
             }
         }
         // Its feet hold on, so a slope neither slows it nor makes it slide.
-        match around.physics.below(at, self.build.stands(), FIXED) {
-            Some(ground) if ground.up.y > 0.5 => {
-                let along = ahead.reject_from_normalized(ground.up).normalize_or(ahead);
-                (Some(along * self.speed - ground.up * 0.2), 0.0, 20.0)
-            }
-            _ => (Some(ahead * self.speed), 1.0, 20.0),
-        }
+        self.stride(around, at, ahead)
     }
 
     /// One moment of an animal that travels in leaps.
@@ -1499,13 +1564,7 @@ impl Roamer {
             self.give_up(5.0);
             return stay;
         }
-        match around.physics.below(at, self.build.stands(), FIXED) {
-            Some(ground) if ground.up.y > 0.5 => {
-                let along = ahead.reject_from_normalized(ground.up).normalize_or(ahead);
-                (Some(along * self.speed - ground.up * 0.2), 0.0, 20.0)
-            }
-            _ => (Some(ahead * self.speed), 1.0, 20.0),
-        }
+        self.stride(around, at, ahead)
     }
 
     /// Where a leap ends: nearer if something is in the way.

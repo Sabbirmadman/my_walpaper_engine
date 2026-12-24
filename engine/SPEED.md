@@ -161,12 +161,14 @@ of the pictures, and draw at 3840x2160, where shaders weigh more.
 ## Ways around things
 
 Animals on foot feel out the ground before they set off (`ways.rs`), a few
-hundred looks for each trip. In the forest that is 0.25 s of work in ten
-minutes, and at most 1.5 ms for one trip (M5).
+hundred looks for each trip. In the forest that is 0.55 s of work in ten
+minutes, and about 2 ms at most for one trip (M5).
 
 - It first took up to 38 ms, which would be seen as a stutter. Rapier goes
   through a detailed model very slowly for a ball (43 µs a look) and quickly for
   a capsule (0.3 µs). So ask with capsules, never with balls.
+- A long body also feels out the ground under its nose and tail, three to four
+  rays a step, to lie along it. Level, it stuck its nose into every bank.
 - Nothing is kept between trips. That would have to follow what is dug and
   pushed, for almost no gain.
 - Ants once gave up and set off again many times a second. `TERRARIUM_TIMES=1`

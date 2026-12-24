@@ -51,7 +51,7 @@ ways to hunt, `follows` is a family of two, and `flee` is one answer to a fear.
 
 | # | Part | Done when |
 |---|---|---|
-| 1 | **Ways around things** (`ways.rs`), built | Eggs, stones, walls, slopes and each other no longer hold up walkers and frogs |
+| 1 | **Ways around things** (`ways.rs`), built | Eggs, stones, walls and slopes no longer hold up walkers and frogs. At a carcass they still crowd each other, until part 6 |
 | 2 | **Needs** decide, in one place, for walkers, hoppers, swimmers and fliers | Every trip has a reason that can be read out |
 | 3 | **Senses and fear** | A charge startles those near it. They run 4 to 8 s, look back and return after 30 to 60 s |
 | 4 | **Groups** | A herd stays together around nests and stones, tetras swim as a school |

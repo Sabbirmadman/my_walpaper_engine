@@ -296,6 +296,34 @@ impl Physics {
     /// Whether there is room for a ball here among everything that stands still.
     /// Who moves will be gone, and who is at the goal is who it goes to.
     pub fn has_room(&self, own: RigidBodyHandle, radius: f32, at: Vec3, goal: Vec2) -> bool {
+        // Large models are gone through much faster for this than for a ball.
+        let shape = SharedShape::capsule_y(radius * 0.1, radius);
+        self.is_free(own, &shape, Pose::from_translation(at), radius, goal)
+    }
+
+    /// The same for something long that turns round there, flat above ground
+    /// that lies this way up.
+    pub fn has_room_to_turn(
+        &self,
+        own: RigidBodyHandle,
+        [reach, thick]: [f32; 2],
+        at: Vec3,
+        up: Vec3,
+        goal: Vec2,
+    ) -> bool {
+        let shape = SharedShape::cylinder(thick, reach);
+        let pose = Pose::from_parts(at, Quat::from_rotation_arc(Vec3::Y, up));
+        self.is_free(own, &shape, pose, thick, goal)
+    }
+
+    fn is_free(
+        &self,
+        own: RigidBodyHandle,
+        shape: &SharedShape,
+        pose: Pose,
+        radius: f32,
+        goal: Vec2,
+    ) -> bool {
         let counts = |_: ColliderHandle, collider: &Collider| {
             let groups = collider.collision_groups();
             if groups.memberships != ANIMAL {
@@ -305,14 +333,8 @@ impl Physics {
             let there = collider.position().translation.xz().distance(goal) < 0.1 + radius;
             groups.filter == ANIMAL && still && !there
         };
-        // Large models are gone through much faster for this than for a ball.
-        let shape = SharedShape::capsule_y(radius * 0.1, radius);
         let filter = filter(FIXED | WALL | ANIMAL | LOOSE).exclude_rigid_body(own).predicate(&counts);
-        self.world
-            .query_pipeline_with_filter(filter)
-            .intersect_shape(Pose::from_translation(at), &*shape.0)
-            .next()
-            .is_none()
+        self.world.query_pipeline_with_filter(filter).intersect_shape(pose, &*shape.0).next().is_none()
     }
 
     /// The first animal on this way: where it is and how it moves.
